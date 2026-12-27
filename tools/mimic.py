@@ -1,0 +1,337 @@
+"""The mirror: measures how a real singer sings, makes the built voice sing the same line, and says how far apart they are.
+mimic.py study RECORDING | sing-like RECORDING [BODY] | score BUILT REAL | crowd | fit [ROUNDS] | match RECORDING NAME | rules
+Real recordings are only ever measured here. Nothing of their sound is copied into anything this writes: outputs are numbers, and audio made by the throat."""
+import json, os, sys, time
+import numpy as np, soundfile as sf
+from scipy.fft import rfft, irfft, dct
+from scipy.signal import resample_poly, stft, butter, sosfiltfilt
+from scipy.ndimage import median_filter
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import vocal
+from vocal import blur, SR, ROOT
+from phones import say, syllables, VOW
+
+DIR = os.environ.get("MIMIC_DIR", f"{ROOT}/build/mimic"); WORDS = f"{ROOT}/scores/singers.json"; LAB = f"{ROOT}/scores/voice-lab.json"
+HP, HM = 200, 100  # pitch and loudness are measured 200 times a second, the spectrum 100 times
+TUNE = [0, 0, 0, 2, 4, 4, 2, 4, 5, 7, 12, 12, 12, 7, 7, 7, 4, 4, 4, 0, 0, 0, 7, 5, 4, 2, 0]  # the round the singers sing, as semitones above its home note, one per syllable
+SPLIT = dict(gently=(2, 1))  # how a word's time is shared between its syllables when it is not even
+_mel = None
+
+
+def load(path):
+    x, sr = sf.read(path); x = x if x.ndim == 1 else x.mean(1)
+    return resample_poly(x, SR // 100, sr // 100) if sr != SR else x
+
+
+def hear(x, key=None):
+    """Everything measurable about a voice, frame by frame: pitch (midi, nan where the folds are still), how periodic it is, loudness in dB, and the spectrum in 48 bands."""
+    if isinstance(x, str):
+        st = os.stat(x); key = f"{os.path.basename(x)[:-4]}-{int(st.st_mtime)}-{st.st_size}"; f = f"{DIR}/{key}.npz"
+        if os.path.exists(f): return dict(np.load(f))
+        A = hear(load(x)); os.makedirs(DIR, exist_ok=True); np.savez(f, **A); return A
+    global _mel
+    x = np.asarray(x, float); x = x / (np.percentile(np.abs(x), 99.9) + 1e-9) * .5; y = resample_poly(x, 1, 2); r = SR // 2; hop = r // HP
+    lo, hi = r // 1150, r // 58; wi = 440; fl = wi + hi + 2; nf = max(1, (len(y) - fl) // hop + 1)  # lags for 58 to 1150 Hz; 20 ms of signal compared with itself, later
+    fr = np.lib.stride_tricks.sliding_window_view(np.pad(y, (fl // 2, fl)), fl)[::hop][:nf + fl // 2 // hop]; nf = len(fr)
+    c = irfft(np.conj(rfft(fr[:, :wi], 2048)) * rfft(fr, 2048), 2048)[:, :hi + 2]; cs = np.cumsum(np.pad(fr * fr, ((0, 0), (1, 0))), 1); e = cs[:, wi:wi + hi + 2] - cs[:, :hi + 2]
+    d = np.maximum(e[:, :1] + e - 2 * c, 0); cm = d * np.arange(hi + 2) / (np.cumsum(d, 1) + 1e-12); cm[:, :lo] = 2; cm[:, 0] = 2  # how unlike itself the sound is, one lag later (the YIN measure)
+    dip = (cm[:, 1:-1] < cm[:, :-2]) & (cm[:, 1:-1] <= cm[:, 2:]); best = np.where(dip, cm[:, 1:-1], 9).min(1, keepdims=True); ok = dip & (cm[:, 1:-1] < np.maximum(.15, best + .1)); k = np.where(ok.any(1), ok.argmax(1), 0) + 1  # the shortest lag that fits nearly as well as the best: longer ones are the same note counted twice
+    i = np.arange(nf); a, b, cc = d[i, k - 1], d[i, k], d[i, k + 1]; den = a - 2 * b + cc; off = np.where(np.abs(den) > 1e-12, .5 * (a - cc) / (den + 1e-12), 0).clip(-1, 1)
+    dm = b - .25 * (a - cc) * off; rho = np.clip(1 - dm / np.maximum(e[:, 0] + e[i, k], 1e-12), 0, .9999); f0 = r / (k + off)
+    lv = 10 * np.log10(blur(x * x, .01 * SR)[np.minimum((i * SR / HP).astype(int), len(x) - 1)] + 1e-12)
+    v = (cm[i, k] < .4) & (lv > np.percentile(lv, 95) - 42); p = np.where(v, 69 + 12 * np.log2(f0 / 440), np.nan)
+    med = median_filter(np.where(v, p, 0), 25); p[v & (np.abs(p - med) > 5)] = np.nan  # a lone leap of an octave is the measurement slipping, not the singer
+    p = np.where(np.isnan(p), np.nan, median_filter(np.nan_to_num(p), 3)); v = ~np.isnan(p); run = np.flatnonzero(np.diff(np.r_[0, v, 0]))
+    for a_, z_ in zip(run[::2], run[1::2]):
+        if z_ - a_ < 6: p[a_:z_] = np.nan
+    if _mel is None:
+        import librosa; _mel = librosa.filters.mel(sr=SR, n_fft=1024, n_mels=48, fmin=70, fmax=14000, norm=None)
+    S = np.abs(stft(x, SR, nperseg=1024, noverlap=1024 - SR // HM, padded=False, boundary="zeros")[2]) ** 2; mel = 10 * np.log10(_mel @ S + 1e-12).T
+    return dict(p=p, rho=rho, lv=lv, mel=mel.astype("f4"))
+
+
+def band(A, lo, hi):
+    """Level in dB between two frequencies, every 10 ms."""
+    import librosa; f = librosa.mel_frequencies(n_mels=50, fmin=70, fmax=14000)[1:-1]; return 10 * np.log10((10 ** (A["mel"][:, (f >= lo) & (f < hi)] / 10)).sum(1) + 1e-12)
+
+
+def nblur(p, s):
+    """Smooth a track that has holes, without smearing across them."""
+    ok = ~np.isnan(p); return np.where(ok, blur(np.nan_to_num(p), s) / np.maximum(blur(ok * 1., s), 1e-3), np.nan)
+
+
+def notes(A):
+    """Cut the pitch track into the notes that were sung: [start frame, end frame, median pitch]. A note ends where the voice stops or steps to a new pitch."""
+    p = A["p"]; v = ~np.isnan(p); out = []; run = np.flatnonzero(np.diff(np.r_[0, v, 0]))
+    for a, z in zip(run[::2], run[1::2]):
+        q = p[a:z]; n = z - a; w = min(40, n); box = lambda u: np.convolve(np.pad(u, w, mode="edge"), np.ones(w) / w, "same")[w:w + n]; s = box(box(q)) if n > 8 else q  # two 0.2 s averages hide vibrato but not a change of note
+        sl = np.abs(np.gradient(s)) * HP > 1.8; cut = [0]; r = np.flatnonzero(np.diff(np.r_[0, sl, 0]))
+        for i, j in zip(r[::2], r[1::2]):
+            if abs(s[min(j, n - 1)] - s[i]) > .7: cut.append((i + j) // 2)
+        cut.append(n)
+        for i, j in zip(cut, cut[1:]):
+            if j - i >= 12: m = q[i + (j - i) // 5:j - (j - i) // 5]; out.append((a + i, a + j, float(np.median(m))))
+    return out
+
+
+def traits(A):
+    """The habits of a voice as plain numbers: how it holds a note, moves between notes, shapes loudness, and how much of it is noise."""
+    p, lv, rho = A["p"], A["lv"], A["rho"]; N = notes(A); v = ~np.isnan(p); T = {}; held = []; tr = []; on = []; off = []; ref = np.percentile(lv[v], 90) if v.any() else 0
+    for k, (a, z, m) in enumerate(N):
+        q = 100 * (p[a:z] - m); n = z - a; L = lv[a:z]
+        if n >= .4 * HP:
+            slow = blur(q, .07 * HP); w = blur(q - slow, .015 * HP); env = np.sqrt(2 * blur(w * w, .09 * HP)); D = float(np.percentile(env[int(.4 * n):], 80)); h = np.hanning(n)
+            X = np.abs(rfft((q - slow) * h, 8192)) ** 2; f = np.arange(len(X)) * HP / 8192; bd = (f >= 3.5) & (f <= 8.5); pk = f[bd][X[bd].argmax()]; reg = float(X[np.abs(f - pk) < .8].sum() / (X[(f > 2) & (f < 14)].sum() + 1e-9))
+            go = np.flatnonzero(env > .5 * D); g9 = np.flatnonzero(env > .9 * D); i3 = slice(int(.12 * HP), n - int(.06 * HP)); sl = blur(q, .15 * HP)
+            Ls = blur(L, .03 * HP); top = np.percentile(Ls, 90); at = np.flatnonzero(Ls > top - 3)
+            held.append(dict(t=a / HP, d=n / HP, m=m, depth=D, rate=float(pk), reg=reg, vib=bool(D > 12 and reg > .45), onset=float(go[0] / HP) if len(go) else 0., grow=float((g9[0] - go[0]) / HP) if len(g9) and len(go) else 0.,
+                             drift=float(sl[i3].std()), jit=float((q - blur(q, .012 * HP))[i3].std()), bend=float(np.polyfit(np.arange(n)[i3] / HP, sl[i3], 1)[0]),
+                             attack=float(at[0] / HP) if len(at) else 0., peak=float(Ls.argmax() / n), swell=float(top - Ls[int(.1 * n)]), taper=float(top - Ls[int(.88 * n):].mean()), shim=float((L - blur(L, .012 * HP))[i3].std()), wav=float((Ls - blur(L, .15 * HP))[i3].std())))
+        if k and a - N[k - 1][1] < .08 * HP and abs(m - N[k - 1][2]) >= .8:
+            m0 = N[k - 1][2]; iv = m - m0; sg = np.sign(iv); a0 = max(N[k - 1][0], N[k - 1][1] - int(.3 * HP)); z1 = min(z, a + int(.3 * HP)); s = nblur(p[a0:z1], 2); u = (s - m0) / iv; ok = ~np.isnan(u)
+            lo_ = np.flatnonzero(ok & (u < .2)); hi_ = np.flatnonzero(ok & (u > .8)); lo_ = lo_[lo_ < (hi_[-1] if len(hi_) else 0)]
+            if len(lo_) and len(hi_):
+                i0 = lo_[-1]; i1 = hi_[hi_ > i0][0]; post = s[i1:i1 + int(.2 * HP)]; pre = s[max(0, i0 - int(.15 * HP)):i0 + 1]
+                tr.append(dict(iv=float(iv), time=float((i1 - i0) / HP), over=float(100 * np.nanmax(sg * (post - m))) if len(post) else 0., prep=float(100 * np.nanmax(-sg * (pre - m0))) if len(pre) else 0., late=float((a0 + (i0 + i1) / 2) / HP)))
+        if not k or a - N[k - 1][1] > .15 * HP:
+            s = nblur(p[a:z], 2); near = np.flatnonzero(np.abs(s - m) < .3); on.append(dict(scoop=float(100 * (m - np.nanmean(s[:4]))), settle=float(near[0] / HP) if len(near) else 0.))
+        if k == len(N) - 1 or N[k + 1][0] - z > .15 * HP: off.append(float(100 * (m - np.nanmean(p[z - 8:z]))))
+    md = lambda xs, d=0.: float(np.median(xs)) if len(xs) else d
+    H = [h for h in held if h["vib"]]; T["vib_share"] = len(H) / max(1, len(held)); T["vib_depth"] = md([h["depth"] for h in held]); T["vib_rate"] = md([h["rate"] for h in H], 5.5); T["vib_onset"] = md([h["onset"] for h in H], .2); T["vib_grow"] = md([h["grow"] for h in H], .2)
+    T["vib_even"] = md([h["reg"] for h in held]); T["vib_rate_spread"] = float(np.std([h["rate"] for h in H])) if len(H) > 1 else 0.
+    T["drift"] = md([h["drift"] for h in held]); T["jitter"] = md([h["jit"] for h in held]); T["bend"] = md([h["bend"] for h in held]); T["tuning"] = float(np.std([(m - round(m)) * 100 for _, _, m in N])) if N else 0.
+    T["slide_time"] = md([t["time"] for t in tr], .08); T["overshoot"] = md([t["over"] for t in tr]); T["prepare"] = md([t["prep"] for t in tr]); T["scoop"] = md([o["scoop"] for o in on]); T["settle"] = md([o["settle"] for o in on]); T["fall"] = md(off)
+    T["attack"] = md([h["attack"] for h in held]); T["peak_at"] = md([h["peak"] for h in held], .5); T["swell"] = md([h["swell"] for h in held]); T["taper"] = md([h["taper"] for h in held]); T["shimmer"] = md([h["shim"] for h in held]); T["waver"] = md([h["wav"] for h in held])
+    nl = np.array([np.percentile(lv[a:z], 80) for a, z, _ in N]); nm = np.array([m for _, _, m in N]); T["note_spread"] = float(nl.std()) if len(N) > 1 else 0.; T["loud_per_octave"] = float(np.polyfit(nm / 12, nl, 1)[0]) if len(N) > 3 and nm.std() > .5 else 0.
+    # brightness and noise, on frames where the voice is fully going
+    n2 = min(len(A["mel"]), len(p) // 2); p2 = p[:n2 * 2:2]; l2 = lv[:n2 * 2:2]; r2 = rho[:n2 * 2:2]; A2 = dict(mel=A["mel"][:n2]); vo = ~np.isnan(p2) & (l2 > ref - 15)
+    low, mid, hi_, air = band(A2, 100, 1000), band(A2, 2000, 5000), band(A2, 5000, 9000), band(A2, 9000, 14000); tilt = mid - low
+    if vo.sum() > 20:
+        G = np.c_[l2[vo] - ref, (p2[vo] - np.median(p2[vo])) / 12, np.ones(vo.sum())]; co = np.linalg.lstsq(G, tilt[vo], rcond=None)[0]; T["bright"] = float(np.median(tilt[vo])); T["bright_per_db"] = float(co[0]); T["bright_per_octave"] = float(co[1])
+        T["hiss"] = float(np.median((hi_ - low)[vo])); T["air"] = float(np.median((air - low)[vo])); h = 10 * np.log10(r2[vo] / (1 - r2[vo])); T["clean"] = float(np.median(h)); T["clean_low"] = float(np.percentile(h, 10))
+    else: T.update(bright=0., bright_per_db=0., bright_per_octave=0., hiss=0., air=0., clean=0., clean_low=0.)
+    un = np.isnan(p2) & (l2 > ref - 40); T["consonant_level"] = float(np.median(l2[un]) - ref) if un.sum() > 5 else -40.; T["consonant_share"] = float(un.sum() / max(1, un.sum() + vo.sum()))
+    T["consonant_pitch"] = float(np.median((hi_ + 0 * air - low)[un])) if un.sum() > 5 else 0.; T["range"] = float(np.percentile(l2[vo], 95) - np.percentile(l2[vo], 10)) if vo.sum() > 20 else 0.
+    T["centre"] = float(np.nanmedian(p)) if v.any() else 60.
+    return T, dict(held=held, slides=tr, starts=on, ends=off, notes=[(a / HP, z / HP, m) for a, z, m in N])
+
+
+PARTS = dict(  # which habits make up each part of the likeness
+    pitch=["drift", "jitter", "tuning", "slide_time", "overshoot", "prepare", "scoop", "settle", "fall", "bend"],
+    vibrato=["vib_share", "vib_depth", "vib_rate", "vib_onset", "vib_grow", "vib_even"],
+    dynamics=["attack", "peak_at", "swell", "taper", "waver", "note_spread", "loud_per_octave", "range", "bright_per_db", "bright_per_octave"],
+    noise=["clean", "clean_low", "hiss", "air", "shimmer", "consonant_level", "consonant_share", "consonant_pitch"])
+
+
+def formants(x, t0, t1, top=5500):
+    """The mouth's first resonances in a stretch of vowel, found by fitting a tube to the sound (LPC). Only steady for low voices; high notes have too few overtones to show them."""
+    import librosa; r = 11025; y = resample_poly(x[int(t0 * SR):int(t1 * SR)], 1, 4); y = np.append(y[0], y[1:] - .97 * y[:-1]); out = []
+    for i in range(0, len(y) - 330, 110):
+        a = librosa.lpc(y[i:i + 330] * np.hamming(330), order=12); z = np.roots(a); z = z[z.imag > 0]; f = np.angle(z) * r / 2 / np.pi; bw = -np.log(np.abs(z)) * r / np.pi; f = np.sort(f[(f > 200) & (f < top) & (bw < 500)])
+        if len(f) >= 3: out.append(f[:3])
+    return [float(v) for v in np.median(out, 0)] if out else [0., 0., 0.]
+
+
+def words_of(rec):
+    J = json.load(open(WORDS)); k = os.path.basename(rec)[:-4] if rec.endswith(".wav") else rec
+    return J[k]["words"] if k in J else None
+
+
+def study(rec, quiet=False):
+    """Measure one real vocal and save the numbers (never the sound)."""
+    path = rec if os.path.exists(rec) else f"{ROOT}/singers/{rec}.wav"; A = hear(path); T, D = traits(A); W = words_of(path); out = dict(traits=T, **D)
+    if W:
+        x = load(path); out["words"] = []
+        for w, a, z, m, o in W:
+            ph = say(w); v = [q for q in ph if q in VOW][0]; f = formants(x, o + .04, min(z, o + .3)) if z - o > .12 else [0, 0, 0]
+            out["words"].append(dict(word=w, lead=round(o - a, 3), vowel=v, mouth=[round(q) for q in f]))
+    v = ~np.isnan(A["p"]); gaps = np.flatnonzero(np.diff(np.r_[1, v, 1])); ref = np.percentile(A["lv"][v], 90); out["breaths"] = []
+    for a, z in zip(gaps[::2], gaps[1::2]):
+        if z - a > .25 * HP and a > 0 and z < len(v): L = A["lv"][a + 10:z - 10]; out["breaths"].append(dict(t=round(a / HP, 2), d=round((z - a) / HP, 2), level=round(float(np.percentile(L, 90) - ref), 1)))
+    os.makedirs(f"{DIR}/study", exist_ok=True); json.dump(out, open(f"{DIR}/study/{os.path.basename(path)[:-4]}.json", "w"), indent=1)
+    if not quiet:
+        print(f"{os.path.basename(path)}: {len(D['notes'])} notes, {len(D['held'])} held, {len(D['slides'])} slides between notes")
+        for k, ks in PARTS.items(): print(f"  {k}: " + "  ".join(f"{q}={T[q]:.3g}" for q in ks))
+        print(f"  centre={T['centre']:.1f} bright={T['bright']:.1f} dB   saved {DIR}/study/{os.path.basename(path)[:-4]}.json")
+    return out
+
+
+# ---------- making the built voice sing the same line ----------
+def plan(W, own=True):
+    """A real singer's word times as a line the built voice can perform: every syllable with the moment its vowel opens."""
+    home = float(np.median([w[3] - TUNE[i] for i, w in enumerate(_flat(W))])) if len(_flat(W)) == len(TUNE) else None; out = []; k = 0
+    for j, (w, a, z, m, o) in enumerate(W):
+        sy = syllables(say(w)); sh = SPLIT.get(w, (1,) * len(sy)); nxt = W[j + 1] if j + 1 < len(W) else None; joined = nxt and nxt[1] - z < .06
+        end = (nxt[4] if joined else z); span = end - o; t = o
+        for (on, v, co), s in zip(sy, sh):
+            d = span * s / sum(sh); note = home + TUNE[k] if home is not None else round(m); out.append(dict(on=on, v=v, co=co, t=t, d=d, notes=[(note, d)], vel=1., word=w)); t += d; k += 1
+    return out
+
+
+def _flat(W): return [w for w in W for _ in syllables(say(w[0]))]
+
+
+def sing_like(rec, V, mode="own", habit=None, seed=3):
+    """The built voice sings the recording's words at the recording's times. own: its own pitch and loudness. puppet: the real singer's pitch and loudness move the built throat."""
+    path = rec if os.path.exists(rec) else f"{ROOT}/singers/{rec}.wav"; W = words_of(path)
+    if not W: raise ValueError(f"I don't know the words of {rec}: only the singers in scores/singers.json have word times")
+    syl = plan(W); A = hear(path) if mode == "puppet" else None; old = dict(vocal.HABIT)
+    if habit: vocal.HABIT.update(habit)
+    try:
+        lead = .45; pup = None
+        if A is not None: pup = dict(pitch=A["p"], level=A["lv"] - np.percentile(A["lv"][~np.isnan(A["p"])], 90), rate=HP)
+        y, lead = vocal.perform(syl, V, seed, lead, puppet=pup)
+    finally: vocal.HABIT.clear(); vocal.HABIT.update(old)
+    y = vocal.polish(y)[int(lead * SR):]
+    if A is not None:  # ride the loudness so it follows the real singer's, wherever both are sounding
+        n = min(len(A["lv"]), int(len(y) / SR * HP)); i = (np.arange(n) * SR / HP).astype(int); mine = 10 * np.log10(blur(y * y, .01 * SR)[i] + 1e-12); v = ~np.isnan(A["p"][:n]); g = np.where(v, (A["lv"][:n] - np.percentile(A["lv"][:n][v], 90)) - (mine - np.percentile(mine[v], 90)), 0)
+        g = blur(np.clip(g, -15, 15), .04 * HP); y = y * 10 ** (np.interp(np.arange(len(y)) / SR * HP, np.arange(n), g) / 20)
+    return y / (np.percentile(np.abs(y), 99.9) + 1e-9) * .5
+
+
+# ---------- how alike two voices are ----------
+def gap(A, B, TA=None, TB=None, spread=None):
+    """Raw distances between two voices, part by part (smaller is closer)."""
+    from librosa.sequence import dtw
+    def prep(X):
+        n = min(len(X["mel"]), len(X["p"]) // 2); l = X["lv"][:n * 2:2]; v = ~np.isnan(X["p"][:n * 2:2]); ref = np.percentile(l[v], 90); act = np.flatnonzero(l > ref - 40); a, z = act[0], act[-1] + 1
+        m = X["mel"][a:z] - ref; m = np.maximum(m, m[v[a:z]].max() - 60); return m, v[a:z], l[a:z] - ref
+    ma, va, la = prep(A); mb, vb, lb = prep(B); ca = ma - ma.mean(0); cb = mb - mb.mean(0)
+    from scipy.spatial.distance import cdist
+    C = cdist(ca[::2], cb[::2], "cityblock") / ca.shape[1]; _, wp = dtw(C=C); wp = wp[::-1]; i, j = wp[:, 0] * 2, wp[:, 1] * 2; out = dict(mel=float(C[wp[:, 0], wp[:, 1]].mean()))
+    both = va[i] & vb[j]; da = dct(ma, norm="ortho", axis=1)[:, 1:13]; db = dct(mb, norm="ortho", axis=1)[:, 1:13]; out["mouth"] = float(np.sqrt(2 * ((da[i][both] - db[j][both]) ** 2).sum(1)).mean()) if both.sum() > 10 else 99.
+    sa = 10 * np.log10((10 ** (ma[va] / 10)).mean(0)); sb = 10 * np.log10((10 ** (mb[vb] / 10)).mean(0)); out["colour"] = float(np.sqrt((((sa - sa.mean()) - (sb - sb.mean())) ** 2).mean()))
+    if TA and TB and spread:
+        for k, ks in PARTS.items(): out[k] = float(np.mean([min(4., abs(TA[q] - TB[q]) / spread[q]) for q in ks]))
+    return out
+
+
+def people(sex=None, vib=None):
+    J = json.load(open(WORDS)); return [k for k in sorted(J) if os.path.exists(f"{ROOT}/singers/{k}.wav") and (sex is None or k[0] == sex) and (vib is None or k.endswith("v") == vib)]
+
+
+def _hear(k): A = hear(f"{ROOT}/singers/{k}.wav"); return k, A, traits(A)[0]
+
+
+def crowd(force=False):
+    """Measure every real singer against every other of the same sex and manner. That spread is the yardstick: what 'another human' means in numbers."""
+    if os.path.exists(LAB) and not force: return json.load(open(LAB))
+    from concurrent.futures import ProcessPoolExecutor
+    with ProcessPoolExecutor(10) as ex: R = {k: (A, T) for k, A, T in ex.map(_hear, people())}
+    spread = {q: float(np.std([R[k][1][q] for k in R]) + 1e-6) for ks in PARTS.values() for q in ks}; mean = {q: float(np.mean([R[k][1][q] for k in R])) for q in spread}
+    pairs = [(a, b) for a in R for b in R if a < b and a[0] == b[0] and a.endswith("v") == b.endswith("v") and a.rstrip("v") != b.rstrip("v")]
+    with ProcessPoolExecutor(10) as ex: G = list(ex.map(_pair, [(a, b, spread) for a, b in pairs]))
+    cal = {k: [float(np.percentile([g[k] for g in G], 50)), float(np.percentile([g[k] for g in G], 90))] for k in G[0]}
+    lab = dict(note="made by mimic.py crowd from the 38 recordings in singers/: the spread between real singers. No audio.", spread=spread, mean=mean, parts=cal, traits={k: R[k][1] for k in R}, pairs=len(pairs))
+    lab["humans"] = {f"{a}/{b}": round(total(rate(g, lab))) for (a, b), g in zip(pairs, G)}
+    json.dump(lab, open(LAB, "w"), indent=1); return lab
+
+
+def _pair(a): A, B = hear(f"{ROOT}/singers/{a[0]}.wav"), hear(f"{ROOT}/singers/{a[1]}.wav"); return gap(A, B, traits(A)[0], traits(B)[0], a[2])
+
+
+def rate(g, lab):
+    """Turn distances into likeness. 95 is the typical distance between two real singers, 90 the distance that only one pair in ten exceeds, and every 5 points lower is one more such step away."""
+    return {k: float(np.clip(95 - 5 * (g[k] - lab["parts"][k][0]) / (lab["parts"][k][1] - lab["parts"][k][0]), 0, 100)) for k in g}
+
+
+def human(x, soft=False):
+    """The ear's verdict (tools/ear.py): the share of its checks that fall inside the range real singers cover. soft gives part credit for a near miss, so a search can climb."""
+    import ear; c = ear.check(x, SR); m = c["metrics"]
+    if not soft or not m: return float(c["score"])
+    w = {k: ear.HUMAN[k][2] for k in m}; return float(100 * (1 - sum(w[k] * min(1., m[k]["far"] * 2) for k in m) / sum(w.values())))
+
+
+def total(r):
+    """One number: half is likeness to the real singer part by part, half is the ear's verdict on whether it passes for a person at all."""
+    like = float(np.mean([v for k, v in r.items() if k != "human"])); return .5 * like + .5 * r["human"] if "human" in r else like
+
+
+def score(a, b, lab=None, show=True, soft=False):
+    """Likeness of voice a (a file or audio) to real voice b, part by part."""
+    lab = lab or crowd(); x = load(a) if isinstance(a, str) else np.asarray(a); A = hear(x); B = hear(b if os.path.exists(b) else f"{ROOT}/singers/{b}.wav"); g = gap(A, B, traits(A)[0], traits(B)[0], lab["spread"]); r = rate(g, lab); r["human"] = human(x, soft)
+    if show: print(f"{total(r):.0f}%  " + "  ".join(f"{k} {v:.0f}" for k, v in r.items()))
+    return r
+
+
+# ---------- learning from the difference ----------
+TRAIN = dict(f=["f1v", "f2v", "f5v", "f8v", "f3", "f7"], m=["m2v", "m6v", "m7v", "m11v", "m3", "m10"]); TEST = dict(f=["f4v", "f9v", "f6"], m=["m4v", "m5v", "m1"])  # the test singers are never searched on: they show whether what was learned carries over
+THROAT = dict(mouth=(.85, 1.35), breath=(.03, 2.5), open=(.4, .8), bright=(1200, 7000), ring=(0, 1), rough=(.002, .03), lisp=(.7, 1.3), walls=(.6, 2.), centre=(40, 76))  # what a body may be, for the search
+MANNER = dict(vib=(5, 120), rate=(4.6, 6.6), after=(0, .4), drift=(2, 25), scoop=(0, 2))
+HABITS = dict(early=(0, .1), quick=(5, 14), damp=(.4, 1), sour=(0, 30), vib_start=(.3, 1), vib_grow=(.1, .6), vib_end=(.5, 1.1), hurry=(0, .25), vib_short=(.1, 1), vib_wander=(.05, .5), rate_wander=(.01, .12), sag=(0, .6), swell=(0, 6), peak=(.15, .6), ease=(0, 4),
+              taper=(0, 10), uneven=(0, 4), waver=(0, 3), tremble=(0, 2), veil=(0, 1), sigh=(0, 5), loud_oct=(0, 18), bright_db=(0, 2.5), press=(0, .2), wander=(0, .08), flesh=(.008, .04), flicker=(0, .6), throb=(0, 3), glint=(0, .6), gape=(0, .06), squeeze=(0, .6))
+
+
+def body(k, B=None):
+    """The body the built voice uses for a singer: the woman's or the man's, by how high they sing."""
+    B = B or {}; lab = crowd(); hi = lab["traits"][k]["centre"] > 57 if k in lab["traits"] else k[0] == "f"; return dict(vocal.BODY, **vocal.BODIES["ana" if hi else "leo"], **B.get("f" if hi else "m", {}))
+
+
+def _try(job):
+    """One singer, one way of singing, one set of numbers: how alike?"""
+    import warnings; warnings.filterwarnings("ignore"); k, mode, B, H, soft = job; r = score(sing_like(k, body(k, B), mode, H), k, show=False, soft=soft); return total(r), r
+
+
+def stand(B=None, H=None, who=None, show=True, soft=False):
+    """Where the built voice stands: against each real singer, as a puppet (their pitch and loudness, our throat) and on its own (our performance too)."""
+    from concurrent.futures import ProcessPoolExecutor
+    who = who or TRAIN["f"] + TRAIN["m"] + TEST["f"] + TEST["m"]; jobs = [(k, m, B, H, soft) for k in who for m in ("puppet", "own")]
+    with ProcessPoolExecutor(11) as ex: R = list(ex.map(_try, jobs))
+    out = {}
+    for (k, m, *_), (t, r) in zip(jobs, R): out.setdefault(k, {})[m] = dict(total=t, **r)
+    if show:
+        lab = crowd(); hs = {}
+        for pr, v in lab["humans"].items():
+            for k in pr.split("/"): hs.setdefault(k, []).append(v)
+        print("singer   puppet  own   other humans   parts of own (and of puppet)")
+        for k in who:
+            o, p = out[k]["own"], out[k]["puppet"]; print(f"{k:7} {p['total']:5.0f}% {o['total']:4.0f}%   {np.median(hs.get(k, [0])):.0f}% ({min(hs.get(k, [0]))}-{max(hs.get(k, [0]))})   " + " ".join(f"{q} {o[q]:.0f}({p[q]:.0f})" for q in o if q != "total") + ("   test" if k in TEST["f"] + TEST["m"] else ""))
+        for m in ("puppet", "own"): print(f"{m}: searched-on singers {np.mean([out[k][m]['total'] for k in who if k not in TEST['f'] + TEST['m']]):.1f}%, test singers {np.mean([out[k][m]['total'] for k in who if k in TEST['f'] + TEST['m']] or [0]):.1f}%")
+    return out
+
+
+def fit(rounds=6, what="all"):
+    """Search for the bodies and habits that bring the built voice closest to the real singers. Each round tries eleven changes to a few numbers on a fresh handful of singers and keeps the best if it beats the current numbers on those same singers.
+    The state is kept between runs in the lab folder, so run it again to go on. `bake` then prints what to write into vocal.py."""
+    from concurrent.futures import ProcessPoolExecutor
+    f = f"{DIR}/fit.json"; S = json.load(open(f)) if os.path.exists(f) else dict(B=dict(f={}, m={}), H={}, step=.25, log=[]); rng = np.random.default_rng(len(S["log"]) + 1); os.makedirs(DIR, exist_ok=True)
+    space = [("H", k, *v) for k, v in HABITS.items()] * (what != "throat") + [(s, k, *v) for s in "fm" for k, v in {**THROAT, **(MANNER if what != "throat" else {})}.items()]; modes = ("puppet",) if what == "throat" else ("own",) if what == "habit" else ("puppet", "own")
+    def get(S, w, k): return (S["H"].get(k, vocal.HABIT[k]) if w == "H" else S["B"][w].get(k, body("f1" if w == "f" else "m1")[k]))
+    with ProcessPoolExecutor(12) as ex:
+        for r in range(rounds):
+            t0 = time.time(); who = list(rng.choice(TRAIN["f"], 2, replace=False)) + list(rng.choice(TRAIN["m"], 2, replace=False)); C = [S]
+            for _ in range(11 if len(modes) == 1 else 5):
+                c = json.loads(json.dumps(dict(B=S["B"], H=S["H"])))
+                for i in rng.choice(len(space), rng.integers(1, 6), replace=False):
+                    w, k, lo, hi = space[i]; v = float(np.clip(get(S, w, k) + rng.normal() * S["step"] * (hi - lo), lo, hi)); (c["H"] if w == "H" else c["B"][w])[k] = round(v, 4)
+                C.append(c)
+            jobs = [(k, m, c["B"], c["H"], True) for c in C for k in who for m in modes]; R = [t for t, _ in ex.map(_try, jobs)]; n = len(who) * len(modes); sc = [float(np.mean(R[i * n:(i + 1) * n])) for i in range(len(C))]; b = int(np.argmax(sc))
+            if b: S["B"], S["H"] = C[b]["B"], C[b]["H"]; S["step"] = min(.35, S["step"] * 1.15)
+            else: S["step"] = max(.02, S["step"] * .85)
+            S["log"].append([round(sc[0], 2), round(sc[b], 2)]); json.dump(S, open(f, "w"), indent=1); print(f"round {len(S['log'])}: {sc[0]:.2f} -> {sc[b]:.2f} on {' '.join(who)}  step {S['step']:.2f}  {time.time() - t0:.0f}s", flush=True)
+    return S
+
+
+def bake():
+    """What the search found, as lines for vocal.py."""
+    S = json.load(open(f"{DIR}/fit.json")); print("HABIT changes:", ", ".join(f"{k}={v:g}" for k, v in S["H"].items()))
+    for s, nm in (("f", "ana"), ("m", "leo")): print(f"{nm}:", ", ".join(f"{k}={v:g}" for k, v in S["B"][s].items()))
+    return S
+
+
+if __name__ == "__main__":
+    try:
+        c = sys.argv[1] if len(sys.argv) > 1 else ""
+        if c == "study": study(sys.argv[2])
+        elif c == "crowd":
+            lab = crowd(force=True); h = np.array(list(lab["humans"].values())); print(f"{lab['pairs']} pairs of real singers: likeness median {np.median(h):.0f}%, lowest tenth under {np.percentile(h, 10):.0f}%, lowest {h.min():.0f}%")
+        elif c == "score": score(sys.argv[2], sys.argv[3])
+        elif c == "sing-like":
+            k = os.path.basename(sys.argv[2]).replace(".wav", ""); V = body(k) if len(sys.argv) < 4 else dict(vocal.BODY, **vocal.BODIES[sys.argv[3]]); os.makedirs(f"{ROOT}/sounds/lab", exist_ok=True)
+            for m in ("puppet", "own"): y = sing_like(sys.argv[2], V, m); sf.write(f"{ROOT}/sounds/lab/{k}-{m}-v1-1.wav", y, SR, subtype="PCM_24"); print(f"{m:7} sounds/lab/{k}-{m}-v1-1.wav  ", end=""); score(y, sys.argv[2])
+        elif c == "stand": stand(json.load(open(f"{DIR}/fit.json"))["B"] if "fit" in sys.argv else None, json.load(open(f"{DIR}/fit.json"))["H"] if "fit" in sys.argv else None)
+        elif c == "fit": fit(int(sys.argv[2]) if len(sys.argv) > 2 else 6, sys.argv[3] if len(sys.argv) > 3 else "all")
+        elif c == "bake": bake()
+        else: raise ValueError(__doc__.split("\n")[1])
+    except (ValueError, KeyError, OSError) as e: print(e, file=sys.stderr); sys.exit(1)

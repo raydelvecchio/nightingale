@@ -1,0 +1,15 @@
+# a first test of the built voice: one singer, then the same line with a double and a harmony
+bpm 100
+key A minor
+sound solo
+take body=ana
+@1 hold:E4:1 me:G4:1 close:A4:2 to/night:G4/E4:1/3
+sound stack
+take body=ana
+take body=ana seed=2 pan=-0.6 gain=-7
+take body=wisp seed=3 pan=0.6 gain=-8 harm=2
+take body=leo seed=4 gain=-8 oct=-1
+@1 hold:E4:1 me:G4:1 close:A4:2 to/night:G4/E4:1/3
+sound low
+take body=leo
+@1 life:E3:1 is:D3:1 but:C3:1 a:B2:1 dream:A2:4

@@ -5,6 +5,7 @@ import { basename, dirname, resolve } from "node:path";
 import { homedir } from "node:os";
 const ROOT = import.meta.dir, URL_ = "http://127.0.0.1:4141";
 process.chdir(ROOT);
+if (existsSync(`${homedir()}/.cache/huggingface/hub/models--Systran--faster-whisper-small`)) process.env.HF_HUB_OFFLINE = "1"; // the listening model is already here: never wait on the network for it
 const [cmd = "help", ...a] = process.argv.slice(2);
 const fail = (m: string): never => { console.error(m); process.exit(1); };
 const run = (c: string[]) => { const p = Bun.spawnSync(c, { stdout: "pipe", stderr: "pipe" }); return { ok: p.exitCode === 0, out: p.stdout.toString().trim(), err: p.stderr.toString().trim() }; };
@@ -131,6 +132,14 @@ const C: Record<string, (...x: any[]) => any> = {
   async sing() { // fetch | who [SINGER] | SCORE
     const [what, x] = a; if (!what) fail("sing fetch | who [SINGER] | scores/NAME.txt"); const w = what === "fetch" || what === "who", f = w ? "" : [what, `scores/${what}.txt`, `songs/${what}.txt`].find(p => p.endsWith(".txt") && existsSync(p)) ?? fail(`no score '${what}'`);
     const r = run([".venv/bin/python", "tools/sing.py", ...(w ? [what, ...(x ? [x] : [])] : ["write", f])]); if (!r.ok) fail(r.err); console.log(r.out); if (!w) await C.hear(basename(f, ".txt"));
+  },
+  async vocal() { // SCORE | try "words" [BODY] [NOTE] | judge SET | bodies | check FILE.. | compare A B | lab ...
+    const [what, ...r] = a; if (!what) fail('vocal SCORE | try "words" [BODY] [NOTE] | judge SET | bodies | check FILE | compare A B | lab ...'); const py = (f: string, ...x: string[]) => { const q = run([".venv/bin/python", f, ...x]); if (!q.ok) fail(q.err); console.log(q.out); };
+    if (what === "try") { py("tools/vocal.py", "try", ...r); await C.hear("lab/try"); }
+    else if (what === "judge" || what === "bodies") py("tools/vocal.py", what, ...r);
+    else if (what === "check" || what === "compare") py("tools/ear.py", what, ...r.map(f => existsSync(f) ? f : resolve(process.env.PWD ?? ".", f)));
+    else if (what === "lab") py("tools/mimic.py", ...r);
+    else { const f = [what, `scores/${what}.txt`].find(q => q.endsWith(".txt") && existsSync(q)) ?? fail(`no score '${what}'`); py("tools/vocal.py", "write", f); await C.hear(basename(f, ".txt")); }
   },
   spark() { const l = read(".claude/skills/nightingale/sparks.txt").split("\n").filter(x => x && !x.startsWith("#")); const by: Record<string, string[]> = {}; for (const x of l) { const [k, ...v] = x.split(": "); (by[k] ??= []).push(v.join(": ")); } for (const [k, v] of Object.entries(by)) console.log(`${k}: ${v[Math.floor(Math.random() * v.length)]}`); },
   doctor() { const r = run([".venv/bin/python", "tools/doctor.py"]); console.log(r.out || r.err); if (!r.ok) process.exit(1); },

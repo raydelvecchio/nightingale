@@ -11,7 +11,7 @@ Nightingale is a toolkit you operate to produce electronic music with a person l
 
 ## Strict rules
 
-1. **NO VOICE MAY SOUND LIKE AI.** Every voice is a recording of a real person, at the pitch and pace they performed it. No text-to-speech, no cloning, no tuning, no stretching, no pitched copies. The tools refuse it. If no real recording fits, the track has no voice.
+1. **NO VOICE MAY SOUND LIKE AI.** A voice is a recording of a real person, or one the studio built and that passed the checks: `./nightingale vocal check FILE` must print no `!` line, and the person has the last word. Their ears outrank every score. If nothing passes, the track has no voice.
 2. **Nothing may sound small, thin or fizzy.** Set `tone=` on the master and `level=` on every track, and fix every line that starts with `!` before the person hears it.
 
 ## Which file for which job
@@ -41,6 +41,10 @@ Nightingale is a toolkit you operate to produce electronic music with a person l
 | `tools/sounds.py` | free recorded sounds and instruments, chopping, adding files |
 | `tools/voice.py`, `tools/people.py` | recordings: words, timing, cutting; finding real speakers |
 | `tools/sing.py`, `scores/` | voice files written word by word from real singers |
+| `tools/vocal.py`, `tools/throat.py`, `tools/phones.py` | the built voice: a score of words and notes sung by a modelled larynx and mouth |
+| `tools/ear.py` | scores any vocal against ranges measured on real singers, and names what is wrong |
+| `tools/mimic.py` | the voice lab: study a real vocal, re-sing it, score how close it is, fit a body to it |
+| `tools/booth.py` | the vocal booth: de-ess, level, tone, doubles, reverb, delay, ad-lib effects |
 | `tools/listen.py` | measures a mix, checks it, compares it with a reference |
 | `tools/pack.py` | export to Ableton, FL Studio and others |
 | `tools/doctor.py` | fails if a command, setting or recipe word is undocumented |

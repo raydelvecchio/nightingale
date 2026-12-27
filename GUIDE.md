@@ -31,10 +31,14 @@ Sounds, drums and the bass engines for wubs and growls (details in the skill's s
     ./nightingale hear SET | SET/SOUND | RECORDING ...     play sounds or recordings as pads
     ./nightingale sound list | fetch | make | vary | keep | info | all | add | chop | resample | pack
 
-Voices (details in vocals.md). Real people only. There is no voice generator in this studio, and a render stops if a song asks for one:
+Voices (details in vocals.md and voice-lab.md). Recordings of real people, or the built voice once it passes `vocal check`:
 
     ./nightingale sing SCORE                               write voice files word by word, from real singers, as a playable sound set
     ./nightingale sing who [SINGER] | sing fetch           what each singer sang: note and length of every word
+    ./nightingale vocal SCORE                              sing a score of words and notes with the built voice, as a playable sound set
+    ./nightingale vocal try "words" [BODY] [NOTE] | bodies | judge SET     test a body or a word; list bodies; can the words be understood
+    ./nightingale vocal check FILE... | compare A B        human score 0-100 against real singers, with a `!` line for each defect
+    ./nightingale vocal lab ...                            the voice lab (tools/mimic.py): study, re-sing and fit against a real vocal
     ./nightingale people [search "WORDS" [LANGUAGE] | get ITEM [CHAPTER NAME] | find "WORDS" | fetch]
 
 Every render writes a tagged 24-bit AIFF to `~/Music/Nightingale`. A package goes to `~/Music/Nightingale/TITLE project` and opens with `START HERE.txt`, which has the steps for each program.
