@@ -1,0 +1,49 @@
+# Vocals
+
+Best to worst: **their own voice**, a performed line from a cast voice, a chopped scrap of either, the quick sketch voice. Ask for the first before settling for the second.
+
+## Their recording
+
+They press Record on the studio page. Then:
+
+1. `./nightingale take` gives the words, timing, melody and how far off pitch it is.
+2. Clean it with a light hand first: `voice hook take=idea-1 |`. That trims, levels and warms, and keeps everything human.
+3. Only if they ask: `snap=0.5` for timing, `tune=0.4` to steady the pitch, `tune=1` for the hard effect. Tuning everything is what makes it robotic.
+4. Ask for three more takes and use different ones when the line returns. Double a hook with a second take panned or low, not with a copy.
+
+To coach a take: give a picture, not a pitch. "Say it as if you're about to leave." "Now bored." "Now smiling, closer to the mic." Phone recordings are welcome: `./nightingale import FILE NAME`.
+
+## Casting a voice
+
+    ./nightingale cast lola "description" ["audition line"] [spanish|english]
+    ./nightingale cast lola pick 2
+    ./nightingale cast me from idea-1             use a recording as the voice
+    ./nightingale act lola "Baja la luz... sube el bajo." 4 luz
+    ./nightingale hear act-lola-luz-1 act-lola-luz-3
+    ./nightingale cast                            who is in the cast
+
+- Describe a person in a situation, not a sound: age, city, how close they are to the microphone, what kind of night it has been, what they want. Add "natural, uneven, audible breaths, not a narrator".
+- `act` records several takes and reports how many words came through, length in beats, and pitch movement. Drop takes under 90% unless the slip is charming. Under 3 semitones of movement usually sounds read aloud; very high can be comic.
+- Punctuation directs: `...` waits, `!` lifts, `¿?` curls up. Write how people talk, with half sentences and repeats.
+- Performances land in `takes/`. When a song uses one, commit it (`git add -f takes/act-...`) so the song can be rebuilt. The person's own recordings stay out of git unless they say otherwise.
+- Only copy the voice of the person asking, or of someone who has agreed. Never imitate an artist or any real person who has not.
+
+## Words
+
+- Write a situation, not a slogan. A stranger at the door, a joke that got out of hand, someone lying about going home.
+- Short beats clever. One line people can shout, one they only notice the third time.
+- Say it aloud over the beat. Stress should land on or just before a beat.
+- For Spanish, pick a place and use its words; do not mix Madrid, San Juan and Mexico City in one mouth. Ask a native speaker when unsure.
+- Skip fire, night, dance, feel the music, hands up, unless you are making fun of them.
+
+## Placing
+
+- A line should start a little early or late, rarely on bar 1 beat 1. Leave two empty bars after it.
+- Chops: `from=1.3 to=2.2` cuts a word out by seconds (see `take` for word times). In a pattern, `seis@3` starts three steps in, `seis<` plays backwards, `no:3` stutters, `shh^` throws it into the echo.
+- Lower and dirtier answer: `shift=-5 formant=0.88 dirt=0.5`. `shift` and `formant` move the voice without the robot; past 7 semitones it is an effect.
+- Keep the main voice dry and close. Put the space on the chops.
+- `beats=` forces a length. Beyond about 20% you will hear it.
+
+## The sketch voice
+
+`voice x by=em_alex | words` speaks at once and sounds like a machine. Use it to test where words go, then replace it. `take=... by=...` makes that voice follow a recording's melody: a demo, not a vocal.

@@ -1,1 +1,1 @@
-Read [GUIDE.md](GUIDE.md) before doing anything here. It has the working loop, every command and the song format.
+Read [.claude/skills/nightingale/SKILL.md](.claude/skills/nightingale/SKILL.md) before doing anything here: it says how to work with the person and what good sounds like. [GUIDE.md](GUIDE.md) has every command and the song format.

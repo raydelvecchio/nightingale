@@ -1,0 +1,27 @@
+"""Keeps the guide and skill honest: every command, setting and layer must be documented, and every recipe and song must build."""
+import glob, os, re, subprocess, sys
+import forge
+
+read = lambda p: open(p, encoding="utf8").read(); bad = []
+K = ".claude/skills/nightingale/"; docs = read("GUIDE.md") + "".join(read(f) for f in glob.glob(K + "*.md")); sound = read(K + "sound-design.md"); guide = read("GUIDE.md"); cli, c = read("nightingale"), read("engine/tt.c")
+has = lambda w, t: re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", t)
+for m in re.findall(r"^  (?:async )?(\w+)\(", cli.split("const C:")[1], re.M):
+    if m not in ("help", "stop_server") and not has(f"nightingale {m}", docs) and not re.search(rf"\| {m}\b", guide): bad.append(f"command '{m}' is not in the docs")
+for w in re.findall(r"what === \"(\w+)\"|\"(make|vary|keep|info|all)\"", cli): w = w[0] or w[1]; has(w, sound) or bad.append(f"'sound {w}' is not in sound-design.md")
+tk = " ".join(re.findall(r'"([^"]*)"', c.split("static const char *TK =")[1].split(";")[0])).split(); sec = re.search(r'known\(&u->o, "([^"]*)"\)', c)[1].split(); kinds = re.search(r'strstr\(" (kick [^"]*)"', c)[1].split()
+for w in {*tk, *sec, *kinds}: has(w, guide) or bad.append(f"song setting '{w}' is not in GUIDE.md")
+for w in re.findall(r'!strcmp\(w, "(\w+)"\)', c): has(w, guide) or bad.append(f"song statement '{w}' is not in GUIDE.md")
+vk = re.search(r"KEYS = \{([^}]*)\}", read("voice.py"))[1]
+for w in re.findall(r'"(\w+)"', vk): has(w, docs) or bad.append(f"voice setting '{w}' is not in the docs")
+for w in {*forge.LAYER, *forge.OUT, *forge.KINDS, *forge.SHAPES, *(k for d in forge.KINDS.values() for k in d)}: has(w, sound) or bad.append(f"recipe word '{w}' is not in sound-design.md")
+for f in glob.glob("recipes/*/*.txt"):
+    try: forge.parse(read(f))
+    except ValueError as e: bad.append(f"{f}: {e}")
+for f in glob.glob(K + "*.md") + ["README.md", "AGENTS.md", "GUIDE.md"]:
+    for l in re.findall(r"\]\((?!http)([^)#]+)\)", read(f)):
+        if not os.path.exists(os.path.join(os.path.dirname(f), l)): bad.append(f"{f} links to missing {l}")
+os.makedirs("build/doctor", exist_ok=True)
+for f in glob.glob("songs/*.song") + glob.glob("starters/*.song"):
+    v = f"build/{os.path.basename(f)[:-5]}/vox"; r = subprocess.run(["bin/tt", f, "build/doctor", v], capture_output=True, text=True)
+    if r.returncode: bad.append(f"{f}: {r.stderr.strip()}")
+print("\n".join(bad) if bad else "all good: tools, docs, recipes and songs agree"); sys.exit(bool(bad))

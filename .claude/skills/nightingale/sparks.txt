@@ -1,0 +1,33 @@
+# Dealt by ./nightingale spark, one per line kind. Add your own.
+Scene: a laundromat that turns into a club at 3 am
+Scene: the last ferry home, engine under the floor
+Scene: a wedding band packing up while someone keeps dancing
+Scene: a rooftop during a blackout, one battery speaker
+Scene: a kitchen party heard from the stairwell
+Scene: a taxi with the windows down and the driver's own radio
+Scene: a carnival the morning after
+Scene: a swimming pool drained for the winter
+Rule: no melody, only voices and drums
+Rule: the kick disappears for the whole second drop's first bar
+Rule: every tonal sound comes from one two-second recording
+Rule: nothing repeats within four bars except the kick
+Rule: only five tracks, ever
+Rule: the loudest sound is a human one
+Rule: no riser, no crash, no white noise
+Rule: the bass may use three notes, but never on the beat
+Rule: one instrument is always slightly out of tune
+Signature: a percussion loop five steps long over the 4/4
+Signature: a laugh, cut up and played as the hi-hat
+Signature: a sub that slides up a semitone once every 16 bars
+Signature: a chord played backwards into the clap
+Signature: someone counting, and getting it wrong
+Signature: a bottle, tuned, as the lead
+Signature: a word that is only finished in the last break
+Twist: resample the drop and play it at half speed in the break
+Twist: swap the jobs of the hats and the voice for eight bars
+Twist: let the drop arrive a bar early
+Twist: play the break with the drums from another room
+Twist: end on the quietest sound in the track
+Twist: remove the part you like most and see who misses it
+Twist: put a full bar of near silence where the fill should be
+Twist: let one drum speed up on its own and fall back in line
