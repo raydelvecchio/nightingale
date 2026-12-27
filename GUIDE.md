@@ -9,7 +9,7 @@ There is no interface for most of this. The person talks; the agent runs the com
 ## Commands
 
     ./nightingale open                 open the studio page
-    ./nightingale songs | new house|techno|dubstep NAME | use NAME
+    ./nightingale songs | new house|techno|dubstep|melodic NAME | use NAME
     ./nightingale render "note"        render, save a version, load it in the page
     ./nightingale versions | undo | restore N
     ./nightingale ab 3 5               load two versions; X switches between them
@@ -31,12 +31,11 @@ Sounds, drums and the bass engines for wubs and growls (details in the skill's s
     ./nightingale hear SET | SET/SOUND | RECORDING ...     play sounds or recordings as pads
     ./nightingale sound list | fetch | make | vary | keep | info | all | add | chop | resample | pack
 
-Voices (details in vocals.md). Real people first; `cast` and `act` are synthetic and only for sketches:
+Voices (details in vocals.md). Real people only. There is no voice generator in this studio, and a render stops if a song asks for one:
 
+    ./nightingale sing SCORE                               write voice files word by word, from real singers, as a playable sound set
+    ./nightingale sing who [SINGER] | sing fetch           what each singer sang: note and length of every word
     ./nightingale people [search "WORDS" [LANGUAGE] | get ITEM [CHAPTER NAME] | find "WORDS" | fetch]
-
-    ./nightingale cast NAME "description" | cast NAME pick N | cast NAME from RECORDING
-    ./nightingale act NAME "words" [COUNT] [LABEL]
 
 Every render writes a tagged 24-bit AIFF to `~/Music/Nightingale`. A package goes to `~/Music/Nightingale/TITLE project` and opens with `START HERE.txt`, which has the steps for each program.
 
@@ -54,10 +53,14 @@ One statement per line. `#` starts a comment. A step is a 16th note; 16 steps ar
     pattern NAME TRACK steps
     section NAME BARS pattern pattern[changes] ...
 
-**voice**: `take=RECORDING` plays a recording or performance. `from` `to` (seconds of the original) keep part of it, and `land` (seconds) is the moment that falls on the step, with whatever comes before it played early. `snap` 0-1 pulls word starts to the grid, `beats` sets an exact length, `shift` semitones, `formant` (below 1 is a bigger body), `dirt` 0-1, `dry=1` skips the vocal chain. `tune` 0-1 pulls the pitch to the key (off unless set), `notes=A2,C3` to exact notes. With a take, `speed` works like a sampler: 1.189 is three semitones up and faster. Without `take`, `by` picks a quick sketch voice (Spanish: em_alex, em_santa, ef_dora; English with `lang=en-us`: am_michael, af_heart).
+**voice**: `take=RECORDING` plays a recording of a person. `from` `to` (seconds of the original) keep part of it, and `land` (seconds) is the moment that falls on the step, with whatever comes before it played early. `snap` 0-1 slides the whole line toward the grid without stretching it, `speed` works like a sampler and is limited to one semitone (0.944 to 1.059), `dirt` 0-1, `dry=1` skips the vocal chain. Tuning, stretching, formants and generated voices do not exist here on purpose.
+
+**master**: `loud` is the finished loudness, `drive` the density. `tone=house|techno|melodic|heavy` measures the loud parts after mastering and corrects the balance to what released records of that kind measure, so low end and hiss come out right without anyone diagnosing them. A render prints a line starting with `!` for anything it could not fix.
+
+**level**: on any track, sets how loud its loud moments are, in dB, after every filter, drive and effect. Use it instead of `gain`: it always does what it says. Kick, snare and bass sit around -9 to -14, chords and voices -14 to -18, hats and air -24 to -30.
 
 **track kinds**: kick, hat, clap, snare, perc, shaker, ride, crash, riser, down, impact, synth, vox, kit, keys.
-Any track: `gain` dB, `pan`, `hp`, `lp`, `drive`, `duck` 0-1 (dips under the kick) with `rel` seconds, `rev` with `size`, `dly` with `dtime` steps and `dfb`, `crush` (old sampler rate, Hz), `wow` (tape wobble, ms).
+Any track: `level` dB (or `gain`), `pan`, `hp`, `lp`, `drive`, `duck` 0-1 (dips under the kick) with `rel` seconds, `rev` with `size`, `dly` with `dtime` steps and `dfb`, `crush` (old sampler rate, Hz), `wow` (tape wobble, ms).
 Feel, on any track: `loose` (random timing, ms), `push` (always late by ms, minus is early), `vary` 0-1 (each hit a little different), `hum` (loudness differences), `drift` (slow wandering, octaves).
 kit: `set=NAME` plays recordings from `sounds/NAME`, a new take each hit. `pitch`, `decay`, `back=1` reverse, `loop=1` fills held notes, `trigger=1` makes it duck the others as a kick does, `art=NAME` is the sound `x` plays.
 keys: `set=piano`, `set=sax` or `set=vibes` plays a recorded instrument by note, like a synth track. `r` is the ring after the finger lifts, `strum` the ms between fingers.

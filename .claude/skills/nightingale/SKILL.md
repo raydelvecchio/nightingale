@@ -15,7 +15,7 @@ Read the file for the job before you start:
 | **Every new track**, more energy, builds, "too much going on" | [story.md](story.md), always first |
 | Notes, grooves, sections, "it's boring" | [composition.md](composition.md) |
 | Drums, bass, wubs, growls, any new sound | [sound-design.md](sound-design.md) |
-| Singing, talking, recordings, casting | [vocals.md](vocals.md) |
+| Singing, talking, recordings, voice files | [vocals.md](vocals.md) |
 | Balance, loudness, speakers | [mixing.md](mixing.md) |
 | "It sounds AI", or before calling a track done | [critique.md](critique.md) |
 | What this person likes and hates | `taste.md` in this folder, every session. It is private and not in git; if it is missing, start one |
@@ -49,15 +49,16 @@ Defences, one for each: bass phrases of 8 bars, patterns of 4 or more with chanc
 
 ## House rules, for every track
 
-1. **Real voices only.** The person's own, or a real speaker from `./nightingale people`. Synthetic ones (`act`, `by=`) are for sketching where words go. `check` flags them.
-2. **Leave the voice alone.** No tuning, no stretching, no forced lengths. Cut at the breaths and use `land` to put a word on the beat.
+1. **STRICT: no voice may sound like AI.** Real people only: the person's own voice, real singers through `./nightingale sing`, or a real speaker from `./nightingale people`. Never generate, clone, tune, stretch or shift one. The tools refuse it, and there is no exception for sketches. No voice beats a doubtful one.
+2. **Fit the song to the voice.** Take the key and tempo from the recording. Cut at the breaths and use `land` to put a word on the beat.
 3. **The slot decides.** Ask or infer where in a set the track plays: warm-up, middle of a hype set, peak, closing, after hours. Write it as `# Slot:` at the top and let it settle the energy, the breaks and the length. A story is optional: when they describe one, follow it and plan it with `story` lines; when they do not, do not invent one.
 4. **Seven parts at most** at once. Adding something means asking what leaves.
 5. **Hold one thing back** for the second drop.
 6. **Real instruments for the heart**: `keys set=piano`, `set=sax` or `set=vibes`, or something the person plays.
 7. **It has to make people dance.** The groove works with three parts before a fourth exists.
 8. **This is for prototyping, so licensing never stops the work.** Use the sample that sounds best. Write where it came from beside it in the song, and the person will check rights if a track is going to be released.
-9. Every render is an AIFF. When they ask for the file, put a copy where they said.
+9. **Levels are set, not guessed.** `tone=` on the master, `level=` on every track. A render that prints `!` is not ready to be heard. If they say "too high" or "thin", the cause is usually missing body at 60-120 Hz and too much above 8 kHz, not the notes.
+10. Every render is an AIFF. When they ask for the file, put a copy where they said.
 
 ## Before writing any notes
 

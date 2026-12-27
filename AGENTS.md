@@ -4,10 +4,15 @@ Nightingale is a toolkit you operate to produce electronic music with a person l
 
 ## First time in this folder
 
-1. `./setup.sh` (macOS, needs `bun`, `uv` and `ffmpeg`; about 350 MB; safe to run again). Skip it if `.venv/`, `models/` and `sounds/` exist.
+1. `./setup.sh` (macOS, needs `bun`, `uv` and `ffmpeg`; about 100 MB; safe to run again). Skip it if `.venv/`, `singers/` and `sounds/` exist.
 2. `./nightingale open` starts the studio page and makes a first song if there is none.
 3. Read [the skill](.claude/skills/nightingale/SKILL.md). It is how to work with the person and what good sounds like.
-4. Ask what they want to hear and where they would play it. Then `./nightingale new house|techno|dubstep NAME`.
+4. Ask what they want to hear and where they would play it. Then `./nightingale new house|techno|dubstep|melodic NAME`.
+
+## Strict rules
+
+1. **NO VOICE MAY SOUND LIKE AI.** Every voice is a recording of a real person, at the pitch and pace they performed it. No text-to-speech, no cloning, no tuning, no stretching, no pitched copies. The tools refuse it. If no real recording fits, the track has no voice.
+2. **Nothing may sound small, thin or fizzy.** Set `tone=` on the master and `level=` on every track, and fix every line that starts with `!` before the person hears it.
 
 ## Which file for which job
 
@@ -28,20 +33,20 @@ Nightingale is a toolkit you operate to produce electronic music with a person l
 | Path | What |
 | --- | --- |
 | `nightingale` | the one command you run; each studio action is a subcommand |
-| `starters/*.song` | complete house, techno and dubstep tracks to begin from |
+| `starters/*.song` | complete house, techno, dubstep and melodic bass tracks to begin from |
 | `recipes/SET/NAME.txt` | drums, effects and basses as short text recipes |
 | `engine/tt.c` | the renderer: synths, samplers, effects, mastering |
 | `tools/engines.py` | the bass engines: wub, growl, talk, screech, reese, wet, zap, tear |
 | `tools/forge.py` | builds, varies and measures recipes |
 | `tools/sounds.py` | free recorded sounds and instruments, chopping, adding files |
 | `tools/voice.py`, `tools/people.py` | recordings: words, timing, cutting; finding real speakers |
-| `tools/act.py` | synthetic voices, for sketches only |
+| `tools/sing.py`, `scores/` | voice files written word by word from real singers |
 | `tools/listen.py` | measures a mix, checks it, compares it with a reference |
 | `tools/pack.py` | export to Ableton, FL Studio and others |
 | `tools/doctor.py` | fails if a command, setting or recipe word is undocumented |
 | `server.ts`, `web/` | the studio page, reachable only from this computer |
 
-Made on this computer and never committed: `songs/`, `projects/` (finished tracks, kept whole), `takes/`, `people/`, `cast/`, `refs/`, `sounds/`, `build/`, `models/`, and `taste.md` in the skill folder (what this person likes).
+Made on this computer and never committed: `songs/`, `projects/` (finished tracks, kept whole), `takes/`, `people/`, `singers/`, `refs/`, `sounds/`, `build/`, and `taste.md` in the skill folder (what this person likes).
 
 ## If you change the toolkit
 

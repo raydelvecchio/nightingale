@@ -1,10 +1,9 @@
 # built or downloaded by setup.sh and the tools
 .venv/
-.voices/
-models/
 bin/
 build/
 sounds/
+singers/
 __pycache__/
 .DS_Store
 *.wav
@@ -19,3 +18,7 @@ people/
 cast/
 refs/
 .claude/skills/nightingale/taste.md
+
+# left over from older versions
+models/
+.voices/

@@ -1,4 +1,4 @@
-"""Vocals: speaks, tunes and trims lines for a song, and reads voice recordings.
+"""Vocals: cuts recordings of real people into lines for a song, and reads what is in a recording. It cannot make a voice.
 voice.py vox song.song out_dir  |  voice.py take name key bpm [language]"""
 import hashlib, json, os, re, sys, warnings
 import numpy as np, soundfile as sf
@@ -6,25 +6,10 @@ from scipy.signal import butter, resample_poly, sosfilt, sosfiltfilt
 
 warnings.filterwarnings("ignore")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SR, VERSION = 44100, "5"
-_k = None
+SR, VERSION = 44100, "6"
 SEM = dict(C=0, D=2, E=4, F=5, G=7, A=9, B=11)
-KEYS = {"by", "shift", "formant", "tune", "notes", "beats", "speed", "lang", "take", "snap", "from", "to", "dirt", "dry", "land"}
-
-
-def kokoro():
-    global _k
-    if _k is None:
-        from kokoro_onnx import Kokoro
-        _k = Kokoro(f"{ROOT}/models/kokoro-v1.0.onnx", f"{ROOT}/models/voices-v1.0.bin")
-    return _k
-
-
-def midi(n):
-    m = re.fullmatch(r"([A-G])([#b]?)([0-8])", n)
-    if not m:
-        raise ValueError(f"bad note '{n}'")
-    return SEM[m[1]] + {"#": 1, "b": -1, "": 0}[m[2]] + 12 * (int(m[3]) + 1)
+KEYS = {"take", "from", "to", "land", "snap", "speed", "dirt", "dry"}
+GONE = {"by", "lang", "tune", "notes", "beats", "shift", "formant"}  # what made voices sound artificial
 
 
 def scale(key):
@@ -48,16 +33,6 @@ def pitch(f0):
     if not v.any():
         return np.full(len(f0), 57.0)
     return np.interp(np.arange(len(f0)), np.flatnonzero(v), 69 + 12 * np.log2(f0[v] / 440))
-
-
-def speak(o, text):
-    k = kokoro()
-    if o["by"] not in k.get_voices():
-        raise ValueError(f"unknown voice '{o['by']}'")
-    if not text:
-        raise ValueError("needs the words after |")
-    x, _ = k.create(text, voice=o["by"], speed=min(2, max(.5, float(o.get("speed", 1.05)))), lang=o.get("lang", "es"))
-    return resample_poly(np.asarray(x, float), 147, 80)
 
 
 def trim(x, pad=400):
@@ -89,45 +64,6 @@ def load_take(name):
     return x * np.minimum(1, env / (2.5 * np.percentile(env, 10) + .004)) ** 2
 
 
-def match(a, b):
-    """For each 5 ms frame of a, the frame of b that says the same sound."""
-    import librosa
-    def feat(x):
-        m = librosa.feature.mfcc(y=np.pad(x, 1024).astype("f4"), sr=SR, n_mfcc=20, hop_length=441, n_fft=2048)[1:]
-        return (m - m.mean(1, keepdims=True)) / (m.std(1, keepdims=True) + 1e-6)
-    A, B = feat(a), feat(b)
-    _, p = librosa.sequence.dtw(A, B, metric="cosine", step_sizes_sigma=np.array([[1, 1], [1, 2], [2, 1]]), weights_mul=np.array([1.0, 1.4, 1.4])) \
-        if .55 < A.shape[1] / B.shape[1] < 1.8 else librosa.sequence.dtw(A, B, metric="cosine")
-    p = p[::-1]; n = np.arange(A.shape[1])
-    j = np.interp(n, p[:, 0], p[:, 1])
-    j = np.maximum.accumulate(np.convolve(np.pad(j, 2, mode="edge"), np.ones(5) / 5, "valid"))
-    return np.interp(np.arange(len(a) // 220 + 2) * .5, n, j) * 2
-
-
-def bend(x, target=None, at=None, formant=1.0):
-    """Move pitch and timing by re-spacing the original waveform cycles, so breath and grain survive."""
-    import parselmouth
-    from parselmouth.praat import call
-    snd = parselmouth.Sound(x, SR)
-    if formant != 1:
-        snd = call(snd, "Change gender", 60, 600, formant, 0, 1, 1); x = snd.values[0]
-    man = call(snd, "To Manipulation", .005, 60, 600)
-    if target is not None:
-        pt = call(man, "Extract pitch tier"); n = call(pt, "Get number of points")
-        for i in range(1, n + 1):
-            t, f = call(pt, "Get time from index", i), call(pt, "Get value at index", i)
-            pt2 = target(t, f)
-            call(pt, "Remove point", i); call(pt, "Add point", t, pt2)
-        call([pt, man], "Replace pitch tier")
-    if at is not None:  # at: source times and where they should land
-        dt = call("Create DurationTier", "d", 0, snd.xmax); src, dst = at; e = .0008
-        for i in range(len(src) - 1):
-            r = min(3, max(.33, (dst[i + 1] - dst[i]) / max(1e-3, src[i + 1] - src[i])))
-            call(dt, "Add point", src[i] + e, r); call(dt, "Add point", max(src[i] + 2 * e, src[i + 1] - e), r)
-        call([dt, man], "Replace duration tier")
-    return np.array(call(man, "Get resynthesis (overlap-add)").values[0])
-
-
 def polish(y, dirt=0.0, dry=False):
     """A light vocal chain: rumble out, presence, gentle levelling, sibilance, warmth."""
     y = sosfilt(butter(2, 90, "high", fs=SR, output="sos"), y); y = y / (np.abs(y).max() + 1e-9)
@@ -141,48 +77,20 @@ def polish(y, dirt=0.0, dry=False):
     return .92 * np.tanh(g * y) / np.tanh(g) * f
 
 
-def borrow(o, text, x):
-    """Another voice speaks the take's words with its melody and timing. A sketch: it goes through a vocoder and sounds like one."""
-    import pyworld as pw
-    f0, _, _ = analyse(x); m = pitch(f0); y, _ = trim(speak(o, text)); g0, gp, ga = analyse(y)
-    j = np.clip(np.round(match(x, y)[:len(f0)]).astype(int), 0, len(g0) - 1); m += 12 * round((np.median(pitch(g0)) - np.median(m)) / 12)
-    return pw.synthesize(np.where(g0[j] > 0, 440 * 2 ** ((m - 69) / 12), 0.0), np.ascontiguousarray(gp[j]), np.ascontiguousarray(ga[j]), SR)
-
-
-def sing(o, text, key, bpm):
-    cut = 0; lead = 0.0
-    if "take" in o:
-        x = load_take(o["take"])
-        if not {"from", "to"} & set(o): x, cut = trim(x)
-        if "by" in o: x = borrow(o, text, x)
-    else:
-        o.setdefault("by", "em_alex"); x, _ = trim(speak(o, text))
-    if "from" in o or "to" in o:  # use part of a recording, in seconds
-        a, b = float(o.get("from", 0)), float(o.get("to", 1e9)); x = np.ascontiguousarray(x[int(a * SR):int(min(b * SR, len(x)))]); cut += int(a * SR)
+def phrase(o, bpm):
+    x = load_take(o["take"]); cut = 0; lead = 0.0
+    if not {"from", "to"} & set(o): x, cut = trim(x)
+    else:  # use part of a recording, in seconds
+        a, b = float(o.get("from", 0)), float(o.get("to", 1e9)); x = np.ascontiguousarray(x[int(a * SR):int(min(b * SR, len(x)))]); cut = int(a * SR)
         if len(x) < SR * .05: raise ValueError("from and to leave nothing")
-    T = len(x) / SR; at = None; step = 60 / bpm / 4; snap = float(o.get("snap", 0)); meta = where(o["take"], ".json") if "take" in o else ""
-    src, dst = [0.0], [0.0]
-    if snap and "take" in o and os.path.exists(meta):  # pull word starts toward the 16th grid
-        for w in json.load(open(meta)).get("words", []):
-            t = w["at"] - cut / SR; d = t + (round(t / step) * step - t) * snap
-            if src[-1] + .05 < t < T - .05 and d > dst[-1] + .04: src.append(t); dst.append(d)
-    src.append(T); dst.append(max(T, dst[-1] + .05))
-    if "beats" in o: k = float(o["beats"]) * 60 / bpm / dst[-1]; dst = [d * k for d in dst]
-    if any(abs(a - b) > .002 for a, b in zip(src, dst)): at = (src, dst)
     if "land" in o:  # the moment in the recording that should fall on the step; what comes before is a pickup
-        lead = float(np.interp(float(o["land"]) - cut / SR, src, dst)); assert 0 <= lead <= dst[-1], "land must be inside the clip"
-    sp = float(o.get("speed", 1)) if "take" in o else 1.0  # like a sampler: faster is higher, nothing is resynthesised
-    if not .4 <= sp <= 2.5: raise ValueError("speed must be 0.4 to 2.5")
-    shift, tune, notes = float(o.get("shift", 0)), float(o.get("tune", .85 if "notes" in o else 0)), o.get("notes"); target = None
-    if shift or tune or notes:
-        f0, _, _ = analyse(x) if tune or notes else (np.zeros(1), 0, 0); v = np.flatnonzero(f0 > 0)
-        if notes and len(v): tg = [midi(a) for a in notes.split(",")]; a, b = v[0] * .005, v[-1] * .005 + .005; goal = lambda t, m: tg[int(np.clip((t - a) * len(tg) / (b - a), 0, len(tg) - 1))]
-        elif len(v): g = np.convolve(np.pad(nearest(pitch(f0) + shift, key), 3, mode="edge"), np.ones(7) / 7, "valid"); goal = lambda t, m: g[min(len(g) - 1, int(t / .005))]
-        else: goal = lambda t, m: m
-        def target(t, f): m = 69 + 12 * np.log2(f / 440) + shift; return 440 * 2 ** ((m + (goal(t, m) - m) * tune - 69) / 12)
-    fm = float(o.get("formant", 1))
-    if target or at or fm != 1: x = bend(x, target, at, fm)
-    if sp != 1: x = np.interp(np.arange(int(len(x) / sp)) * sp, np.arange(len(x)), sosfiltfilt(butter(8, min(.99, .95 / sp), output="sos"), x) if sp > 1 else x); lead /= sp
+        lead = float(o["land"]) - cut / SR
+        if not 0 <= lead <= len(x) / SR: raise ValueError("land must be inside the clip")
+    sp = float(o.get("speed", 1))  # like a sampler: faster is higher, nothing is resynthesised
+    if not .943 <= sp <= 1.06: raise ValueError("speed must be 0.944 to 1.059, one semitone. More than that and a person stops sounding like one")
+    if sp != 1: x = np.interp(np.arange(int(len(x) / sp)) * sp, np.arange(len(x)), x); lead /= sp
+    if "snap" in o:  # move the whole line so its landing moment sits nearer the grid; nothing inside it is stretched
+        step = 15 / bpm; lead += (round(lead / step) * step - lead) * float(o["snap"])
     return polish(x, float(o.get("dirt", 0)), o.get("dry") == "1"), int(lead * SR)
 
 
@@ -194,35 +102,32 @@ def nearest(m, key):
 
 def vox(song, out):
     os.makedirs(out, exist_ok=True)
-    key, bpm, todo, made = "", 128.0, [], 0
+    bpm, todo, made = 128.0, [], 0
     for i, line in enumerate(open(song, encoding="utf8"), 1):
         w = line.split(None, 1)
         if len(w) < 2:
             continue
-        if w[0] == "key":
-            key = w[1].strip()
-        elif w[0] == "bpm":
+        if w[0] == "bpm":
             bpm = float(w[1])
         elif w[0] == "voice":
             todo.append((i, w[1].strip()))
-    for i, line in todo:
+    for i, text in todo:
         try:
-            head, sep, text = line.partition("|")
+            head = text.partition("|")[0]
             name, *kv = head.split()
             if not re.fullmatch(r"[A-Za-z0-9_-]{1,31}", name):
                 raise ValueError(f"bad voice name '{name}'")
             o = dict(a.split("=", 1) for a in kv)
+            if set(o) & GONE or "take" not in o or re.match(r"(act|cast)-", o["take"]):
+                raise ValueError(f"voice '{name}' breaks the voice rule: real people only, no generated voices, no tuning or stretching. Use take=RECORDING, or write it from real singers with ./nightingale sing")
             if set(o) - KEYS:
                 raise ValueError(f"unknown setting {sorted(set(o) - KEYS)}")
-            h = hashlib.sha1(json.dumps([VERSION, line, key, bpm if "beats" in o else 0]).encode()).hexdigest()
+            h = hashlib.sha1(json.dumps([VERSION, text, bpm if "snap" in o else 0]).encode()).hexdigest()
             wav, tag = f"{out}/{name}.wav", f"{out}/{name}.txt"
-            if "take" not in o and not text.strip():
-                raise ValueError("write it as: voice name key=value | words to say")
-            if "take" in o:
-                h += str(os.path.getsize(where(o["take"], ".wav")))
+            h += str(os.path.getsize(where(o["take"], ".wav")))
             if os.path.exists(wav) and os.path.exists(tag) and open(tag).read() == h:
                 continue
-            y, lead = sing(o, text.strip(), key, bpm); sf.write(wav, y, SR, subtype="PCM_16"); open(f"{out}/{name}.lead", "w").write(str(lead))
+            y, lead = phrase(o, bpm); sf.write(wav, y, SR, subtype="PCM_16"); open(f"{out}/{name}.lead", "w").write(str(lead))
             open(tag, "w").write(h); made += 1
         except Exception as e:
             raise ValueError(f"line {i}: {e}")
@@ -273,21 +178,8 @@ def take(name, key, bpm, lang):
     return d
 
 
-def judge(key, bpm, lang, text, *names):
-    """Did each performance say the words, and is it alive? Movement is how far the pitch wanders, in semitones."""
-    import difflib, unicodedata
-    plain = lambda t: re.sub(r"[^a-z0-9 ]", "", unicodedata.normalize("NFD", t.lower())).split()
-    for n in names:
-        try: d = take(n, key, float(bpm), lang)
-        except ValueError as e: print(f"{n}: {e}"); continue
-        x, _ = trim(load_take(n)); f0, _, _ = analyse(x); v = f0[f0 > 0]; mv = np.subtract(*np.percentile(12 * np.log2(v / 440), [90, 10])) if len(v) > 5 else 0
-        print(f"{n}: words {difflib.SequenceMatcher(None, plain(text), plain(d['text'])).ratio():.0%}, {len(x) / SR:.1f}s ({d['beats']} beats), pitch {np.median(v) if len(v) else 0:.0f}Hz, movement {mv:.1f}, heard: {d['text']}")
-
-
 if __name__ == "__main__":
     try:
-        if sys.argv[1] == "judge":
-            judge(*sys.argv[2:]); sys.exit()
         if sys.argv[1] == "vox":
             r = vox(sys.argv[2], sys.argv[3])
         else:  # take name key bpm [language]

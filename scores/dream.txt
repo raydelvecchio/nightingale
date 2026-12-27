@@ -1,0 +1,57 @@
+# VocalSet (Wilkins and others, CC BY 4.0): professional singers performing "Row, Row, Row Your Boat", a public domain song.
+# Every phrase lands its last word on beat 8.
+bpm 144
+sound gently
+f1 gently-stream @8
+sound life
+f1 life-dream @8
+sound lifebut            # she never gets to say "dream"
+f1 life-a @7.1
+sound dreamer            # the last word, alone
+f1 dream @1
+sound choir              # nine people who breathe at the same pace: pick them by the times in "sing who"
+f1 life-dream @8
+f2 life-dream @8 pan=-0.6 gain=-6 late=14
+f1v life-dream @8 pan=0.6 gain=-6 late=-10
+f7v life-dream @8 pan=-0.35 gain=-6 late=16
+m10 life-dream @8 pan=0.35 gain=-6 late=10
+m3 life-dream @8 pan=-0.8 gain=-6 late=-8
+m4v life-dream @8 pan=0.8 gain=-6 late=12
+m7 life-dream @8 pan=-0.15 gain=-6 late=18
+m1 life-dream @8 pan=0.15 gain=-6 late=-6
+sound choirbut           # all of them, cut off
+f1 life-a @7.1
+f2 life-a @7.1 pan=-0.6 gain=-6 late=14
+f1v life-a @7.1 pan=0.6 gain=-6 late=-10
+f7v life-a @7.1 pan=-0.35 gain=-6 late=16
+m10 life-a @7.1 pan=0.35 gain=-6 late=10
+m3 life-a @7.1 pan=-0.8 gain=-6 late=-8
+m4v life-a @7.1 pan=0.8 gain=-6 late=12
+m7 life-a @7.1 pan=-0.15 gain=-6 late=18
+m1 life-a @7.1 pan=0.15 gain=-6 late=-6
+sound men                # the lullaby as a chant
+m1 merrily @1
+m3 merrily @1 pan=-0.6 gain=-3 late=15
+m7 merrily @1 pan=0.6 gain=-3 late=-10
+m1 merrily2 @3
+m3 merrily2 @3 pan=-0.6 gain=-3 late=12
+m7 merrily2 @3 pan=0.6 gain=-3
+m1 merrily3 @5
+m3 merrily3 @5 pan=-0.6 gain=-3 late=16
+m7 merrily3 @5 pan=0.6 gain=-3
+m1 merrily4 @7
+m3 merrily4 @7 pan=-0.6 gain=-3 late=9
+m7 merrily4 @7 pan=0.6 gain=-3
+# single sung notes, played like an instrument in the drop
+sound vc
+f8 dream @0
+sound vd
+f5 a @0
+sound ve
+f8 boat @0
+sound vf
+f7v is @0
+sound vg
+f8 stream @0
+sound vh
+f8 merrily @0

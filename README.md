@@ -18,7 +18,7 @@ Then say something like:
 
 > Set this up, then make me a dubstep track for the peak of my set.
 
-That's all you need to know. The agent installs what it needs (about 350 MB), opens a page that plays the track, and asks what you think.
+That's all you need to know. The agent installs what it needs (about 100 MB), opens a page that plays the track, and asks what you think.
 
 ## What to say
 
@@ -37,10 +37,11 @@ You are the ears: the agent can measure a track but cannot hear it. If something
 
 ## What it can do
 
-- **House, techno and dubstep** from complete starter tracks, or anything else from an empty file.
+- **House, techno, dubstep and melodic bass** from complete starter tracks, or anything else from an empty file.
 - **Wubs, growls, talking basses, screeches, lasers** from its own bass engines.
 - **Drums from scratch.** Ask for a kick like a door closing in a big house, hear eight, pick one.
-- **Real instruments and real voices**: piano, tenor sax, percussion, your own recordings, public-domain readers.
+- **Real instruments and real voices**: piano, tenor sax, percussion, your own recordings, 20 professional singers and public-domain readers. Never an AI voice: the studio has no way to make one.
+- **Instant mute and solo**: click a part on the page and it changes as you click.
 - **Honest checks** for repetition, muddy mixes, weak drops, and how it holds up on a phone, laptop, car or club system.
 - **Fast.** A four-minute track renders and masters in about a second or two on a recent Mac.
 - **Yours to take.** Every render is an AIFF ready for DJ software. One request packs stems, MIDI, sounds and settings for Ableton, FL Studio and others.
@@ -54,4 +55,4 @@ Read [AGENTS.md](AGENTS.md). It is the map of this repository: setup, which file
 
 ## Built with
 
-[FTLC](https://github.com/rysana-os/ftlc) for quick builds when installed, [Praat](https://github.com/YannickJadoul/Parselmouth), [WORLD](https://github.com/mmorise/World), [librosa](https://librosa.org), [faster-whisper](https://github.com/SYSTRAN/faster-whisper), [Kokoro](https://github.com/thewh1teagle/kokoro-onnx), and [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) through [mlx-audio](https://github.com/Blaizzy/mlx-audio). Recordings from the [Versilian Community Sample Library](https://github.com/sgossner/VCSL) and [Sonic Pi](https://github.com/sonic-pi-net/sonic-pi), both public domain. Interface font: [Inter](https://rsms.me/inter/), under the [Open Font License](web/inter-license.txt).
+[FTLC](https://github.com/rysana-os/ftlc) for quick builds when installed, [WORLD](https://github.com/mmorise/World), [librosa](https://librosa.org) and [faster-whisper](https://github.com/SYSTRAN/faster-whisper). Recordings from the [Versilian Community Sample Library](https://github.com/sgossner/VCSL) and [Sonic Pi](https://github.com/sonic-pi-net/sonic-pi), both public domain. Interface font: [Inter](https://rsms.me/inter/), under the [Open Font License](web/inter-license.txt). Singing comes from [VocalSet](https://zenodo.org/records/10200775) (CC BY 4.0).
