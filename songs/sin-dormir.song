@@ -13,9 +13,6 @@ master loud=-10 drive=1.2
 # ---- him: tatoeba.org sentence 10104411, no licence given ----
 voice dos     take=sindormir from=0.3 to=1.78 land=1.44 |
 voice sind    take=sindormir from=1.1 to=1.76 land=1.44 |
-voice sindup  take=sindormir from=1.1 to=1.76 land=1.44 speed=1.189 |
-voice sindhi  take=sindormir from=1.1 to=1.76 land=1.44 speed=1.335 |
-voice sindlo  take=sindormir from=1.1 to=1.78 land=1.44 speed=0.841 |
 # ---- her: Song of Songs, LibriVox, public domain ----
 voice abre    take=cantar-5 from=41.14 to=41.92 land=41.2 |
 voice bebed   take=cantar-5 from=31.55 to=32.95 land=31.85 |
@@ -63,21 +60,21 @@ pattern up2  rise2 x...............|................|................|..........
 pattern p3   piano F3+C4+E4+A4! _ . F3+C4+E4+A4 _ . F3+C4+E4+C5! _ . . F3+C4+E4+A4 _ . G4? _ .  |  G3+B3+D4+B4! _ . G3+B3+D4+B4 _ . G3+B3+D4+D5! _ . . G3+B3+D4+B4 _ . A4? _ .  |  A3+C4+E4+C5! _ . A3+C4+E4+C5 _ . A3+C4+E4+E5! _ . . A3+C4+E4+C5 _ . B4? _ .  |  G3+C4+E4+E5! _ . G3+C4+E4+E5 _ . G3+C4+E4+G5! _ . . G3+C4+E4+E5 _ . G3+B3+D4+D5 _ .
 
 # ---- the hook ----
-pattern v1   vox   .*112 | . . . . sind .*11 | .*48 | . . . . . . . . . . . . sind^ . . . | .*48 | . . . . sind . . . . . . . sindup^ . . .
-pattern v2   vox   .*48 | . . . . sind . . . . . . . abre^ . . . | .*48 | . . . . . . . . . . . . dos^ . . .
-pattern v3   vox   . . . . bebed .*11 | .*16 | sind .*15 | . . . . . . . . sindup .*7 | sind .*7 sindup .*7 | sind .*7 sindhi .*7 | dos@8 _ dos@8? _ dos@8 _ dos@8? _ dos@8 _ dos@8 _ dos@8! _ dos@8! _ | . . . . . . . . . . . . dos! . . .
-pattern v4   vox   .*16 | . . . . sind . . . . . . . sindup . . . | .*16 | . . . . sind . . . . . . . abre^ . . . | .*16 | . . . . sind . . . . . . . sindup . . . | .*16 | . . . . sind . . . . . . . sindlo^ . . .
-pattern v5   vox   .*16 | . . . . sind . . . . . . . sindup . . . | .*16 | . . . . sind . . . . . . . abre^ . . . | .*16 | . . . . sind . . . . . . . sindhi . . . | .*16 | . . . . sind . . . . . . . dos^ . . .
-pattern v6   vox   .*16 | .*8 brasas .*7 | . . . . sind .*11 | . . . . sindup . . . . . . . sindup . . . | sind . . . . . . . sindup . . . . . . . | sindhi . . . . . . . sindhi . . . . . . . | dos@8 _ dos@8 _ dos@8 _ dos@8 _ dos@8! _ dos@8! _ dos@8! _ dos@8! _ | . . . . llama! .*11
-pattern v7   vox   sindlo .*15 | . . . . sind . . . . . . . sind . . . | sindlo .*15 | . . . . sindup . . . . . . . sindhi . . . | sind . . . . . . . sind . . . . . . . | sindup . . . . . . . sindup . . . . . . . | sindhi . . . . . sindhi . . . . . sindhi . . . | . . . . . . . . . . . . dos! . . .
-pattern v8   vox   .*48 | . . . . sind . . . . . . . sindup^ . . . | .*240
+pattern v1   vox   .*16 | .*16 | .*16 | .*16 | .*16 | .*16 | .*16 | . . . . . . . . . . . . sind . . . | .*16 | .*16 | .*16 | .*16 | .*16 | .*16 | .*16 | . . . . . . . . . . . . dos . . .
+pattern v2   vox   .*16 | .*16 | .*16 | . . . . . . . . . . . . sind . . . | .*16 | .*16 | .*16 | . . . . . . . . . . . . dos . . .
+pattern v3   vox   . . . . bebed .*11 | .*16 | . . . . . . . . . . . . sind . . . | .*16 | . . . . . . . . . . . . sind . . . | . . . . . . . . . . . . sind . . . | sind .*7 sind .*7 | . . . . . . . . . . . . dos . . .
+pattern v4   vox   .*16 | . . . . . . . . . . . . sind . . . | .*16 | . . . . . . . . . . . . dos . . .
+pattern v5   vox   .*16 | . . . . . . . . . . . . sind . . . | .*16 | . . . . . . . . . . . . abre . . . | .*16 | . . . . . . . . . . . . sind . . . | .*16 | . . . . . . . . . . . . dos . . .
+pattern v6   vox   .*16 | .*8 brasas .*7 | . . . . . . . . . . . . sind . . . | .*16 | . . . . . . . . . . . . sind . . . | . . . . . . . . . . . . sind . . . | sind .*7 sind .*7 | . . . . llama! .*11
+pattern v7   vox   .*16 | . . . . . . . . . . . . sind . . . | .*16 | . . . . . . . . . . . . sind . . . | . . . . . . . . . . . . sind . . . | . . . . . . . . . . . . sind . . . | . . . . sind .*7 sind . . . | . . . . . . . . . . . . dos . . .
+pattern v8   vox   .*16 | .*16 | .*16 | . . . . . . . . . . . . sind . . . | .*16 | .*16 | .*16 | . . . . . . . . . . . . dos . . . | .*16 | .*16 | .*16 | .*16 | .*16 | .*16 | .*16 | .*16
 
 section intro   16 k4[gain=-1] h1 sh[from=5,gain=-6>0,to=8] sh[from=9] co[from=9] cl[from=9] s1[from=9,lp=70>400] v1 th[on=1/16] fill[on=16/16]
 section tease    8 k4[gap=8/2] s1[gap=8/4] cl h1 sh v2 b1[cut=0.4>1.1,gap=8/4]
-section build1   8 k4[to=7,hp=20>220] sh[to=7] roll[gain=-14>1,hp=200>900] up b1[to=7,cut=0.4>2.4,hp=95>500] v3[dly=0>0.3]
+section build1   8 k4[to=7,hp=20>220] sh[to=7] roll[gain=-14>1,hp=200>900] up b1[to=7,cut=0.4>2.4,hp=95>500] v3
 section drop1   16 k4[gap=16/2] s1[gap=16/4] b1[cut=1>2,gap=16/4] cl h16 sh v4 th[on=1/16] fill[on=8/8]
 section roll    16 k4[gap=16/2] s3 b3[cut=1.3>2.4] cl h16 co p1[lp=500>9000,gain=-4>0] v5 th[on=1/16] fill[on=8/8]
-section lift     8 k4[to=6,hp=20>200] cl[to=6] sh[to=7] p2[lp=700>12000,gain=-2>1,to=7] roll[gain=-14>1,hp=200>900] up v6[dly=0>0.3]
+section lift     8 k4[to=6,hp=20>200] cl[to=6] sh[to=7] p2[lp=700>12000,gain=-2>1,to=7] roll[gain=-14>1,hp=200>900] up v6
 section drop2   16 k4[gap=16/2] s2[gap=16/4] b2[cut=1.2>2.2,gap=16/4] p2 cl h16 sh v4 th[on=1/16] fill[on=8/8]
 section switch   8 k4[gap=8/4] s3[to=7] b3[cut=0.7>2.8,to=7] cl h16[to=7] co[to=7] roll2[from=5,gain=-12>1,hp=200>800] up2[from=5] v7
 section peak    16 k4[gap=8/2] s2 b2[cut=1.8>3.2] p2[to=8] p3[from=9] cl h16 co v5 th[on=1/16] fill[on=8/8]
