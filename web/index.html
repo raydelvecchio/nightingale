@@ -8,16 +8,16 @@ button,select,input{font:inherit;letter-spacing:inherit;color:var(--fg);backgrou
 button{font-weight:530;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none;transition:transform 125ms,background-color 125ms}button:hover{background:var(--hover)}button:active{transform:scale(.98)}:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
 select{appearance:none;-webkit-appearance:none;padding-right:38px;background:var(--ctl) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%239b9fa4' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E") no-repeat right 12px center;text-overflow:ellipsis}select:hover{background-color:var(--hover)}
 label{color:var(--quiet);display:flex;align-items:center;gap:10px;white-space:nowrap}
-header{flex:none;display:flex;align-items:center;gap:12px 16px;padding:20px 0 0}#play{background:var(--fg);color:#000;width:88px}#play:hover{background:#e7e8ea}
+header{flex:none;display:flex;align-items:center;gap:12px 16px;padding:20px 0 0}#play{background:var(--voice);color:#06101f;width:88px}#play:hover{background:#6db5ff}
 #id{flex:1}h1{font-size:21.6px;line-height:1.3;font-weight:530;letter-spacing:0;margin:0}h1,#meta{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#meta{color:var(--quiet)}
 #pos{font-variant-numeric:tabular-nums;color:var(--body);white-space:nowrap;margin-right:12px}#say{flex:none;color:var(--quiet);padding:14px 0;min-height:48px;overflow-wrap:anywhere}
-#pads{flex:none;display:flex;flex-wrap:wrap;gap:8px;max-height:142px;overflow-y:auto;background:var(--card);border-radius:20px;padding:16px;margin-bottom:12px}#pads:empty,#takes:empty{display:none}#pads button{min-width:48px;max-width:200px}#pads .lit{background:var(--fg);color:#000}#pads .x{background:none;color:var(--quiet)}#pads .x:hover{color:var(--fg)}
+#pads{flex:none;display:flex;flex-wrap:wrap;gap:8px;max-height:142px;overflow-y:auto;background:var(--card);border-radius:20px;padding:16px;margin-bottom:12px}#pads:empty{display:none}#pads button{min-width:48px;max-width:200px}#pads .lit{background:var(--voice);color:#06101f}#pads .x{background:none;color:var(--quiet)}#pads .x:hover{color:var(--fg)}
 main{flex:0 1 auto;display:flex;align-items:flex-start;background:var(--card);border-radius:20px;padding:16px 20px 16px 0;overflow:hidden auto;min-height:0;scrollbar-width:thin;scrollbar-color:var(--hover) transparent}
 #room{flex:1 1 0;min-height:0}
-#names{width:var(--names);flex:none;padding-top:104px}#names button{display:block;width:100%;background:none;border-radius:8px;text-align:left;padding:0 0 0 20px;font-weight:400;color:var(--body)}#names button::first-letter{text-transform:uppercase}#names button:hover{color:var(--fg)}#names .off{color:#686c72;text-decoration:line-through}#names .solo{color:var(--fg);font-weight:530}#names button:focus-visible{outline-offset:-2px}
+#names{width:var(--names);flex:none;padding-top:104px}#names button{display:block;width:100%;background:none;border-radius:8px;text-align:left;padding:0 0 0 20px;font-weight:400;color:var(--body)}#names button::first-letter{text-transform:uppercase}#names button:hover{color:var(--fg)}#names .off{color:#686c72;text-decoration:line-through}#names .solo{color:#8cc6ff;font-weight:530}#names button:focus-visible{outline-offset:-2px}
 #wrap{flex:1;position:relative;cursor:pointer}canvas{display:block;width:100%}#head{position:absolute;top:22px;width:2px;margin-left:-1px;border-radius:2px;background:var(--fg);pointer-events:none;left:0}
 footer{flex:none;display:flex;align-items:center;gap:12px 20px;padding:16px 0 20px;flex-wrap:wrap}#rec.on{background:#f43e2c}#over{width:150px}#name{width:120px}
-#takes{display:flex;gap:8px;overflow-x:auto;flex:0 1 auto;scrollbar-width:none}#takes button{max-width:180px}#hint{color:var(--muted);font-size:13px;margin-left:auto}
+#hint{color:var(--muted);font-size:13px;margin-left:auto}
 @media(max-width:700px),(max-height:560px){body{height:auto;min-height:100dvh}main{overflow:visible;flex:none}#room{display:none}header{position:sticky;top:0;z-index:2;background:var(--page);padding-block:12px}}
 @media(max-width:700px){select,input{font-size:16px}header{flex-wrap:wrap}#ab{order:4;flex:1}header label{order:5;flex:1 1 100%}#spk{flex:1}#pos{order:3;flex:1 1 100%;margin:0}main{padding-right:14px}#names button{padding-left:14px;font-size:13px}#hint{display:none}footer label{flex:1 1 100%}#over,#name{flex:1;width:0}footer label{justify-content:space-between}#over,#name{max-width:62%}#rec{flex:1 1 100%;order:-1}}
 @media(prefers-reduced-motion:reduce){button{transition:none}button:active{transform:none}}
@@ -26,7 +26,7 @@ footer{flex:none;display:flex;align-items:center;gap:12px 20px;padding:16px 0 20
 <div id="say" role="status"></div>
 <div id="pads"></div>
 <main><div id="names"></div><div id="wrap"><canvas id="cv"></canvas><div id="head"></div></div></main><div id="room"></div>
-<footer><button id="rec">Record</button><label>Sing over<select id="over"></select></label><label>Name<input id="name" value="idea" maxlength="30"></label><div id="takes"></div><div id="hint">Space plays, R records, X compares, M marks a spot</div></footer>
+<footer><button id="rec">Record</button><label>Sing over<select id="over"></select></label><label>Name<input id="name" value="idea" maxlength="30"></label><div id="hint">Space plays, R records, X compares, M marks a spot</div></footer>
 <script>
 const $=i=>document.getElementById(i),ac=new AudioContext({sampleRate:44100}),out=ac.createGain();out.connect(ac.destination);
 // hear it the way other speakers play it
@@ -77,19 +77,18 @@ function draw(){if(!info)return;document.title=info.title+' · Nightingale';$('t
  const T=info.tracks,small=matchMedia('(max-width:700px),(max-height:560px)').matches,M=document.querySelector('main'),free=M.clientHeight+$('room').clientHeight,H=small?30:Math.max(22,Math.min(38,(free-140)/T.length|0)),c=$('cv'),w=$('wrap').clientWidth,h=104+H*T.length,d=devicePixelRatio;c.width=w*d;c.height=h*d;c.style.height=h+'px';$('head').style.height=h-22+'px';
  const g=c.getContext('2d');g.scale(d,d);const cur=secAt(pos()),X=b=>b/info.bars*w,box=(x,y,W,hh,r)=>{g.beginPath();g.roundRect(x,y,Math.max(1,W),hh,r);g.fill()};
  // chapters: a name, a shape of the energy, and a soft column down through the parts
- const top=Math.max(...info.mix,.01);info.sections.forEach(s=>{const x=X(s.bar)+1,W=X(s.bars)-2,on=s===cur;g.fillStyle=on?'#1e1f22':'#161719';box(x,22,W,h-22,8);
+ const top=Math.max(...info.mix,.01);info.sections.forEach(s=>{const x=X(s.bar)+1,W=X(s.bars)-2,on=s===cur;g.fillStyle=on?'#14253d':'#131720';box(x,22,W,h-22,8);
   g.fillStyle=on?'#fff':'#9b9fa4';g.font=(on?'530':'400')+' 13px Inter,system-ui,sans-serif';let n=nice(s.name);if(g.measureText(n).width>W-1)n=n.replace(/ .*/,'');if(g.measureText(n).width<=W-1)g.fillText(n,x+1,13);
-  g.fillStyle=on?'#fff':'#686c72';const a=Math.ceil(s.bar/info.bars*1000),z=Math.floor((s.bar+s.bars)/info.bars*1000),bars=Math.max(1,Math.floor((W-12)/5));for(let i=0;i<bars;i++){let v=0,k0=a+(z-a)*i/bars|0,k1=Math.max(k0+1,a+(z-a)*(i+1)/bars|0);for(let k=k0;k<k1;k++)v+=info.mix[k]**2;v=Math.sqrt(v/(k1-k0))/top;const y=Math.max(2,v*v*54);box(x+6+i*(W-12)/bars,61-y/2,3,y,1.5)}});
+  g.fillStyle=on?'#8cc6ff':'#2f6db3';const a=Math.ceil(s.bar/info.bars*1000),z=Math.floor((s.bar+s.bars)/info.bars*1000),bars=Math.max(1,Math.floor((W-12)/5));for(let i=0;i<bars;i++){let v=0,k0=a+(z-a)*i/bars|0,k1=Math.max(k0+1,a+(z-a)*(i+1)/bars|0);for(let k=k0;k<k1;k++)v+=info.mix[k]**2;v=Math.sqrt(v/(k1-k0))/top;const y=Math.max(2,v*v*54);box(x+6+i*(W-12)/bars,61-y/2,3,y,1.5)}});
  // one calm lane per part: thickness is loudness
- T.forEach((t,i)=>{const y=104+H*(i+.5),off=mute.has(t.name)||(solo.size&&!solo.has(t.name)),v=t.kind==='vox';g.globalAlpha=off?.25:1;g.fillStyle=v?'#439cfc':'#9b9fa4';
+ T.forEach((t,i)=>{const y=104+H*(i+.5),off=mute.has(t.name)||(solo.size&&!solo.has(t.name)),v=t.kind==='vox';g.globalAlpha=off?.25:1;g.fillStyle=v?'#a8d4ff':'#439cfc';
   const e=t.env,sm=t.sm;
   let a=-1;for(let k=0;k<=1000;k++){const on=k<1000&&e[k]>.02;if(on&&a<0)a=k;if(!on&&a>=0){const x0=a/1000*w,x1=k/1000*w,hh=k=>Math.max(1.5,sm[k]*H*.2),r=Math.min(3,(x1-x0)/2);g.beginPath();g.moveTo(x0,y);for(let q=a;q<k;q++)g.lineTo(Math.min(x1-r,Math.max(x0+r,q/1000*w)),y-hh(q));g.lineTo(x1,y);for(let q=k-1;q>=a;q--)g.lineTo(Math.min(x1-r,Math.max(x0+r,q/1000*w)),y+hh(q));g.fill();a=-1}}});g.globalAlpha=1;
- if(loop){g.fillStyle='#fff';box(loop[0]/info.seconds*w,18,(loop[1]-loop[0])/info.seconds*w,2,1)}g.fillStyle='#439cfc';marks.forEach(m=>box(m/info.seconds*w-1,22,2,h-22,1));
+ if(loop){g.fillStyle='#fff';box(loop[0]/info.seconds*w,18,(loop[1]-loop[0])/info.seconds*w,2,1)}g.fillStyle='#ffd66b';marks.forEach(m=>box(m/info.seconds*w-1,22,2,h-22,1));
  $('names').replaceChildren(...T.map(t=>{const b=document.createElement('button');b.textContent=t.name;b.title='Click to mute, Option-click to hear it alone';b.style.height=H+'px';b.onpointerdown=e=>{if(e.pointerType==='mouse'&&!e.button)press(t.name,e.altKey)};b.onclick=e=>{if(e.pointerType!=='mouse')press(t.name,e.altKey)};return b}));names();
  const o=$('over'),v=o.value;o.replaceChildren(new Option('Nothing',''),...info.sections.map(s=>new Option(nice(s.name),s.name)));o.value=[...o.options].some(x=>x.value===v)?v:'';}
 const cmd=m=>fetch('/cmd',{method:'POST',body:JSON.stringify(m)}).then(async r=>{if(!r.ok)note((await r.json()).error)});
 const note=t=>{$('say').textContent=t};
-async function takes(){const l=await(await fetch('/takes')).json();$('takes').replaceChildren(...l.filter(t=>!/^(act|cast)-/.test(t.name)).map(t=>{const b=document.createElement('button');b.textContent=t.name;b.title=t.text||'';b.onclick=()=>{new Audio('/take/'+t.name).play()};return b}))}
 function flip(){if(!alt)return;const p=pos();alt.i^=1;buf=alt.b[alt.i];$('ab').textContent=`${'AB'[alt.i]}: version ${alt.v[alt.i]}`;ver=alt.v[alt.i];if(on)start(p);info=alt.n[alt.i];for(const t of info.tracks)t.env||shape(t);fill('ab'[alt.i])}
 // ---- recording ----
 const tap=URL.createObjectURL(new Blob([`registerProcessor('tap',class extends AudioWorkletProcessor{process(i){if(i[0][0])this.port.postMessage([currentFrame,i[0][0].slice()]);return true}})`],{type:'text/javascript'}));
@@ -121,10 +120,10 @@ let dq=0;for(const e of [document.querySelector('main'),$('room'),$('wrap')])new
 const report=()=>{if(!info)return;const p=pos(),s=secAt(p),b=x=>Math.floor(x/barS())+1;fetch('/now',{method:'POST',body:JSON.stringify({song,version:ver,playing:on,time:`${p/60|0}:${String(Math.floor(p%60)).padStart(2,'0')}`,bar:b(p),section:s?.name,bar_in_section:s?b(p)-s.bar:null,looping:loop?loop.map(b):null,markers:marks.map(m=>({bar:b(m),section:secAt(m)?.name})),muted:[...mute],soloed:[...solo],recording:!!rec,speakers:$('spk').value,listening_to:alt?'AB'[alt.i]:mode})}).catch(()=>{})};
 setInterval(report,1000);
 (function tick(){if(info){const p=pos();$('head').style.transform=`translateX(${p/info.seconds*$('wrap').clientWidth}px)`;const s=secAt(p);const q=info.seconds|0,f=x=>`${x/60|0}:${String(Math.floor(x%60)).padStart(2,'0')}`;$('pos').textContent=`${s?nice(s.name)+', ':''}bar ${Math.floor(p/barS())+1}, ${f(p)} of ${f(q)}`;if(s!==shown){shown=s;draw()}}requestAnimationFrame(tick)})();
-const ev=new EventSource('/events');ev.onopen=()=>{takes();fetch('/state').then(r=>r.json()).then(s=>s.song&&(s.song!==song||s.version!==ver)&&load(s.song,s.version))};
+const ev=new EventSource('/events');ev.onopen=()=>{fetch('/state').then(r=>r.json()).then(s=>s.song&&(s.song!==song||s.version!==ver)&&load(s.song,s.version))};
 ev.onmessage=async e=>{const m=JSON.parse(e.data);if(m.do!=='say'&&m.do!=='takes'&&!rec)note('');try{if(m.do==='load')await load(m.song,m.version);else if(m.do==='mix'){mute=new Set((m.mute||'').split(',').filter(Boolean));solo=new Set((m.solo||'').split(',').filter(Boolean));cut();draw()}
  else if(m.do==='play'){const p=find(m.at);if(m.at!=null&&p==null)return note(`I can't find ${m.at}`);start(p??pos());if(ac.state==='suspended')note('Click Play once so the browser allows sound.')}
  else if(m.do==='pause')pause();else if(m.do==='loop'){const p=pos();if(m.from==='off')loop=null;else{const a=find(m.from),z=m.to!=null?find(m.to):null,s=info.sections.find(s=>s.bar*barS()===a);if(a==null)return note(`I can't find ${m.from}`);loop=[a,z??(s?(s.bar+s.bars)*barS():a+8*barS())];if(loop[1]<=loop[0])loop=null}draw();on||loop?start(p):0}
  else if(m.do==='ab'){song=m.song;const b=await Promise.all([fetchMix('a'),fetchMix('b')]),n=await Promise.all(['a','b'].map(async k=>(await fetch(`/audio/${song}/${k}/info.json`)).json()));alt={i:1,b,n,v:[m.a,m.b]};$('ab').hidden=false;flip()}
- else if(m.do==='say')note(m.text);else if(m.do==='pads'){if(on)pause();pads(m.list,m.play)}else if(m.do==='takes')takes()}catch(x){note(String(x.message||x))}};
+ else if(m.do==='say')note(m.text);else if(m.do==='pads'){if(on)pause();pads(m.list,m.play)}}catch(x){note(String(x.message||x))}};
 </script></body></html>
