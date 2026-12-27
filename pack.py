@@ -1,8 +1,9 @@
 """Takes Nightingale into other music software.
 pack.py sounds OUT_DIR [SET ...]   one-shots as WAV, plus an SFZ instrument per set (default: every set we made)
-pack.py midi SONG OUT_DIR          one MIDI file per track, with its timing and loudness
+pack.py midi SONG OUT_DIR          one MIDI file per track, plus the whole arrangement with tempo and section markers
+pack.py sheet SONG OUT_DIR         every track's settings in the words a DAW uses, as text and JSON
 Each sound in a set sits on its own key, starting at C1 (MIDI 36). The SFZ and MIDI files use the same keys."""
-import glob, math, os, re, shutil, struct, sys
+import glob, json, math, os, re, shutil, struct, sys
 
 WORDS = {1: ["hard"], 2: ["soft", "hard"], 3: ["soft", "medium", "hard"], 4: ["softest", "soft", "medium", "hard"]}
 
@@ -39,9 +40,20 @@ def vlq(n):
     return bytes(reversed(b))
 
 
+def head(kind, n): return b"MThd" + struct.pack(">IHHH", 6, kind, n, 480)
+def chunk(body): body += b"\0\xff\x2f\0"; return b"MTrk" + struct.pack(">I", len(body)) + body
+def tempo(bpm): return b"\0\xff\x51\x03" + round(6e7 / bpm).to_bytes(3, "big") + b"\0\xff\x58\x04\x04\x02\x18\x08"
+
+
+def track(name, msg, bpm):
+    nm = name.encode(); body = b"\0\xff\x03" + vlq(len(nm)) + nm + (tempo(bpm) if bpm else b""); last = 0
+    for a, on, n, vel in sorted(msg, key=lambda m: (m[0], m[1])): body += vlq(a - last) + bytes([0x90 if on else 0x80, n, vel]); last = a
+    return chunk(body)
+
+
 def midi(song, out):
     txt = open(f"songs/{song}.song").read(); bpm = float(re.search(r"^bpm\s+(\S+)", txt, re.M)[1]); shutil.rmtree(out, ignore_errors=True); os.makedirs(out)
-    setof = {m[1]: m[2] for m in re.finditer(r"^track\s+(\S+)\s+kit\s.*?set=(\S+)", txt, re.M)}; ev, fixed = {}, {}
+    setof = {m[1]: m[2] for m in re.finditer(r"^track\s+(\S+)\s+kit\s.*?set=(\S+)", txt, re.M)}; ev, fixed, chunks = {}, {}, []
     for l in open(f"build/{song}/events.tsv"): t, at, ln, v, what = l.rstrip("\n").split("\t"); ev.setdefault(t, []).append((float(at), float(ln), float(v), what))
     for t, es in ev.items():
         names = keys(setof[t]) if t in setof else None; msg = []; used = {}
@@ -50,13 +62,52 @@ def midi(song, out):
             else: ns = [names[what] if names else fixed.setdefault(t, {}).setdefault(what, 36 + len(fixed[t]))]
             a = round(at * 120); b = max(a + 10, round((at + max(ln * .95, .1)) * 120)); vel = max(1, min(127, round(v * 100)))
             for n in ns: msg += [(a, 1, n, vel), (b, 0, n, 0)]; used[what] = n
-        msg.sort(key=lambda m: (m[0], m[1])); nm = t.encode(); body = b"\0\xff\x03" + vlq(len(nm)) + nm + b"\0\xff\x51\x03" + round(6e7 / bpm).to_bytes(3, "big") + b"\0\xff\x58\x04\x04\x02\x18\x08"; last = 0
-        for a, on, n, vel in msg: body += vlq(a - last) + bytes([0x90 if on else 0x80, n, vel]); last = a
-        body += b"\0\xff\x2f\0"; open(f"{out}/{t}.mid", "wb").write(b"MThd" + struct.pack(">IHHH", 6, 0, 1, 480) + b"MTrk" + struct.pack(">I", len(body)) + body)
+        body = track(t, msg, bpm); chunks.append((t, track(t, msg, 0))); open(f"{out}/{t}.mid", "wb").write(head(0, 1) + body)
         if names or t in fixed: open(f"{out}/keys.txt", "a").write(f"{t}" + (f" (sound set {setof[t]})" if t in setof else "") + ": " + ", ".join(f"{n}={w}" for w, n in sorted(used.items(), key=lambda x: x[1])) + "\n")
-    print(f"{len(ev)} MIDI files")
+    d = json.load(open(f"build/{song}/info.json")); cond = tempo(bpm); last = 0
+    for x in d["sections"]: at = x["bar"] * 1920; nm = x["name"].encode(); cond += vlq(at - last) + b"\xff\x06" + vlq(len(nm)) + nm; last = at
+    order = {t["name"]: i for i, t in enumerate(d["tracks"])}; chunks.sort(key=lambda c: order[c[0]])
+    open(f"{out}/_arrangement.mid", "wb").write(head(1, len(chunks) + 1) + chunk(cond) + b"".join(c for _, c in chunks)); print(f"{len(ev)} MIDI files and _arrangement.mid")
+
+
+def sheet(song, out):
+    txt = open(f"songs/{song}.song").read(); d = json.load(open(f"build/{song}/info.json")); bpm = d["bpm"]; step = 15000 / bpm; tracks = []; os.makedirs(out, exist_ok=True)
+    say = {"gain": "volume {} dB", "pan": "pan {} (-1 left, 1 right)", "hp": "high-pass filter {} Hz", "lp": "low-pass filter {} Hz", "drive": "saturation amount {}", "crush": "sample rate reduced to {} Hz", "wow": "tape wobble {} ms", "wave": "oscillator {}", "uni": "{} unison voices", "det": "detune {} cents", "sub": "sine sub level {}", "cut": "filter cutoff {} Hz", "res": "filter resonance {} (0-1)", "env": "filter envelope {} octaves", "fd": "filter decay {} s", "a": "attack {} s", "d": "decay {} s", "s": "sustain {}", "r": "release {} s", "gate": "note length x{}", "glide": "glide {} s", "loose": "random timing up to {} ms", "push": "{} ms late (minus is early)", "vary": "random tone change per hit {}", "drift": "slow filter drift {} octaves", "pitch": "pitch {} semitones", "set": "sounds from the {} folder", "width": "stereo width {}", "fm": "FM amount {}", "ratio": "FM ratio {}", "tune": "tuned to {} Hz", "decay": "decay {} s", "tone": "tone {} Hz", "lfo": "filter LFO every {} sixteenths", "lfoamt": "LFO depth {} octaves", "loop": "looped", "trigger": "drives the sidechain", "len": "{} bars long"}
+    for l in txt.splitlines():
+        w = l.split()
+        if len(w) < 3 or w[0] != "track": continue
+        o = dict(x.split("=", 1) for x in w[3:]); words = [say[k].format(v) for k, v in o.items() if k in say]
+        if "duck" in o: words.append(f"sidechain from the kick: dips {-20 * math.log10(max(.01, 1 - float(o['duck']))):.0f} dB, back in {float(o.get('rel', .18)) * 1000:.0f} ms")
+        if "dly" in o: words.append(f"ping-pong delay: send {o['dly']}, {float(o.get('dtime', 3)) * step:.0f} ms ({o.get('dtime', 3)} sixteenths), feedback {o.get('dfb', .4)}")
+        if "rev" in o: words.append(f"reverb: send {o['rev']}, about {.35 + 1.6 * float(o.get('size', .5)):.1f} s")
+        tracks.append(dict(name=w[1], kind=w[2], settings=o, in_words=words))
+    g = re.search(r"^groove\s+(.+)$", txt, re.M); sw = re.search(r"^swing\s+(\S+)", txt, re.M)
+    json.dump(dict(title=d["title"], bpm=bpm, key=d["key"], swing=float(sw[1]) if sw else 50, groove_ms=[float(x) for x in g[1].split()] if g else [0] * 16, sections=d["sections"], tracks=tracks), open(f"{out}/settings.json", "w"), indent=1)
+    L = [d["title"], f"{bpm:g} BPM, {d['key']}, swing {sw[1] if sw else 50}%", "", "SECTIONS"] + [f"  bar {s['bar'] + 1:<4} {s['name']} ({s['bars']} bars)" for s in d["sections"]] + ["", "TRACKS"]
+    for t in tracks: L += [f"  {t['name']} ({t['kind']})"] + [f"      {x}" for x in t["in_words"]]
+    open(f"{out}/settings.txt", "w").write("\n".join(L) + "\n")
+    open(f"{out}/START HERE.txt", "w").write(f"""{d['title']}: {bpm:g} BPM, {d['key']}
+
+ABLETON LIVE
+1. Set the tempo to {bpm:g}. Drag everything in "stems" into an empty Arrangement at 1.1.1, holding Cmd (Ctrl on Windows) to get one track each. Turn Warp off on the clips.
+2. For editable parts, drag midi/_arrangement.mid in at 1.1.1 and import its tempo if asked.
+3. For the drums, drop a Drum Rack on a MIDI track and drag that sound folder's "hard" WAVs onto it, starting at C1. midi/keys.txt says which key is which sound.
+
+FL STUDIO
+1. Set the tempo to {bpm:g}. Drag the stems into the Playlist at bar 1.
+2. For editable parts, use File > Import > MIDI file and choose midi/_arrangement.mid.
+3. Drag WAVs from "sounds" into the Channel Rack or FPC.
+
+KEEPING THE HUMAN FEEL
+Each sound folder has an SFZ instrument with every loudness layer and alternate take. An SFZ player plugin (sforzando is free) loads it on the same keys as the MIDI.
+
+SETTINGS
+settings.txt lists every track's volume, filters, sidechain, delay and reverb, so you can rebuild it with your own plugins.
+Stems include their effects, come before mastering and are 6 dB down. The MIDI already has the swing and loose timing.
+""")
+    print(f"settings for {len(tracks)} tracks")
 
 
 if __name__ == "__main__":
-    try: {"sounds": sounds, "midi": midi}[sys.argv[1]](*sys.argv[2:])
+    try: {"sounds": sounds, "midi": midi, "sheet": sheet}[sys.argv[1]](*sys.argv[2:])
     except (ValueError, KeyError) as e: print(e, file=sys.stderr); sys.exit(1)

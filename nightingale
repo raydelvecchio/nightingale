@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // Nightingale command line: every studio action is one command. See GUIDE.md.
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, copyFileSync, statSync, openSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, copyFileSync, statSync, openSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { homedir } from "node:os";
 const ROOT = import.meta.dir, URL_ = "http://127.0.0.1:4141";
@@ -88,7 +88,9 @@ const C: Record<string, (...x: any[]) => any> = {
   export() { // everything a DAW needs: mix, stems, MIDI and the sounds the song uses
     const s = current(), t = field(s, "title", s).replace(/[\/:]/g, "-"), out = `${LIB}/${t} project`, txt = read(`songs/${s}.song`); build(s, `songs/${s}.song`, `build/${s}`, ["--stems"]); aiff(`build/${s}/mix.wav`, master(s), s);
     for (const m of txt.matchAll(/^track\s+(\S+)/gm)) aiff(`build/${s}/stems/${m[1]}.wav`, `${out}/stems/${t} - ${m[1]}.aiff`, s, `${t} - ${m[1]}`);
-    const py = (...x: string[]) => { const r = run([".venv/bin/python", "pack.py", ...x]); if (!r.ok) fail(r.err); console.log(r.out); }; py("midi", s, `${out}/midi`); const sets = [...new Set([...txt.matchAll(/^track\s+\S+\s+kit\s.*?set=(\w+)/gm)].map(m => m[1]))]; if (sets.length) py("sounds", `${out}/sounds`, ...sets); console.log(`${master(s)}\n${out}/`);
+    const py = (...x: string[]) => { const r = run([".venv/bin/python", "pack.py", ...x]); if (!r.ok) fail(r.err); console.log(r.out); }; py("midi", s, `${out}/midi`); py("sheet", s, out); copyFileSync(`songs/${s}.song`, `${out}/${s}.song`); const sets = [...new Set([...txt.matchAll(/^track\s+\S+\s+kit\s.*?set=(\w+)/gm)].map(m => m[1]))]; if (sets.length) py("sounds", `${out}/sounds`, ...sets); 
+    if (a[0] === "zip") { rmSync(`${out}.zip`, { force: true }); const z = run(["ditto", "-c", "-k", "--keepParent", "--zlibCompressionLevel", "1", out, `${out}.zip`]); if (!z.ok) fail(z.err); console.log(`${out}.zip`); }
+    console.log(`${master(s)}\n${out}/`);
   },
   // ---- sounds ----
   async sound() {
