@@ -7,7 +7,7 @@ K = ".claude/skills/nightingale/"; docs = read("GUIDE.md") + "".join(read(f) for
 has = lambda w, t: re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", t)
 for m in re.findall(r"^  (?:async )?(\w+)\(", cli.split("const C:")[1], re.M):
     if m not in ("help", "stop_server") and not has(f"nightingale {m}", docs) and not re.search(rf"\| {m}\b", guide): bad.append(f"command '{m}' is not in the docs")
-for w in re.findall(r"what === \"(\w+)\"|\"(make|vary|keep|info|all)\"", cli): w = w[0] or w[1]; has(w, sound) or bad.append(f"'sound {w}' is not in sound-design.md")
+for w in re.findall(r"what === \"(list|fetch|add|chop|resample|pack)\"|\"(make|vary|keep|info|all)\"", cli): w = w[0] or w[1]; has(w, sound) or bad.append(f"'sound {w}' is not in sound-design.md")
 tk = " ".join(re.findall(r'"([^"]*)"', c.split("static const char *TK =")[1].split(";")[0])).split(); sec = re.search(r'known\(&u->o, "([^"]*)"\)', c)[1].split(); kinds = re.search(r'strstr\(" (kick [^"]*)"', c)[1].split()
 for w in {*tk, *sec, *kinds}: has(w, guide) or bad.append(f"song setting '{w}' is not in GUIDE.md")
 for w in re.findall(r'!strcmp\(w, "(\w+)"\)', c): has(w, guide) or bad.append(f"song statement '{w}' is not in GUIDE.md")

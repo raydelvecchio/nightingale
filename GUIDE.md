@@ -17,7 +17,7 @@ There is no interface for most of this. The person talks; the agent runs the com
     ./nightingale play [drop1a | 40 | 1:20] | pause | loop drop1a | loop 41 49 | loop off
     ./nightingale solo bass,kick | mute vox | full
     ./nightingale say "text"           show a line on the page
-    ./nightingale check [reference]    levels per section, silent tracks, notes outside the key
+    ./nightingale check [reference]    levels, repetition, the journey (story, parts, energy), and warnings
     ./nightingale ref FILE NAME        measure a reference track (saves numbers only)
     ./nightingale takes | take [NAME] [es|en]    list recordings; words, timing and melody of one (newest by default)
     ./nightingale import FILE NAME     use an audio file as a recording
@@ -30,7 +30,9 @@ Sounds (details in the skill's sound-design.md):
     ./nightingale hear SET | SET/SOUND | RECORDING ...     play sounds or recordings as pads
     ./nightingale sound list | fetch | make | vary | keep | info | all | add | chop | resample | pack
 
-Voices (details in vocals.md):
+Voices (details in vocals.md). Real people first; `cast` and `act` are synthetic and only for sketches:
+
+    ./nightingale people [search "WORDS" [LANGUAGE] | get ITEM [CHAPTER NAME] | find "WORDS" | fetch]
 
     ./nightingale cast NAME "description" | cast NAME pick N | cast NAME from RECORDING
     ./nightingale act NAME "words" [COUNT] [LABEL]
@@ -45,17 +47,19 @@ One statement per line. `#` starts a comment. A step is a 16th note; 16 steps ar
     seed 7                 which random choices are used
     groove 0 5 1 8 ...     16 numbers: ms late (or early) for each step of the bar
     accent 0 -1 0.5 ...    16 numbers: dB for each step of the bar
+    story SECTION | what happens to the listener here (shown on the page)
     voice NAME settings | words
     track NAME KIND settings
     pattern NAME TRACK steps
     section NAME BARS pattern pattern[changes] ...
 
-**voice**: `take=RECORDING` plays a recording or performance. `from` `to` (seconds) keep part of it. `snap` 0-1 pulls word starts to the grid, `beats` sets an exact length, `shift` semitones, `formant` (below 1 is a bigger body), `dirt` 0-1, `dry=1` skips the vocal chain. `tune` 0-1 pulls the pitch to the key (off unless set), `notes=A2,C3` to exact notes. Without `take`, `by` picks a quick sketch voice (Spanish: em_alex, em_santa, ef_dora; English with `lang=en-us`: am_michael, af_heart) with `speed`.
+**voice**: `take=RECORDING` plays a recording or performance. `from` `to` (seconds of the original) keep part of it, and `land` (seconds) is the moment that falls on the step, with whatever comes before it played early. `snap` 0-1 pulls word starts to the grid, `beats` sets an exact length, `shift` semitones, `formant` (below 1 is a bigger body), `dirt` 0-1, `dry=1` skips the vocal chain. `tune` 0-1 pulls the pitch to the key (off unless set), `notes=A2,C3` to exact notes. Without `take`, `by` picks a quick sketch voice (Spanish: em_alex, em_santa, ef_dora; English with `lang=en-us`: am_michael, af_heart) with `speed`.
 
-**track kinds**: kick, hat, clap, snare, perc, shaker, ride, crash, riser, down, impact, synth, vox, kit.
+**track kinds**: kick, hat, clap, snare, perc, shaker, ride, crash, riser, down, impact, synth, vox, kit, keys.
 Any track: `gain` dB, `pan`, `hp`, `lp`, `drive`, `duck` 0-1 (dips under the kick) with `rel` seconds, `rev` with `size`, `dly` with `dtime` steps and `dfb`, `crush` (old sampler rate, Hz), `wow` (tape wobble, ms).
 Feel, on any track: `loose` (random timing, ms), `push` (always late by ms, minus is early), `vary` 0-1 (each hit a little different), `hum` (loudness differences), `drift` (slow wandering, octaves).
 kit: `set=NAME` plays recordings from `sounds/NAME`, a new take each hit. `pitch`, `decay`, `back=1` reverse, `loop=1` fills held notes, `trigger=1` makes it duck the others as a kick does, `art=NAME` is the sound `x` plays.
+keys: `set=piano` or `set=vibes` plays a recorded instrument by note, like a synth track. `r` is the ring after the finger lifts, `strum` the ms between fingers.
 Drums: `tune` Hz, `decay`, `open`, `tone` Hz, `punch`, `click`, `snap`, `width`, `noise`, `fm`, `ratio`. riser, down, impact: `len` bars.
 synth: `wave` saw|square|sine|tri|fm, `uni` 1-7 with `det` cents, `sub`, filter `cut` `res` `env` (octaves) `fd` (seconds), amp `a d s r`, `gate`, `glide`, `fm`, `ratio`, `lfo` (length in steps) with `lfoamt` octaves, `width`, `noise`.
 

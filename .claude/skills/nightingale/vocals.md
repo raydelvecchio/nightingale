@@ -1,6 +1,26 @@
 # Vocals
 
-Best to worst: **their own voice**, a performed line from a cast voice, a chopped scrap of either, the quick sketch voice. Ask for the first before settling for the second.
+Best to worst: **their own voice**, **a real reader** from the people library, then nothing at all. Synthetic voices are only for sketching. The person has rejected them twice, however good they measured.
+
+## Real people
+
+LibriVox volunteers read poems, plays and old books aloud and give the recordings to the public domain, so they can be used in a release. Real breath, real pauses, real intent.
+
+    ./nightingale people search "amor noche"             books and poems (add a language: english, portuguese, french...)
+    ./nightingale people get ITEM                        its chapters
+    ./nightingale people get ITEM 5 cantar-5             download chapter 5 and write down every word with its time
+    ./nightingale people find "noche"                    every phrase with that word, as numbered pads, with a voice line to paste
+    ./nightingale people fetch                           download everything listed in people/ again
+
+- Search for a **situation**: a knock at the door, a letter, a fight, a feast. Old plays, love poems and the Song of Songs are full of lines that work at 3 am.
+- Look for imperatives. "Open up", "get up", "drink" become chants.
+- Tell the person where the words come from. Some texts are sacred to people, so let them decide.
+- Credit the reader, even though nobody has to. Do not make the reader appear to say something they did not: whole phrases are fine, splicing words into new sentences is not.
+- Check the pace: a 2 second line is about a bar at 128 BPM. Take a line that fits instead of stretching one that does not.
+
+In the song, cut with `from` and `to`, leaving 0.1 to 0.2 seconds of breath in front, and give `land` the time of the word that should hit the step. What comes before it plays early, the way a singer leans into a line:
+
+    voice embri take=cantar-5 from=32.95 to=34.95 land=33.64 |
 
 ## Their recording
 
@@ -13,7 +33,9 @@ They press Record on the studio page. Then:
 
 To coach a take: give a picture, not a pitch. "Say it as if you're about to leave." "Now bored." "Now smiling, closer to the mic." Phone recordings are welcome: `./nightingale import FILE NAME`.
 
-## Casting a voice
+## Sketching with a synthetic voice
+
+For trying out words before a person says them. Replace it before calling anything finished.
 
     ./nightingale cast lola "description" ["audition line"] [spanish|english]
     ./nightingale cast lola pick 2
@@ -39,7 +61,7 @@ To coach a take: give a picture, not a pitch. "Say it as if you're about to leav
 ## Placing
 
 - A line should start a little early or late, rarely on bar 1 beat 1. Leave two empty bars after it.
-- Chops: `from=1.3 to=2.2` cuts a word out by seconds (see `take` for word times). In a pattern, `seis@3` starts three steps in, `seis<` plays backwards, `no:3` stutters, `shh^` throws it into the echo.
+- Chops: `from=1.3 to=2.2` cuts a word out, in seconds of the original recording (see `take` or `people find` for word times). In a pattern, `seis@3` starts three steps in, `seis<` plays backwards, `no:3` stutters, `shh^` throws it into the echo.
 - Lower and dirtier answer: `shift=-5 formant=0.88 dirt=0.5`. `shift` and `formant` move the voice without the robot; past 7 semitones it is an effect.
 - Keep the main voice dry and close. Put the space on the chops.
 - `beats=` forces a length. Beyond about 20% you will hear it.

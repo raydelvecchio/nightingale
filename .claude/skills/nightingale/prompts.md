@@ -10,6 +10,10 @@ Things to say to an agent in this repo. Say them loosely; they are starting poin
 - "Start from this voice memo. Whatever I hummed is the hook. Build nothing I didn't ask for."
 - "Start from one sound only. We don't add a second until the first makes me move."
 
+- "Find me a real person saying something dangerous in Spanish. Read me five lines and I'll pick."
+- "Tell me the story in six chapters before you touch a note."
+- "Make the drop feel like a door being kicked in. Take something away first."
+
 ## Sounds
 
 - "Make me a kick that feels like a door closing in a big house. Give me eight versions."

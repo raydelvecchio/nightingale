@@ -13,7 +13,7 @@ We make our own sounds. A drum is a short text recipe in `recipes/SET/NAME.txt`;
     ./nightingale sound add FILE SET NAME       use a recording; run it again for more takes
     ./nightingale sound chop FILE SET [N]       cut a recording at its hits (or into N parts): s1, s2, ...
     ./nightingale sound resample TRACK SET 41 43 [N]   bounce bars of our own track and chop them
-    ./nightingale sound list | fetch            what there is; download the free library
+    ./nightingale sound list | fetch [SET]            what there is; download the free library
     ./nightingale sound pack [SET ...]          WAVs and an SFZ instrument for a DAW
 
 How a session goes: ask what it should feel like or remind them of. Write a recipe, `make`, then `vary` straight away and let them pick by number. Two or three rounds is normal. Then try it in the track: a sound that is dull alone is often right in the mix. Name our own sets with a leading `n` (nkick, nhat) and commit the recipe.
@@ -55,6 +55,15 @@ Blend synthetic and real: a designed layer gives weight and identity, a quiet re
 ## Synths
 
 The `synth` track is one flexible voice (see GUIDE.md). To keep it from sounding like a preset: `vary=0.5` changes the filter on every hit, `drift=0.6` lets it wander, `wow=1` is a worn tape, `crush=14000` an old sampler, `loose=6` a hand. Detune little (`det=9`); wide supersaws date a track at once.
+
+## Real instruments
+
+    track piano keys set=piano hp=170 r=0.12 drive=0.25 duck=0.55
+    pattern p1 piano A3+C4+E4+G4! _ . A3+C4+E4+G4 _ .
+
+`keys` plays recorded instruments by note: `piano` (an old upright, soft and hard touch) and `vibes` (bowed vibraphone, for slow glowing chords). `r` is how long a note rings after the finger lifts, `strum` how many milliseconds the fingers land apart. Short stabs with a little `drive` are classic piano house; long notes with `rev` carry a break. Use this for anything meant to move people, and synths for weight and grit.
+
+To add one, name each note's recording after its MIDI number (`./nightingale sound add FILE SET n60`).
 
 ## Resampling
 

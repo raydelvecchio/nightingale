@@ -20,6 +20,8 @@ Run this when they say "it sounds AI", "boring" or "off", and always before call
 - the two drops differ in bass rhythm as well as layers
 - `deep` at or above the reference if they want it deep
 - breaks at least 4 dB below drops
+- every section has a story, seven parts or fewer, no synthetic voices, no forced pitch
+- drops at least 2 dB above what comes before them
 - nothing silent, no accidental notes outside the key
 
 The numbers find photocopies and holes. They cannot find boring. That is what the questions are for.
@@ -30,6 +32,8 @@ The numbers find photocopies and holes. They cannot find boring. That is what th
 | --- | --- |
 | sounds AI, soulless | loop repeats, tuned voice, generic words. Fix in that order |
 | robotic voice | tuning, `beats` stretching, or the sketch voice. Perform it again |
+| too much going on | more than seven parts, or two things leading at once. Cut to three, add back what you miss |
+| not hype, can't dance to it | no jump into the drop, bass sitting on the beat, a build where only one thing climbs |
 | busy but empty | no hook. Mute until one thing leads |
 | doesn't hit | the bar before is too full, or kick and sub overlap |
 | amateur | too bright, too many effects, every part the same loudness |

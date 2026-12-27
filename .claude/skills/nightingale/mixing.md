@@ -3,7 +3,7 @@
 ## Order of work
 
 1. Kick and sub alone, until they feel like one instrument.
-2. Add the hook, meaning the voice or signature sound. Everything else fits around it.
+2. Voice first: `vox` should read a couple of dB above the piano or lead in the track levels. Then add the hook, meaning the voice or signature sound. Everything else fits around it.
 3. Drums, then colour. If it is hard to place, it may not be needed.
 4. `./nightingale check REFERENCE` and close the gaps, largest first.
 

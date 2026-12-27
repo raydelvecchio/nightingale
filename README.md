@@ -17,7 +17,8 @@ A mockingbird copies songs. A nightingale sings its own, all night.
 - **The song is a text file.** Drums, bass lines, vocals, arrangement and mix live in one readable `.song` file. An assistant can change any detail precisely, and git gives a track a history like code.
 - **We build our own sounds.** Every kick, clap and hat is a short text recipe. Ask for "a kick like a door closing in a big house", hear eight versions, say "number 3, but drier".
 - **It's made to not sound machine-made.** Hits switch between several takes, players push and drag, patterns change as they loop. A check measures how much the track repeats and compares it with a record you love.
-- **Voices perform.** Record yourself and keep the breath and grain, or cast a character from a description and have the same person act out every line, several takes at a time.
+- **The voices are real people.** Record yourself and keep the breath and grain, or search public-domain readings by word and drop in a line, timed so the right syllable lands on the beat.
+- **Every track tells a story.** Each section says what happens in it, the page shows it as it plays, and a check complains when there are too many parts or a drop doesn't jump.
 - **It knows where you are listening.** "Make this part darker" needs no further explanation.
 - **It's fast.** A small C engine renders and masters a four-minute track in about a second on a recent Mac.
 - **It travels.** The master keeps the bass mono and the peaks safe, and you can preview a phone, laptop, car or mono club.
@@ -76,7 +77,8 @@ The C code builds with [FTLC](https://github.com/rysana-os/ftlc) if it is instal
 | `forge.py` | The sound lab: builds, varies and measures recipes. |
 | `sounds.py` | The library: fetches free recordings, adds yours, chops audio into kits. |
 | `voice.py` | Vocals: trims, tunes and times recordings, reads words and melodies from them. |
-| `act.py`, `cast/` | Performed voices, and the characters cast so far. |
+| `people.py`, `people/` | Real readers: finds public-domain recordings, writes down every word, and searches them. |
+| `act.py`, `cast/` | Synthetic sketch voices. |
 | `listen.py` | The ears: measures references, repetition, bass depth and speaker playback. |
 | `pack.py` | Export: sounds, instruments, MIDI and settings for other software. |
 | `server.ts`, `web/index.html` | The studio page: arrangement, playback, auditions and recording. Only reachable from your own machine. |
@@ -109,10 +111,11 @@ Sixteen steps make a bar. Square brackets sweep a setting across a section: here
 ## Good to know
 
 - The assistant can measure a track but cannot hear it. You are the ears.
-- Cast voices speak; they do not sing a big lead. Your own voice is always the better starting point.
+- There is a sketch voice for trying out words. It sounds synthetic and is not meant for finished tracks.
+- The free readers speak; they do not sing. Your own voice is always the better starting point.
 - `./nightingale export` makes a package of parts, not a native Ableton or FL Studio project file. `START HERE.txt` inside has the steps.
 
 ## Built with
 
 [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) through [mlx-audio](https://github.com/Blaizzy/mlx-audio), [Kokoro](https://github.com/thewh1teagle/kokoro-onnx), [Praat](https://github.com/YannickJadoul/Parselmouth) for pitch and timing, the [WORLD](https://github.com/mmorise/World) vocoder, [librosa](https://librosa.org) and [faster-whisper](https://github.com/SYSTRAN/faster-whisper).
-Recordings from the [Versilian Community Sample Library](https://github.com/sgossner/VCSL) and [Sonic Pi](https://github.com/sonic-pi-net/sonic-pi), both public domain.
+Readings from [LibriVox](https://librivox.org), public domain. *Sin Dormir* uses the [Song of Songs](https://archive.org/details/elcantardeloscantares_rva_1807_librivox), read by Joyfull. Recordings from the [Versilian Community Sample Library](https://github.com/sgossner/VCSL) and [Sonic Pi](https://github.com/sonic-pi-net/sonic-pi), both public domain.

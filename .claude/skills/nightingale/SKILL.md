@@ -12,7 +12,8 @@ Read the file for the job before you start:
 | Job | Read |
 | --- | --- |
 | Commands and song format | [GUIDE.md](../../../GUIDE.md) |
-| New track, new section, "it's boring" | [composition.md](composition.md) |
+| **Every new track**, more energy, builds, "too much going on" | [story.md](story.md), always first |
+| Notes, grooves, sections, "it's boring" | [composition.md](composition.md) |
 | Drums, bass, any new sound | [sound-design.md](sound-design.md) |
 | Singing, talking, recordings, casting | [vocals.md](vocals.md) |
 | Balance, loudness, speakers | [mixing.md](mixing.md) |
@@ -43,7 +44,18 @@ In order of damage:
 5. **No place.** Every sound in its own vacuum, with no shared room, noise or dirt.
 6. **No surprise.** Nothing is wrong, missing, late or too loud.
 
-Defences, one for each: patterns of 4 bars or more with chance hits and `swap`; performances instead of text-to-speech; kits with several takes plus `loose`, `push` and `groove`; a written idea before any notes; one room and one noise bed shared by the track; one deliberate mistake per section.
+Defences, one for each: bass phrases of 8 bars, patterns of 4 or more with chance hits and `swap`; real people instead of synthetic voices; kits with several takes plus `loose`, `push` and `groove`; a written idea before any notes; one room and one noise bed shared by the track; one deliberate mistake per section.
+
+## House rules, for every track
+
+1. **Real voices only.** The person's own, or a real reader from `./nightingale people`. Synthetic ones (`act`, `by=`) are for sketching where words go. `check` flags them.
+2. **Leave the voice alone.** No tuning, no stretching, no forced lengths. Cut at the breaths and use `land` to put a word on the beat.
+3. **A story before notes.** Every section gets a `story` line.
+4. **Seven parts at most** at once. Adding something means asking what leaves.
+5. **Hold one thing back** for the second drop.
+6. **Real instruments for the heart**: `keys set=piano` or `set=vibes`, or something the person plays.
+7. **It has to make people dance.** The groove works with three parts before a fourth exists.
+8. Every render is an AIFF. When they ask for the file, put a copy where they said.
 
 ## Before writing any notes
 
