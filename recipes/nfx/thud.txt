@@ -1,0 +1,5 @@
+# something heavy dropped in the next room
+tone f=36 sweep=60 drop=0.08 decay=0.5
+rec src=odd/door pitch=-9 lp=1200 decay=0.4 gain=-4
+noise band=40-400 decay=0.25 gain=-14
+out drive=0.6 room=0.8 size=0.9 takes=2 levels=1

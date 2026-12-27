@@ -1,0 +1,5 @@
+# tin can on concrete
+body f=640 shape=can bright=0.75 decay=0.045 damp=0.7
+noise band=1500-8000 decay=0.008 gain=-9
+rec src=odd/till decay=0.05 gain=-14 hp=1500
+out drive=0.5 room=0.35 size=0.22 takes=5 levels=3 human=0.25

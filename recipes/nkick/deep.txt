@@ -1,0 +1,6 @@
+# round, long and low: for the bass-heavy drops
+tone f=46 sweep=130 drop=0.032 click=700 clickdrop=0.003 hold=0.05 decay=0.16
+body f=170 shape=skin bright=0.35 decay=0.02 gain=-16
+noise band=2500-9000 decay=0.003 gain=-19
+rec src=kicks/haus hp=700 decay=0.03 gain=-15
+out drive=0.5 punch=0.4 takes=3 levels=2 human=0.03

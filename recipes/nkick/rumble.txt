@@ -1,0 +1,4 @@
+# techno: a hard front with a dark room behind it
+tone f=43 sweep=180 drop=0.022 click=900 hold=0.04 decay=0.2 drive=0.6
+noise band=60-300 decay=0.18 gain=-15 at=40
+out drive=1 room=0.5 size=0.35 lp=9000 takes=2 levels=2 human=0.03

@@ -1,0 +1,6 @@
+# dubstep and breakdown snare
+tone f=190 sweep=170 drop=0.012 decay=0.07 gain=-3
+body f=330 shape=skin bright=0.5 decay=0.05 gain=-9
+noise band=1200-11000 decay=0.13 width=0.5 gain=-2
+rec src=snares/drum_snare_hard hp=300 gain=-8
+out drive=0.8 clip=0.2 room=0.4 size=0.3 punch=0.5 takes=4 levels=3

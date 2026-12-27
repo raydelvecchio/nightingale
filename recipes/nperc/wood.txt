@@ -1,0 +1,4 @@
+# hollow log, low enough to answer the bass
+body f=310 shape=wood bright=0.35 decay=0.06 bend=0.05
+noise band=800-4000 decay=0.004 gain=-14
+out drive=0.3 room=0.2 size=0.15 takes=5 levels=3 human=0.18

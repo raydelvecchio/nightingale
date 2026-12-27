@@ -1,0 +1,4 @@
+# shaker-like: no attack, all grain
+noise band=5000-14000 attack=0.014 decay=0.025 width=0.5
+rec src=shaker/down hp=3000 decay=0.06 gain=-3
+out takes=6 levels=3 human=0.25

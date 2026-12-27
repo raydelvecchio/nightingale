@@ -1,0 +1,5 @@
+# short, woody and dry: cuts through a busy groove
+tone f=54 sweep=210 drop=0.018 click=1400 clickdrop=0.0025 hold=0.03 decay=0.09 wave=tri
+body f=240 shape=wood bright=0.4 decay=0.018 gain=-11
+noise band=1500-7000 decay=0.004 gain=-15
+out drive=0.9 clip=0.25 punch=0.5 takes=3 levels=2 human=0.04

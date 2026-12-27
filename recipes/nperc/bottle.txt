@@ -1,0 +1,4 @@
+# glass bottle with a short breath
+body f=1180 shape=glass bright=0.5 decay=0.05 bend=0.03
+noise band=3000-9000 decay=0.006 gain=-10
+out room=0.3 size=0.2 takes=5 levels=3 human=0.2

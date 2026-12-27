@@ -1,0 +1,5 @@
+# fingers and a rim, small and close
+rec src=snares/snap decay=0.1 gain=-2
+body f=1250 shape=wood bright=0.55 decay=0.014 gain=-8
+noise band=2500-11000 bursts=2 spread=0.006 decay=0.03 gain=-8 width=0.4
+out room=0.25 size=0.12 takes=5 levels=3 human=0.2

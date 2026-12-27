@@ -1,0 +1,5 @@
+# closed hat: ringing metal, a little air, and a real cymbal's edge
+metal f=430 decay=0.018 ring=0.6 hp=6500 gain=-5
+noise band=8000-17000 decay=0.014 gain=-6 width=0.4
+rec src=hats/hit hp=5000 decay=0.03 gain=-3
+out drive=0.3 takes=6 levels=3 human=0.22
