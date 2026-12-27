@@ -101,7 +101,7 @@ def check(song, against=None):
     pat = {m[1]: m[2] for m in re.finditer(r"^pattern\s+(\S+)\s+(\S+)", txt, re.M)}; print("journey      parts  energy"); lv = [r["level"] for r in rows]; lo, hi = min(lv), max(lv); most = 0
     for s, r in zip(d["sections"], rows):
         l = re.search(rf"^section\s+{re.escape(s['name'])}\s+\d+\s+(.+)$", txt, re.M)[1]; n = len({pat[u.split("[")[0]] for u in l.split() if "on=" not in u}); most = max(most, n)
-        print(f"{s['name']:<13} {n:>3}   {'#' * (1 + round(11 * (r['level'] - lo) / max(.1, hi - lo))):<12} {s.get('story') or '! no story: what happens to the listener here?'}")
+        print(f"{s['name']:<13} {n:>3}   {'#' * (1 + round(11 * (r['level'] - lo) / max(.1, hi - lo))):<12} {s.get('story') or ''}")
     if most > 9: print(f"! {most} parts at once. Mute until one thing leads; 7 is plenty, 9 is the limit")
     big = [i for i, s in enumerate(d["sections"]) if s["name"].startswith("drop") and i]
     for i in big:

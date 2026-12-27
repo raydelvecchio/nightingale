@@ -1,6 +1,14 @@
-# Story and energy
+# Purpose, story and energy
 
-Read this before every new track. It is the method, not an option.
+Read this before every new track. **Purpose first**: where in the set does it play? A story comes second, and only if the person gives one.
+
+| Slot | What it needs |
+| --- | --- |
+| Warm-up | patient, 118-126, long blends, bass by bar 17, no big drop |
+| Middle of a hype set | the kick never leaves for more than two bars, something new every 8 or 16 bars, short climbs, no quiet piano break |
+| Peak | biggest hook, one real break of 16 bars at most, the largest jump of the night |
+| Closing | melody and feeling lead, a long break is welcome |
+| After hours | hypnotic, darker, few events, small changes |
 
 ## What the good ones do
 
@@ -14,7 +22,7 @@ Read this before every new track. It is the method, not an option.
 ## The method
 
 1. **Find the voice first.** A real person saying something with a situation in it: the person's own recording, or `./nightingale people`. The words give you the story, the title and the chant.
-2. **Write the story in chapters**, one `story SECTION | ...` line each, before any notes. Somebody wants something, goes after it, loses it or doubts, and gets it. Write what happens, not "energy rises". The page shows the line as the section plays.
+2. **If there is a story, write it in chapters**, one `story SECTION | ...` line each, before any notes. Somebody wants something, goes after it, loses it or doubts, and gets it. Write what happens, not "energy rises". It is a planning note for you and `check`. Never show it to the person: they called it corny on the page.
 3. **Pick one chant**: one or two words people can shout. It returns in every drop.
 4. **Pick one instrument for the heart** and hold it back. If the piano is the payoff, the first drop does without it. The second drop is bigger because something arrives, not because everything is louder.
 5. **Seven parts at most** at the busiest moment: kick, sub, bass, clap, hat, one more hand, and the lead. Voice included, one-off hits not counted. `check` prints the count.
@@ -32,6 +40,16 @@ Read this before every new track. It is the method, not an option.
 - **For the DJ**: 16 clean bars at each end, kick from bar 1, bass out of the way.
 - Ask: would someone hand over their drink to go and dance to this? If not, the groove is wrong. Fix kick, bass and clap before touching anything else.
 
+## Keep the hook moving
+
+A chant on one note gets monotonous. `speed=1.189` on a voice plays it like a sampler, three semitones up (1.335 is five up, 0.841 three down). Two or three speeds of the same word, answering each other, make a melody and still sound human. Keep the full-speed original as the main one. Vary the end of the bass phrase or the top of the piano chord between sections too.
+
+## Change slightly
+
+The track stays the same track from start to finish. Keep the rhythm of the bass, the chords and the hook, and change one small thing at a time: the last note of a phrase, the top note of a chord, the word that answers, a filter, a percussion layer. Someone humming the first drop should be able to hum the last one. A new bassline or piano part in every section is wrong. The same goes between versions: keep what they liked and move only what they asked about.
+
 ## The arc to start from (128 bars, 130 BPM, just under four minutes)
 
-intro 16, tease 8, build 8, drop 16, roll 8, break 8, build 16, drop 16, peak 16, outro 16. Bend it to the story.
+With a break: intro 16, tease 8, build 8, drop 16, roll 8, break 8, build 16, drop 16, peak 16, outro 16.
+
+For the middle of a set: intro 16, tease 8, build 8, drop 16, roll 16, lift 8 (kick stays for six bars), drop 16, switch 8, peak 16, outro 16.

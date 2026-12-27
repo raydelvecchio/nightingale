@@ -20,7 +20,8 @@ Run this when they say "it sounds AI", "boring" or "off", and always before call
 - the two drops differ in bass rhythm as well as layers
 - `deep` at or above the reference if they want it deep
 - breaks at least 4 dB below drops
-- every section has a story, seven parts or fewer, no synthetic voices, no forced pitch
+- it does its job in the slot it was made for
+- seven parts or fewer, no synthetic voices, no forced pitch
 - drops at least 2 dB above what comes before them
 - nothing silent, no accidental notes outside the key
 

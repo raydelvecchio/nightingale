@@ -18,7 +18,7 @@ A mockingbird copies songs. A nightingale sings its own, all night.
 - **We build our own sounds.** Every kick, clap and hat is a short text recipe. Ask for "a kick like a door closing in a big house", hear eight versions, say "number 3, but drier".
 - **It's made to not sound machine-made.** Hits switch between several takes, players push and drag, patterns change as they loop. A check measures how much the track repeats and compares it with a record you love.
 - **The voices are real people.** Record yourself and keep the breath and grain, or search public-domain readings by word and drop in a line, timed so the right syllable lands on the beat.
-- **Every track tells a story.** Each section says what happens in it, the page shows it as it plays, and a check complains when there are too many parts or a drop doesn't jump.
+- **Tracks are made for a moment in the set.** Warm-up, the middle of a hype set, peak or closing decides the energy and the breaks. A check complains when there are too many parts or a drop doesn't jump.
 - **It knows where you are listening.** "Make this part darker" needs no further explanation.
 - **It's fast.** A small C engine renders and masters a four-minute track in about a second on a recent Mac.
 - **It travels.** The master keeps the bass mono and the peaks safe, and you can preview a phone, laptop, car or mono club.

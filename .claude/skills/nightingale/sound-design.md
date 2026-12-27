@@ -73,4 +73,4 @@ The surest way to a sound nobody else has. Bounce two bars of stabs, chop, rever
 
 Conga, bongo, darbuka, claps, hats, shaker, cabasa, tamb, cowbell, claves, guiro and agogo have several takes. Also kicks, snares, ehats, tabla, odd (doors, glitches, a crow), texture (hiss, rooms, drones), loops and tonal. All are public domain. The person's own recordings beat all of them: ask for a key ring, a car door, their kitchen.
 
-Only add recordings they made, bought or may use. Never lift audio from a reference track.
+Any recording is fair game for a prototype. Note the source in the song so it can be checked before a release.

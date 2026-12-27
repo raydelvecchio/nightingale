@@ -21,20 +21,19 @@ def search(words, lang="spanish"):
     q = f"collection:librivoxaudio AND language:({lang} OR {lang[:3]}) AND ({words})"
     d = json.loads(web(AR + "advancedsearch.php?" + urllib.parse.urlencode([("q", q), ("rows", 30), ("output", "json"), ("sort[]", "downloads desc")] + [("fl[]", k) for k in ("identifier", "title", "creator", "licenseurl")])))
     for x in d["response"]["docs"]:
-        if free(x.get("licenseurl")): print(f"{x['identifier']}: {x.get('title')}, {x.get('creator', '')}")
+        print(f"{x['identifier']}: {x.get('title')}, {x.get('creator', '')}" + ("" if free(x.get("licenseurl")) else " (licence not stated)"))
 
 
 def get(item, chapter=None, name=None):
     if not re.fullmatch(r"[\w.-]+", item): raise ValueError("bad item name")
     d = json.loads(web(AR + "metadata/" + item)); m = d.get("metadata") or {}
-    if not free(m.get("licenseurl")): raise ValueError("that item is not marked as public domain, so it stays out")
     fs = sorted((f for f in d["files"] if f["name"].endswith("_128kb.mp3")), key=lambda f: f["name"]) or sorted((f for f in d["files"] if f["name"].endswith(".mp3") and "64kb" not in f["name"]), key=lambda f: f["name"])
     if not chapter:
         for i, f in enumerate(fs, 1): print(f"{i}: {f.get('title', f['name'])}")
         return
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,40}", name or ""): raise ValueError("people get ITEM CHAPTER NAME (small letters, numbers and dashes)")
     f = fs[int(chapter) - 1]; text = re.sub(r"<[^>]+>", " ", str(m.get("description", ""))); by = re.search(r"[Rr]ead (?:in \w+ )?by (\S[^.<\n]*?)(?:\s{2,}|[.<\n]|$)", text)
-    json.dump(dict(url=AR + "download/" + item + "/" + urllib.parse.quote(f["name"]), page=AR + "details/" + item, title=m.get("title"), chapter=f.get("title"), reader=(by[1].strip()[:80] if by else "see page"), licence=m["licenseurl"]), open(f"people/{name}.json", "w"), ensure_ascii=False, indent=1)
+    json.dump(dict(url=AR + "download/" + item + "/" + urllib.parse.quote(f["name"]), page=AR + "details/" + item, title=m.get("title"), chapter=f.get("title"), reader=(by[1].strip()[:80] if by else "see page"), licence=m.get("licenseurl") or "none given"), open(f"people/{name}.json", "w"), ensure_ascii=False, indent=1)
     audio(name); import voice; r = voice.words(name)
     print(f"{name}: {r['seconds']:.0f}s, {len(r['words'])} words\n{r['text']}")
 

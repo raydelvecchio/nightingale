@@ -50,18 +50,20 @@ Defences, one for each: bass phrases of 8 bars, patterns of 4 or more with chanc
 
 1. **Real voices only.** The person's own, or a real reader from `./nightingale people`. Synthetic ones (`act`, `by=`) are for sketching where words go. `check` flags them.
 2. **Leave the voice alone.** No tuning, no stretching, no forced lengths. Cut at the breaths and use `land` to put a word on the beat.
-3. **A story before notes.** Every section gets a `story` line.
+3. **The slot decides.** Ask or infer where in a set the track plays: warm-up, middle of a hype set, peak, closing, after hours. Write it as `# Slot:` at the top and let it settle the energy, the breaks and the length. A story is optional: when they describe one, follow it and plan it with `story` lines; when they do not, do not invent one.
 4. **Seven parts at most** at once. Adding something means asking what leaves.
 5. **Hold one thing back** for the second drop.
 6. **Real instruments for the heart**: `keys set=piano` or `set=vibes`, or something the person plays.
 7. **It has to make people dance.** The groove works with three parts before a fourth exists.
-8. Every render is an AIFF. When they ask for the file, put a copy where they said.
+8. **This is for prototyping, so licensing never stops the work.** Use the sample that sounds best. Write where it came from beside it in the song, and the person will check rights if a track is going to be released.
+9. Every render is an AIFF. When they ask for the file, put a copy where they said.
 
 ## Before writing any notes
 
-Write three lines at the top of the song as comments:
+Write these at the top of the song as comments:
 
-- **Scene**: where and when this happens, in physical detail. "Six in the morning, nobody going home."
+- **Slot**: where in a set it plays, and what the floor is doing.
+- **Scene**, if there is one: where and when this happens, in physical detail. "Six in the morning, nobody going home."
 - **Rule**: one constraint that shapes everything. "Nothing above the hats but her voice."
 - **Signature**: the one sound a person would describe to a friend.
 
