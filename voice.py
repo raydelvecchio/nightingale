@@ -6,10 +6,10 @@ from scipy.signal import butter, resample_poly, sosfilt, sosfiltfilt
 
 warnings.filterwarnings("ignore")
 ROOT = os.path.dirname(os.path.abspath(__file__))
-SR, VERSION = 44100, "4"
+SR, VERSION = 44100, "5"
 _k = None
 SEM = dict(C=0, D=2, E=4, F=5, G=7, A=9, B=11)
-KEYS = {"by", "shift", "formant", "tune", "notes", "beats", "speed", "lang", "take", "snap", "from", "to", "dirt", "dry"}
+KEYS = {"by", "shift", "formant", "tune", "notes", "beats", "speed", "lang", "take", "snap", "from", "to", "dirt", "dry", "land"}
 
 
 def kokoro():
@@ -66,10 +66,17 @@ def trim(x, pad=400):
     return np.ascontiguousarray(x[a:loud[-1] + 2500]), a
 
 
+def where(name, ext):
+    """Your recordings live in takes/, public-domain readers in people/."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", name): raise ValueError(f"bad recording name '{name}'")
+    for d in ("takes", "people"):
+        if os.path.exists(f"{ROOT}/{d}/{name}.wav"): return f"{ROOT}/{d}/{name}{ext}"
+    if os.path.exists(f"{ROOT}/people/{name}.json"): import people; people.audio(name); return f"{ROOT}/people/{name}{ext}"
+    raise ValueError(f"no recording called '{name}'")
+
+
 def load_take(name):
-    if not re.fullmatch(r"[A-Za-z0-9_-]+", name) or not os.path.exists(f"{ROOT}/takes/{name}.wav"):
-        raise ValueError(f"no recording called '{name}'")
-    x, sr = sf.read(f"{ROOT}/takes/{name}.wav", dtype="float64", always_2d=True)
+    x, sr = sf.read(where(name, ".wav"), dtype="float64", always_2d=True)
     x = x.mean(1)
     if sr != SR:
         from math import gcd
@@ -77,7 +84,8 @@ def load_take(name):
     if np.abs(x).max() < .003:
         raise ValueError(f"recording '{name}' is silent")
     x = sosfiltfilt(butter(2, 80, "high", fs=SR, output="sos"), x / np.abs(x).max())
-    env = np.sqrt(np.convolve(x * x, np.ones(1500) / 1500, "same") + 1e-12)  # push room noise down
+    env = np.sqrt(np.convolve(x * x, np.ones(1500) / 1500, "same") + 1e-12)  # push room noise down, but leave clean recordings alone
+    if np.percentile(env, 5) < .004 * np.percentile(env, 95): return x
     return x * np.minimum(1, env / (2.5 * np.percentile(env, 10) + .004)) ** 2
 
 
@@ -142,16 +150,17 @@ def borrow(o, text, x):
 
 
 def sing(o, text, key, bpm):
-    cut = 0
+    cut = 0; lead = 0.0
     if "take" in o:
-        x, cut = trim(load_take(o["take"]))
+        x = load_take(o["take"])
+        if not {"from", "to"} & set(o): x, cut = trim(x)
         if "by" in o: x = borrow(o, text, x)
     else:
         o.setdefault("by", "em_alex"); x, _ = trim(speak(o, text))
     if "from" in o or "to" in o:  # use part of a recording, in seconds
         a, b = float(o.get("from", 0)), float(o.get("to", 1e9)); x = np.ascontiguousarray(x[int(a * SR):int(min(b * SR, len(x)))]); cut += int(a * SR)
         if len(x) < SR * .05: raise ValueError("from and to leave nothing")
-    T = len(x) / SR; at = None; step = 60 / bpm / 4; snap = float(o.get("snap", 0)); meta = f"{ROOT}/takes/{o.get('take')}.json"
+    T = len(x) / SR; at = None; step = 60 / bpm / 4; snap = float(o.get("snap", 0)); meta = where(o["take"], ".json") if "take" in o else ""
     src, dst = [0.0], [0.0]
     if snap and "take" in o and os.path.exists(meta):  # pull word starts toward the 16th grid
         for w in json.load(open(meta)).get("words", []):
@@ -160,6 +169,8 @@ def sing(o, text, key, bpm):
     src.append(T); dst.append(max(T, dst[-1] + .05))
     if "beats" in o: k = float(o["beats"]) * 60 / bpm / dst[-1]; dst = [d * k for d in dst]
     if any(abs(a - b) > .002 for a, b in zip(src, dst)): at = (src, dst)
+    if "land" in o:  # the moment in the recording that should fall on the step; what comes before is a pickup
+        lead = float(np.interp(float(o["land"]) - cut / SR, src, dst)); assert 0 <= lead <= dst[-1], "land must be inside the clip"
     shift, tune, notes = float(o.get("shift", 0)), float(o.get("tune", .85 if "notes" in o else 0)), o.get("notes"); target = None
     if shift or tune or notes:
         f0, _, _ = analyse(x) if tune or notes else (np.zeros(1), 0, 0); v = np.flatnonzero(f0 > 0)
@@ -169,7 +180,7 @@ def sing(o, text, key, bpm):
         def target(t, f): m = 69 + 12 * np.log2(f / 440) + shift; return 440 * 2 ** ((m + (goal(t, m) - m) * tune - 69) / 12)
     fm = float(o.get("formant", 1))
     if target or at or fm != 1: x = bend(x, target, at, fm)
-    return polish(x, float(o.get("dirt", 0)), o.get("dry") == "1")
+    return polish(x, float(o.get("dirt", 0)), o.get("dry") == "1"), int(lead * SR)
 
 
 def nearest(m, key):
@@ -205,11 +216,10 @@ def vox(song, out):
             if "take" not in o and not text.strip():
                 raise ValueError("write it as: voice name key=value | words to say")
             if "take" in o:
-                p = f"{ROOT}/takes/{o['take']}.wav"
-                h += str(os.path.getmtime(p)) if os.path.exists(p) else ""
+                h += str(os.path.getsize(where(o["take"], ".wav")))
             if os.path.exists(wav) and os.path.exists(tag) and open(tag).read() == h:
                 continue
-            sf.write(wav, sing(o, text.strip(), key, bpm), SR, subtype="PCM_16")
+            y, lead = sing(o, text.strip(), key, bpm); sf.write(wav, y, SR, subtype="PCM_16"); open(f"{out}/{name}.lead", "w").write(str(lead))
             open(tag, "w").write(h); made += 1
         except Exception as e:
             raise ValueError(f"line {i}: {e}")
@@ -219,18 +229,30 @@ def vox(song, out):
 _w = None
 
 
+def listen(x, lang=None):
+    """Speech to text with a time for every word."""
+    global _w
+    from faster_whisper import WhisperModel
+    _w = _w or WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=8)
+    segs, info = _w.transcribe(resample_poly(x, 160, 441).astype("f4"), language=lang, beam_size=5, word_timestamps=True, condition_on_previous_text=False)
+    return [s for s in segs if s.no_speech_prob < .75], info
+
+
+def words(name, lang=None):
+    """The quick version of take: only the words and their times."""
+    meta = where(name, ".json"); d = json.load(open(meta)); x = load_take(name); segs, info = listen(x, lang)
+    d.update(seconds=round(len(x) / SR, 1), language=info.language, text=" ".join(s.text.strip() for s in segs), words=[{"word": a.word.strip(), "at": round(float(a.start), 2), "end": round(float(a.end), 2)} for s in segs for a in s.words])
+    json.dump(d, open(meta, "w"), ensure_ascii=False, indent=1); return d
+
+
 def take(name, key, bpm, lang):
     """What was said, when, and which notes: enough to write it into a song."""
-    from faster_whisper import WhisperModel
-    x = load_take(name); meta = f"{ROOT}/takes/{name}.json"
+    x = load_take(name); meta = where(name, ".json")
     d = json.load(open(meta)) if os.path.exists(meta) else {}
-    global _w
-    w = _w = _w or WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=8)
-    segs, info = w.transcribe(resample_poly(x, 160, 441).astype("f4"), language=lang, beam_size=5, word_timestamps=True, condition_on_previous_text=False)
-    segs = [s for s in segs if s.no_speech_prob < .75]
+    segs, info = listen(x, lang)
     step = 60 / bpm / 4
     _, cut = trim(x)
-    d["words"] = [{"word": a.word.strip(), "at": round(a.start, 3), "step": round(a.start / step, 1), "sure": round(a.probability, 2)} for s in segs for a in s.words]
+    d["words"] = [{"word": a.word.strip(), "at": round(a.start, 3), "end": round(a.end, 3), "step": round(a.start / step, 1), "sure": round(a.probability, 2)} for s in segs for a in s.words]
     d.update(text=" ".join(s.text.strip() for s in segs), language=info.language, seconds=round(len(x) / SR, 2),
              starts_at_step=round(cut / SR / step, 1), beats=round((len(trim(x)[0]) / SR) / (step * 4), 2))
     f0, _, _ = analyse(x); m = pitch(f0); goal = nearest(m, key); v = f0 > 0
