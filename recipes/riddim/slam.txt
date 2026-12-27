@@ -1,0 +1,3 @@
+# everything at once, held
+wub note=E1 steps=8 bpm=144 rate=1.5 fold=0.6 lo=140 hi=9000 low=0.4 bite=1.2 hp=70
+out takes=1 levels=1

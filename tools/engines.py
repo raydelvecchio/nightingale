@@ -7,16 +7,16 @@ from numba import njit
 from scipy.signal import butter, lfilter, sosfilt, resample_poly
 
 OS = 2; SR = 44100; R = SR * OS
-BASE = dict(note="F1", steps=4, bpm=140, rate="2", shape="sine", phase=0, osc="saw", uni=1, det=14, fm=0, ratio=1, sync=0, low=.4, bend=0, bendtime=.05, each=0, fold=0, comb=0, say="", talk=0, lo=120, hi=3000, res=.4, dirt=.5, squash=.5, gate=0, crunch=0, wet=0, spread=.4, bite=.6)
+BASE = dict(note="F1", steps=4, bpm=140, rate="2", shape="sine", phase=0, osc="saw", uni=1, det=14, fm=0, ratio=1, sync=0, low=.4, bend=0, bendtime=.05, each=0, fold=0, comb=0, say="", talk=0, lo=120, hi=3000, res=.4, dirt=.5, squash=.5, gate=0, crunch=0, wet=0, spread=.4, bite=.3, top=6500)
 ENGINES = {
-    "wub": dict(shape="wub", uni=3, lo=90, hi=9000, res=.66, dirt=1, squash=.3, low=.1, gate=.92, bite=2),
+    "wub": dict(shape="wub", uni=3, lo=90, hi=9000, res=.66, dirt=1, squash=.3, low=.3, gate=.92, bite=.8),
     "growl": dict(osc="fm", fm=5, ratio=1, fold=.5, say="o-a-e", talk=.7, lo=260, hi=7500, res=.25, dirt=.8, squash=.8),
-    "talk": dict(bite=1, osc="saw", uni=2, det=8, say="i-o-i", talk=.88, lo=1500, hi=12000, res=.1, dirt=.55, squash=.6, low=.25),
-    "screech": dict(note="F3", osc="fm", fm=3, ratio=2, fold=.6, say="e-i", talk=.6, lo=900, hi=9500, res=.4, dirt=.7, squash=.7, low=0, wet=.25),
-    "reese": dict(uni=5, det=26, rate=".25", lo=220, hi=1700, res=.2, dirt=.6, squash=.4, spread=.8, bite=1.2),
+    "talk": dict(bite=.4, osc="saw", uni=2, det=8, say="i-o-i", talk=.88, lo=1500, hi=12000, res=.1, dirt=.55, squash=.6, low=.25),
+    "screech": dict(note="F2", osc="fm", fm=3, ratio=2, fold=.6, say="e-i", talk=.6, lo=900, hi=9500, res=.4, dirt=.7, squash=.7, low=0, wet=.25),
+    "reese": dict(uni=5, det=26, rate=".25", lo=220, hi=1700, res=.2, dirt=.6, squash=.4, spread=.8, bite=.4),
     "wet": dict(uni=2, comb=.85, say="u-i", talk=.45, lo=300, hi=10000, res=.5, dirt=.5, squash=.75, wet=.6, spread=.8),
     "zap": dict(note="F2", osc="sine", shape="down", bend=34, bendtime=.03, each=1, fold=.5, lo=300, hi=9000, res=.2, dirt=.6, squash=.4, gate=.8, low=0),
-    "tear": dict(osc="sync", sync=6, rate="8", shape="step", lo=900, hi=13000, res=.45, dirt=.9, crunch=.5, squash=.9, low=.1, bite=1.5),
+    "tear": dict(osc="sync", sync=6, rate="8", shape="step", lo=900, hi=13000, res=.45, dirt=.9, crunch=.5, squash=.9, low=.25, bite=.5),
 }
 VOWELS = dict(a=(730, 1090, 2440), e=(530, 1840, 2480), i=(270, 2290, 3010), o=(570, 840, 2410), u=(300, 870, 2240))
 
@@ -105,6 +105,7 @@ def play(kind, d, rng):
         x = x * (1 - d["gate"] * (1 - u)); out.append(x)
     x = np.stack(out, 1); m, s = x.mean(1), (x[:, 0] - x[:, 1]) / 2; s = sosfilt(butter(2, 200, "high", fs=R, output="sos"), s); x = resample_poly(np.stack([m + s, m - s], 1), 1, OS, axis=0)
     x = sosfilt(butter(2, 25, "high", fs=SR, output="sos"), x, axis=0); x = x / (np.sqrt((x ** 2).mean()) + 1e-9)
-    if d["bite"]:  # hollow out the mud, bring up the teeth, then flatten the peaks so it can be loud
-        x = x - min(.92, 1.3 * d["bite"]) * sosfilt(butter(1, [150, 560], "band", fs=SR, output="sos"), x, axis=0) + 4 * d["bite"] * sosfilt(butter(1, 2200, "high", fs=SR, output="sos"), x, axis=0); x = x / (np.sqrt((x ** 2).mean()) + 1e-9)
-    return np.tanh(x * 1.1) * .4
+    if d["bite"]:  # thin the mud a little and bring up the growl around 1 kHz. Gentle on purpose: too much of this is what makes a bass sound small and fizzy
+        x = x - min(.6, .9 * d["bite"]) * sosfilt(butter(1, [150, 420], "band", fs=SR, output="sos"), x, axis=0) + 2 * d["bite"] * sosfilt(butter(1, [900, 3200], "band", fs=SR, output="sos"), x, axis=0); x = x / (np.sqrt((x ** 2).mean()) + 1e-9)
+    x = np.tanh(x * 1.1) * .4
+    return sosfilt(butter(3, min(max(d["top"], 500), 18000), fs=SR, output="sos"), x, axis=0)  # the last word: nothing above top, so distortion can never turn into hiss

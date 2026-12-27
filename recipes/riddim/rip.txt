@@ -1,0 +1,3 @@
+# a snarl that speeds up until it breaks
+growl note=E1 steps=8 bpm=144 rate=1,1.5,3,6 fm=7 ratio=0.5 say=o-a-u talk=0.7 lo=200 hi=4800 low=0.4 hp=62
+out takes=1 levels=1

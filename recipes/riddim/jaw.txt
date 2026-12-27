@@ -1,0 +1,3 @@
+# the main riddim voice: a saw with a mouth that opens once
+talk note=E1 say=u-o-a rate=1 steps=4 bpm=144 osc=saw uni=2 det=6 fold=0.35 talk=0.8 low=0.35 lo=700 hi=9000 res=0.3 dirt=0.7 squash=0.7 bite=0.5 hp=80
+out takes=1 levels=1

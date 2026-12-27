@@ -1,0 +1,3 @@
+# triplets torn out of the speaker
+tear note=E1 steps=8 bpm=144 rate=3 shape=wub sync=6 lo=400 hi=9000 low=0.4 crunch=0.3 gate=0.6 bite=0.8 hp=70
+out takes=1 levels=1

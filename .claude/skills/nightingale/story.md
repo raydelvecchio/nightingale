@@ -54,3 +54,11 @@ The track stays the same track from start to finish. Keep the rhythm of the bass
 With a break: intro 16, tease 8, build 8, drop 16, roll 8, break 8, build 16, drop 16, peak 16, outro 16.
 
 For the middle of a set: intro 16, tease 8, build 8, drop 16, roll 16, lift 8 (kick stays for six bars), drop 16, switch 8, peak 16, outro 16.
+
+## Melodic bass into riddim
+
+`starters/melodic.song` is the shape: piano, a wall of saws at half time, and a last drop that throws the tune away.
+
+- Hold one note on top of every chord while the bass moves under it. That is where the ache comes from.
+- Land the last word of the hook exactly on the downbeat of each melodic drop. Then, once, cut the line before that word and let the riddim take its place.
+- The heavy drop uses two notes a semitone apart, three or four basses, and gaps. Bring one human thing back over its second half.

@@ -1,0 +1,74 @@
+# Slot: 
+# Scene: 
+# Signature: 
+title New Melodic
+key A minor
+bpm 144
+swing 50
+seed 12
+groove 0 3 1 5 0 3 2 5 0 3 1 5 0 3 2 6
+accent 0 -1 0 -1 0 -1 0 -1 0 -1 0 -1 0 -1 0 0
+master loud=-7.3 drive=1.7 tone=melodic
+
+# ---- weight ----
+track kick  kit   set=nkick art=punch trigger=1 level=-13 hum=0.02 vary=0
+track snare kit   set=nsnare art=big trigger=1 level=-13 hum=0.03 vary=0.03 rev=0.1 size=0.6
+track sub   synth level=-11 wave=sine cut=420 env=0 a=0.006 s=1 r=0.06 gate=0.97 duck=0.8 rel=0.1 drive=1.2 vary=0
+track rid   kit   set=riddim level=-7.5 hum=0 vary=0 duck=0.8 rel=0.06
+# ---- the wall ----
+track low   synth level=-15 wave=saw uni=5 det=11 cut=1500 env=0.6 fd=0.4 a=0.01 s=0.9 r=0.12 gate=0.97 duck=0.75 rel=0.16 drive=0.4 hp=60 width=0.4
+track wall  synth level=-16 wave=saw uni=7 det=17 cut=5200 env=0.5 fd=0.5 a=0.008 s=0.9 r=0.2 gate=0.97 duck=0.7 rel=0.16 hp=170 lp=9500 width=0.9 rev=0.14 size=0.7
+track lead  synth level=-17 wave=saw uni=3 det=9 cut=2600 env=1 fd=0.2 a=0.006 s=0.8 r=0.12 glide=0.05 duck=0.4 rel=0.12 hp=220 lp=7000 rev=0.2 size=0.7 dly=0.2 dtime=6 dfb=0.35
+track arp   synth level=-27 wave=tri cut=2400 env=1.5 fd=0.09 a=0.002 d=0.12 s=0.1 r=0.15 duck=0.5 rev=0.25 size=0.8 loose=4 lp=6000
+# ---- hands ----
+track piano keys  set=piano level=-17 r=0.5 strum=14 loose=6 hp=70 rev=0.18 size=0.8
+track pad   synth level=-24 wave=saw uni=5 det=20 cut=700 env=0 a=0.6 s=1 r=0.8 hp=180 drift=0.2 rev=0.35 size=0.9 width=1
+# ---- air and moments ----
+track hat   kit   set=nhat art=tick level=-29 loose=3 vary=0.1 hum=0.08
+track open  kit   set=nhat art=wash level=-28 loose=3 vary=0.1
+track roll  kit   set=nsnare level=-20 loose=1 hum=0.03
+track rise  riser level=-25 len=7 lp=7000
+track boom  impact level=-15 len=2
+track crash crash level=-24 decay=1.6 lp=9000
+
+# F, G, A minor, C over E: the G on top never moves while the ground does
+pattern pn  piano F2+C3+A3+E4 _*7 G4? _*3 C4? _*3 | A3+C4+E4? _*9 C4? _*5 | G2+D3+B3+D4 _*7 G4? _*3 D4? _*3 | B3+D4+G4? _*9 D4? _*5 | A2+E3+C4+E4 _*7 G4? _*3 E4? _*3 | C4+E4+A4? _*9 E4? _*5 | E2+C3+G3+E4 _*7 G4? _*3 C4? _*3 | G3+C4+E4? _*7 D4? _*3 C4? _*3
+pattern pd  pad   F3+A3+C4+G4 _*31 | G3+B3+D4+G4 _*31 | A3+C4+E4+G4 _*31 | G3+C4+E4+G4 _*31
+pattern wl  wall  F3+A3+C4+G4 _*9 F3+A3+C4+G4 _*5 | F3+A3+C4+G4 _*5 F3+A3+C4+G4 _*5 F3+A3+C4+G4 _*3 | G3+B3+D4+G4 _*9 G3+B3+D4+G4 _*5 | G3+B3+D4+G4 _*5 G3+B3+D4+G4 _*5 G3+B3+D4+G4 _*3 | A3+C4+E4+G4 _*9 A3+C4+E4+G4 _*5 | A3+C4+E4+G4 _*5 A3+C4+E4+G4 _*5 A3+C4+E4+G4 _*3 | G3+C4+E4+G4 _*9 G3+C4+E4+G4 _*5 | G3+C4+E4+G4 _*5 G3+C4+E4+G4 _*5 G3+B3+D4+G4 _*3
+pattern lw  low   F2+C3 _*9 F2+C3 _*5 | F2+C3 _*5 F2+C3 _*5 F2+C3 _*3 | G2+D3 _*9 G2+D3 _*5 | G2+D3 _*5 G2+D3 _*5 G2+D3 _*3 | A2+E3 _*9 A2+E3 _*5 | A2+E3 _*5 A2+E3 _*5 A2+E3 _*3 | E2+C3 _*9 E2+C3 _*5 | E2+C3 _*5 E2+C3 _*5 E2+B2 _*3
+pattern sb  sub   F1 _*9 F1 _*5 | F1 _*11 F1 _*3 | G1 _*9 G1 _*5 | G1 _*11 G1 _*3 | A1 _*9 A1 _*5 | A1 _*11 A1 _*3 | E1 _*9 E1 _*5 | E1 _*11 E1 _*3
+pattern sv  sub   F1 _*31 | G1 _*31 | A1 _*31 | E1 _*31
+pattern ar  arp   C4 . E4 . G4 . C4 . E4 . G4 . A4 . G4 . | C4 . E4 . G4 . E4 . C4 . A3 . C4 . E4 . | D4 . G4 . B4 . D4 . G4 . B4 . G4 . D4 . | B3 . D4 . G4 . D4 . B3 . G3 . B3 . D4 .
+pattern ld  lead  G4 _ _ E4 _ _ G4 _ C5 _ _ _ G4 _ E4 _ | C4 _ _ D4 _ _ E4 _ _ _ _ _ . . . . | D4 _ _ D4 _ _ E4 _ G4 _ _ _ E4 _ D4 _ | D4 _ _ E4 _ _ G4 _ _ _ _ _ . . . . | E4 _ _ G4 _ _ C5 _ _ _ G4 _ E4 _ C4 _ | E4 _ _ D4 _ _ C4 _ _ _ _ _ . . . . | G4 _ _ G4 _ _ E4 _ C4 _ _ _ D4 _ E4 _ | G4 _ _ _ C5 _ _ _ G4 _ _ _ E4 _ D4 _
+# ---- drums, half time ----
+pattern k1  kick  x.........x.....|x.....x.........|x.........x.....|x.....x.....x.x.
+pattern k4  kick  x...x...x...x...
+pattern s1  snare ........X.......|........X.......|........X.......|........X.....gX
+pattern h1  hat   x.x.x.xgx.x.x.xg|x.x.x.xgx.xgxgxx
+pattern o1  open  ....x.......x...
+pattern r4  roll  crack . . . crack . . . crack . . . crack . . .
+pattern r8  roll  crack . crack . crack . crack . crack . crack . crack . crack .
+pattern r16 roll  crack crack? crack crack? crack crack? crack crack? crack! crack? crack! crack? crack! crack! crack! crack!
+pattern one rise  x...............
+pattern bm  boom  x...............
+pattern cr  crash x...............
+# ---- the nightmare: E and F, the two notes that should not touch ----
+pattern kr  kick  x.....x.........|x.....x.....x...
+pattern ra  rid   jaw _ _ jaw _ _ jaw _ chug _ chug _ jaw2 _ _ _ | jaw _ _ jaw _ _ jaw _ siren _ _ _ jawup _ _ _ | jaw _ _ jaw _ _ jaw _ chug _ chug _ jaw2 _ _ _ | brute _*7 grind _*7 | jaw _ _ jaw _ _ jaw _ chug _ chug _ jaw2 _ _ _ | jaw _ _ jaw _ _ jaw _ siren _ _ _ jawup _ _ _ | jaw _ _ jaw _ _ jaw _ chug _ chug _ jawup _ _ _ | rip _*7 . . . . . . . .
+pattern sa  sub   E1 _ _ E1 _ _ E1 _ E1 _ E1 _ E1 _ _ _ | E1 _ _ E1 _ _ E1 _ E1 _ _ _ F1 _ _ _ | E1 _ _ E1 _ _ E1 _ E1 _ E1 _ E1 _ _ _ | E1 _*7 E1 _*7 | E1 _ _ E1 _ _ E1 _ E1 _ E1 _ E1 _ _ _ | E1 _ _ E1 _ _ E1 _ E1 _ _ _ F1 _ _ _ | E1 _ _ E1 _ _ E1 _ E1 _ E1 _ F1 _ _ _ | E1 _*7 . . . . . . . .
+pattern rb  rid   slam _*7 slam _*3 jawup _*3 | jaw2 _ chug _ jaw2 _ chug _ jaw2 _ chug _ jawup _ _ _ | slam _*7 slam _*3 siren _*3 | grind _*7 grind _*7 | slam _*7 slam _*3 jawup _*3 | jaw2 _ chug _ jaw2 _ chug _ jaw2 _ chug _ jawup _ _ _ | brute _*7 brute _*7 | rip _*7 rip _*7
+pattern sd  sub   E1 _*7 E1 _*3 F1 _*3 | E1 _ E1 _ E1 _ E1 _ E1 _ E1 _ F1 _ _ _ | E1 _*7 E1 _*3 E1 _*3 | E1 _*7 E1 _*7 | E1 _*7 E1 _*3 F1 _*3 | E1 _ E1 _ E1 _ E1 _ E1 _ E1 _ F1 _ _ _ | E1 _*7 E1 _*7 | E1 _*7 E1 _*7
+pattern re  rid   slam _*7 .*8 | .*48
+pattern se  sub   E1 _*11 .*4 | .*48
+
+section intro    8 pn[lp=900>5000,gain=-4] pd[gain=-6>0]
+section verse   16 pn pd sv[from=9,gain=-11] h1[from=9,gain=-6,swap=0.3] k1[from=9,gain=-9]
+section build1   8 pn[to=7,hp=70>400] pd[to=7,cut=1>4] r4[to=4,gain=-10>-4] r8[from=5,to=6,gain=-3] r16[on=7/8,gain=-1] one[on=1/8] k4[to=6,hp=20>250,gain=-5]
+section drop1   16 k1 s1 sb[gain=-1.5] lw[gain=-2.5] wl[gain=-2.5] ld h1[swap=0.3] cr[on=1/8] bm[on=1/16]
+section break   16 pn pd[from=5] sv[from=9,gain=-12] ar[from=9,gain=-8>0]
+section build2   8 pn[to=7,hp=70>400] pd[to=7,cut=1>4] ar[to=7] r4[to=4,gain=-10>-4] r8[from=5,to=6,gain=-3] r16[on=7/8,gain=-1] one[on=1/8] k4[to=6,hp=20>250,gain=-5]
+section drop2   16 k1 s1 sb[gain=-1] lw[gain=-1.5] wl[gain=-1.5] ld h1[swap=0.3] cr[on=1/8] bm[on=1/16]
+section cut      4 pn[to=2] pd[to=2,gain=0>-8]
+section riddim  16 kr s1 sa ra[gain=1] h1[swap=0.3] cr[on=1/8] bm[on=1/16]
+section riddim2 16 kr s1 sd rb[gain=1.5] h1[swap=0.3] o1 cr[on=1/8] bm[on=1/16]
+section end      4 se re bm[on=1/4] cr[on=1/4]

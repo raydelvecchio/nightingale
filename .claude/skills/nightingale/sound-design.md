@@ -54,7 +54,7 @@ Blend synthetic and real: a designed layer gives weight and identity, a quiet re
 
 ## The bass engines
 
-Wubs and growls are recipes too, in `recipes/wub/`. Eight engines share one chain (oscillator, fold, comb, vowels, filter, dirt, squash, wet), and one wobble moves all of it at once, which is what makes a bass seem to talk.
+Wubs and growls are recipes too, in `recipes/wub/`, and `recipes/riddim/` has a darker set in E at 144 BPM. Eight engines share one chain (oscillator, fold, comb, vowels, filter, dirt, squash, wet), and one wobble moves all of it at once, which is what makes a bass seem to talk.
 
 | Engine | Sounds like |
 | --- | --- |
@@ -74,8 +74,10 @@ Wubs and growls are recipes too, in `recipes/wub/`. Eight engines share one chai
 - **Source**: `note`, `osc` saw|square|sine|fm|sync, `uni` voices with `det` cents, `fm` with `ratio`, `sync`, `low` (sine underneath), `bend` semitones falling over `bendtime`, `each=1` to bend on every wobble.
 - **Mouth**: `say` is vowels such as `o-a-e`, `talk` is how much of them.
 - **Filter**: `lo` and `hi` Hz are closed and open, `res`.
-- **Dirt**: `fold`, `comb`, `dirt`, `squash`, `crunch`, `bite` (less mud, more teeth), `gate` (volume follows the wobble).
+- **Dirt**: `fold`, `comb`, `dirt`, `squash`, `crunch`, `bite` (less mud, more growl around 1 kHz), `top` (a hard ceiling in Hz, 6500 unless set: nothing above it, so distortion never turns to hiss), `gate` (volume follows the wobble).
 - **Dry or wet**: `wet` 0-1, `spread` for width.
+
+**Low and mean, not high and fizzy.** Released riddim keeps the growl around 1 to 1.4 kHz, plenty at 60-120 Hz, and almost nothing above 8 kHz. An early version of these engines cut the body and boosted everything over 2 kHz; it measured loud and sounded small. Keep notes at E1 to A1, screeches no higher than F2, `bite` under 0.8 and `top` under 9000.
 
 Playing them: one `kit set=wub` track with `hum=0 vary=0`, one bass at a time, each held to its length (`wub2 _*7 yoi _*3 growl2 _*3`), and a `synth wave=sine` sub in the same rhythm. Let one bass ask and another answer. Make a new recipe for a new note, such as `growlup`. Give both `kick` and `snare` tracks `trigger=1` so the bass gets out of their way. If they say "more wub", raise `gate` or lower `lo`; "more teeth", raise `bite`; "too harsh", lower `hi`; "wetter", `wet` and `comb`; "more like a voice", `talk` and a wider `say`.
 
