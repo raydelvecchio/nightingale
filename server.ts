@@ -35,6 +35,7 @@ Bun.serve({
         return J({ error: "not found" }, 404);
       }
       if (u.pathname === "/") return new Response(Bun.file("web/index.html"));
+      if (u.pathname === "/inter.woff2") return new Response(Bun.file("web/inter.woff2"));
       if (u.pathname === "/now") return J(Date.now() - seen < 4000 ? now : { open: false });
       if (u.pathname === "/events") { let c: ReadableStreamDefaultController; return new Response(new ReadableStream({ start(x) { c = x; pages.add(x); x.enqueue(": \n\n"); }, cancel() { pages.delete(c); } }), { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } }); }
       if (u.pathname === "/state") { const s = song(); return J({ song: s, version: +read(`build/${s}/version`) }); }
