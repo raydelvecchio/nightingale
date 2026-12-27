@@ -541,9 +541,10 @@ static inline float truepeak(const float *x, int i) {
     for (int k = 0; k < 3; k++) { float y = 0; for (int j = 0; j < 24; j++) y += tp[k][j] * x[i - 11 + j]; y = fabsf(y); if (y > m) m = y; }
     return m;
 }
-static void limit(const float *iL, const float *iR, float *L, float *R, float gain) { // soft clip, then 2 ms look-ahead limiter
+static void limit(const float *iL, const float *iR, float *L, float *R, float gain) { // soft clip in two bands, then 2 ms look-ahead limiter
     enum { W = 88 }; float env = 1, *gr = malloc(4 * (size_t)N); const float ceil = .86f, r = 1 - expf(-1.f / (.06f * SR));
-    for (int i = 0; i < N; i++) { float a = iL[i] * gain, c = iR[i] * gain; a = 1.25f * tanhf(a / 1.25f); c = 1.25f * tanhf(c / 1.25f); L[i] = a; R[i] = c; }
+    Svf zl = {0}, zr = {0}; Cf xc = cf(320, .5f); const float lc = .42f; // the bass is rounded off by itself, so the limiter rarely has to turn everything down
+    for (int i = 0; i < N; i++) { float a = iL[i] * gain, c = iR[i] * gain, la = svf(&zl, &xc, a, 0, 0), lb = svf(&zr, &xc, c, 0, 0); a = lc * tanhf(la / lc) + .9f * tanhf((a - la) / .9f); c = lc * tanhf(lb / lc) + .9f * tanhf((c - lb) / .9f); L[i] = 1.25f * tanhf(a / 1.25f); R[i] = 1.25f * tanhf(c / 1.25f); }
     for (int i = 0; i < N; i++) { float p = fmaxf(truepeak(L, i), truepeak(R, i)); gr[i] = p > ceil ? ceil / p : 1; if (i && gr[i] < gr[i - 1]) gr[i - 1] = gr[i]; }
     int *dq = malloc(sizeof(int) * (size_t)(N + W)), h = 0, tl = 0; float box[W], sum = W; for (int i = 0; i < W; i++) box[i] = 1;
     for (int i = 0; i < N + W; i++) { // sliding minimum, release, then a box average so gain never steps
@@ -570,9 +571,12 @@ int main(int c, char **v) {
     for (int i = 0; i < nc; i++) pthread_join(th[i], 0);
     if (evf) fclose(evf);
     float *a = malloc(4 * (size_t)N), *b = malloc(4 * (size_t)N), *L = malloc(4 * (size_t)N), *R = malloc(4 * (size_t)N); float env = 0; Svf z[4] = {{0}}; Cf hc = cf(24, .7f), sc = cf(120, .7f), tc = cf(18800, .75f); Svf zt[2] = {{0}};
-    for (int i = 0; i < N; i++) { // glue compression and saturation
-        float l = (float)mixL[i], r = (float)mixR[i]; svf(&z[0], &hc, l, 0, &l); svf(&z[1], &hc, r, 0, &r); float side = (l - r) * .5f, mid = (l + r) * .5f; svf(&z[2], &sc, side, 0, &side); l = svf(&zt[0], &tc, mid + side, 0, 0); r = svf(&zt[1], &tc, mid - side, 0, 0); float p = l * l + r * r; env += (p > env ? .0025f : .00018f) * (p - env);
-        float g = env > .12f ? powf(env / .12f, -.18f) : 1; a[i] = tanhf(l * g * mdrive * .6f) / .6f; b[i] = tanhf(r * g * mdrive * .6f) / .6f;
+    Svf xl = {0}, xr = {0}; Cf xc = cf(170, .5f); float eh = 0;
+    for (int i = 0; i < N; i++) { // two bands, so a bass hit never pulls the hats, voice and piano down with it
+        float l = (float)mixL[i], r = (float)mixR[i]; svf(&z[0], &hc, l, 0, &l); svf(&z[1], &hc, r, 0, &r); float side = (l - r) * .5f, mid = (l + r) * .5f; svf(&z[2], &sc, side, 0, &side); l = svf(&zt[0], &tc, mid + side, 0, 0); r = svf(&zt[1], &tc, mid - side, 0, 0);
+        float ll = svf(&xl, &xc, l, 0, 0), lr = svf(&xr, &xc, r, 0, 0), hl = l - ll, hr = r - lr, p = ll * ll + lr * lr, q = hl * hl + hr * hr; env += (p > env ? .0025f : .00018f) * (p - env); eh += (q > eh ? .0008f : .00006f) * (q - eh);
+        float g = env > .10f ? powf(env / .10f, -.22f) : 1, h = eh > .05f ? powf(eh / .05f, -.1f) : 1; ll = tanhf(ll * g * mdrive * .6f) / .6f; lr = tanhf(lr * g * mdrive * .6f) / .6f;
+        a[i] = ll + tanhf(hl * h * mdrive * .5f) / .5f; b[i] = lr + tanhf(hr * h * mdrive * .5f) / .5f;
     }
     for (int k = 0; k < 3; k++) for (int j = 0; j < 24; j++) { double d = j - 11 - (k + 1) * .25, w = .5 + .5 * cos(PI2 / 2 * d / 12.5); tp[k][j] = (float)(sin(PI2 / 2 * d) / (PI2 / 2 * d) * w); }
     double g = 1, m = lufs(a, b); if (m > -80) for (int k = 0; k < 4; k++) { if (k == 0) g = pow(10, (loud - m) / 20); limit(a, b, L, R, (float)g); double got = lufs(L, R); if (fabs(got - loud) < .15 || k == 3) { m = got; break; } g *= pow(10, (loud - got) / 20 * 1.2); if (g > 40) g = 40; }
