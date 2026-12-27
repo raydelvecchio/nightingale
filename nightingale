@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // Nightingale command line: every studio action is one command. See GUIDE.md.
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, copyFileSync, statSync, openSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, copyFileSync, statSync, openSync, renameSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
 import { homedir } from "node:os";
 const ROOT = import.meta.dir, URL_ = "http://127.0.0.1:4141";
 process.chdir(ROOT);
@@ -33,7 +33,9 @@ async function send(m: object) {
 function engine() {
   if (existsSync("bin/tt") && statSync("bin/tt").mtimeMs > statSync("engine/tt.c").mtimeMs) return;
   mkdirSync("bin", { recursive: true }); const f = `${homedir()}/.ftlc/bin/ftlc`;
-  if (existsSync(f) && run([f, "engine/tt.c", "-o", "bin/tt"]).ok) return;
+  if (existsSync(f) && run([f, "engine/tt.c", "-o", "bin/tt"]).ok) { // instant build now; a slower-to-compile, faster-to-render one replaces it when ready
+    Bun.spawn(["sh", "-c", "cc -O3 -ffast-math -mcpu=native -pthread engine/tt.c -o bin/tt.fast -lm && mv bin/tt.fast bin/tt"], { stdio: ["ignore", "ignore", "ignore"] }).unref(); return;
+  }
   const c = run(["cc", "-O3", "-ffast-math", "-pthread", "engine/tt.c", "-o", "bin/tt", "-lm"]); if (!c.ok) fail(c.err);
 }
 function build(song: string, src: string, out: string, extra: string[] = []) {
@@ -41,14 +43,25 @@ function build(song: string, src: string, out: string, extra: string[] = []) {
   if (/^voice\s/m.test(read(src))) { const v = run([".venv/bin/python", "voice.py", "vox", src, `build/${song}/vox`]); if (!v.ok) fail(v.err); }
   const r = run(["bin/tt", src, out, `build/${song}/vox`, ...extra]); if (!r.ok) fail(r.err); return r.out;
 }
+const LIB = resolve(homedir(), "Music/Nightingale");
+// 24-bit AIFF with tags that DJ software reads
+function aiff(src: string, out: string, song?: string, label?: string) {
+  const tags = song ? ["-metadata", `title=${label ?? field(song, "title", song)}`, "-metadata", `TBPM=${field(song, "bpm", "128")}`, "-metadata", `TKEY=${field(song, "key", "").replace(/ min.*/i, "m").replace(/ maj.*/i, "")}`] : [];
+  mkdirSync(dirname(out), { recursive: true }); const tmp = out.replace(/\.aiff$/, ".part.aiff"), r = run(["ffmpeg", "-v", "error", "-y", "-i", src, "-c:a", "pcm_s24be", ...tags, "-write_id3v2", "1", tmp]); if (!r.ok) fail(r.err); renameSync(tmp, out); return out;
+}
+const master = (s: string) => `${LIB}/${field(s, "title", s).replace(/[\/:]/g, "-")}.aiff`;
 async function render(song: string, note: string) {
   if (!existsSync(`songs/${song}.song`)) fail(`no song called '${song}'. Songs: ${names().join(", ")}`);
   const line = build(song, `songs/${song}.song`, `build/${song}`); writeFileSync("build/current", song);
   const dir = `build/${song}/versions`; mkdirSync(dir, { recursive: true }); const vs = versions(song), last = vs.at(-1); let n = last ? parseInt(last) : 0;
   if (!last || read(`${dir}/${last}`) !== read(`songs/${song}.song`)) { n++; copyFileSync(`songs/${song}.song`, `${dir}/${pad(n)}.song`); writeFileSync(`${dir}/${pad(n)}.txt`, note); }
-  writeFileSync(`build/${song}/version`, String(n)); console.log(`v${n}  ${line}`); await send({ do: "load", song, version: n });
+  writeFileSync(`build/${song}/version`, String(n)); console.log(`v${n}  ${line}\n${aiff(`build/${song}/mix.wav`, master(song), song)}`); await send({ do: "load", song, version: n });
 }
-const C: Record<string, () => any> = {
+async function perform(job: any, text: string, lang: string) {
+  const p = Bun.spawnSync([".voices/bin/python", "act.py"], { stdin: Buffer.from(JSON.stringify(job)), stdout: "pipe", stderr: "pipe" }); if (p.exitCode) fail(p.stderr.toString().trim().split("\n").slice(-3).join("\n"));
+  const names = job.out.map((f: string) => basename(f, ".wav")), s = current(), r = run([".venv/bin/python", "voice.py", "judge", field(s, "key", "A minor"), field(s, "bpm", "128"), lang === "english" ? "en" : "es", text, ...names]); if (!r.ok) fail(r.err); console.log(r.out); await C.hear(...names);
+}
+const C: Record<string, (...x: any[]) => any> = {
   async open() { const s = current(); if (!existsSync(`build/${s}/info.json`)) await render(s, "first render"); await up(); run(["open", URL_]); console.log(`studio open at ${URL_}`); },
   stop_server() { run(["pkill", "-f", "bun server.ts"]); },
   songs() { for (const s of names()) console.log(s === current() ? "*" : " ", s, `${field(s, "bpm", "?")} BPM, ${field(s, "key", "?")}, ${versions(s).length} versions`); },
@@ -72,7 +85,45 @@ const C: Record<string, () => any> = {
   takes() { for (const f of readdirSync("takes").filter(f => f.endsWith(".wav"))) { const m = `takes/${f.replace(".wav", ".json")}`; const j = existsSync(m) ? JSON.parse(read(m)) : {}; console.log(f.slice(0, -4), JSON.stringify({ song: j.song, over: j.section, from_bar: j.bar, text: j.text })); } },
   take() { const s = current(), n = a[0] ?? readdirSync("takes").filter(f => f.endsWith(".wav")).sort((x, y) => statSync(`takes/${y}`).mtimeMs - statSync(`takes/${x}`).mtimeMs)[0]?.slice(0, -4) ?? fail("no recordings yet"); const r = run([".venv/bin/python", "voice.py", "take", n, field(s, "key", "A minor"), field(s, "bpm", "128"), ...(a[1] ? [a[1]] : [])]); if (!r.ok) fail(r.err); console.log(n, r.out); },
   import() { const n = clean(a[1] ?? ""); const r = run(["ffmpeg", "-v", "error", "-n", "-i", resolve(process.env.PWD ?? ".", a[0]), "-ac", "1", "-ar", "44100", `takes/${n}.wav`]); if (!r.ok) fail(r.err || "import failed"); console.log(`imported as take '${n}'`); },
-  export() { const s = current(), out = resolve(homedir(), "Music/Nightingale", s); mkdirSync(`${out}/stems`, { recursive: true }); build(s, `songs/${s}.song`, `build/${s}`, ["--stems"]); copyFileSync(`build/${s}/mix.wav`, `${out}/${s}.wav`); const live = new Set([...read(`songs/${s}.song`).matchAll(/^track\s+(\S+)/gm)].map(m => m[1] + ".wav")); for (const f of readdirSync(`build/${s}/stems`)) if (live.has(f)) copyFileSync(`build/${s}/stems/${f}`, `${out}/stems/${basename(f)}`); console.log(`exported to ${out}`); },
+  export() { const s = current(), t = field(s, "title", s).replace(/[\/:]/g, "-"), out = `${LIB}/${t} stems`; build(s, `songs/${s}.song`, `build/${s}`, ["--stems"]); aiff(`build/${s}/mix.wav`, master(s), s); for (const m of read(`songs/${s}.song`).matchAll(/^track\s+(\S+)/gm)) aiff(`build/${s}/stems/${m[1]}.wav`, `${out}/${t} - ${m[1]}.aiff`, s, `${t} - ${m[1]}`); console.log(`${master(s)}\n${out}/`); },
+  // ---- sounds ----
+  async sound() {
+    const [what, ...r] = a, py = (f: string, ...x: string[]) => { const p = run([".venv/bin/python", f, ...x]); if (!p.ok) fail(p.err); console.log(p.out); };
+    if (what === "list" || what === "fetch") py("sounds.py", what);
+    else if (what === "add" || what === "chop") py("sounds.py", what, resolve(process.env.PWD ?? ".", r[0] ?? fail("which file?")), ...r.slice(1));
+    else if (what === "resample") { // sound resample TRACK SET FROM_BAR TO_BAR [PIECES]
+      const s = current(), [t, set, x, y, n] = r; if (!y) fail("sound resample TRACK SET FROM_BAR TO_BAR [PIECES]"); clean(t); build(s, `songs/${s}.song`, `build/${s}`, ["--stems"]); const b = 240 / +field(s, "bpm", "128"), f = `build/${s}/bounce.wav`;
+      const c = run(["ffmpeg", "-v", "error", "-y", "-ss", String((+x - 1) * b), "-to", String(+y * b), "-i", `build/${s}/stems/${t}.wav`, f]); if (!c.ok) fail(c.err); py("sounds.py", "chop", f, set, ...(n ? [n] : []));
+    } else if (["make", "vary", "keep", "info", "all"].includes(what)) { py("forge.py", what, ...r); if (what === "vary") await send({ do: "pads", play: true, list: readdirSync("sounds/lab").filter(f => /^n\d+-/.test(f)).sort((p, q) => parseInt(p.slice(1)) - parseInt(q.slice(1))).map(f => ({ name: f.slice(1).split("-")[0], files: [`lab/${f}`] })) }); if (what === "make" || what === "keep") await C.hear(r[0]); }
+    else fail("sound list | fetch | make | vary | keep | info | all | add | chop | resample");
+  },
+  async hear(...n: string[]) { // hear SET, SET/SOUND or a recording
+    const list: any[] = [];
+    for (const x of n.length ? n : a) {
+      if (existsSync(`takes/${x}.wav`)) { list.push({ name: x, take: x }); continue; }
+      const [set, one] = x.split("/"); if (!/^\w+$/.test(set) || !existsSync(`sounds/${set}`)) fail(`no sound or recording '${x}'`); const by: Record<string, string[]> = {};
+      for (const f of readdirSync(`sounds/${set}`).sort()) { const m = f.match(/^(.+)-v\d+-\d+\.wav$/); if (m && (!one || m[1] === one)) (by[m[1]] ??= []).push(`${set}/${f}`); }
+      if (!Object.keys(by).length) fail(`no sound '${x}'`); for (const [k, f] of Object.entries(by)) list.push({ name: one ? x : k, files: f });
+    }
+    await send({ do: "pads", play: true, list });
+  },
+  // ---- voices ----
+  async cast() {
+    const [n, ...r] = a; if (!n) { console.log(existsSync("cast") ? readdirSync("cast").filter(f => f.endsWith(".json")).map(f => `${f.slice(0, -5)}: ${JSON.parse(read("cast/" + f)).describe}`).join("\n") : "nobody cast yet"); return; }
+    clean(n); mkdirSync("cast", { recursive: true });
+    if (r[0] === "pick") { const j = JSON.parse(read(`build/cast-${n}.json`)); if (!existsSync(`takes/cast-${n}-${+r[1]}.wav`)) fail("no such audition"); copyFileSync(`takes/cast-${n}-${+r[1]}.wav`, `cast/${n}.wav`); writeFileSync(`cast/${n}.json`, JSON.stringify(j, null, 1)); console.log(`${n} is cast`); return; }
+    if (r[0] === "from") { const m = `takes/${r[1]}.json`; if (!existsSync(m) || !JSON.parse(read(m)).text) fail(`run ./nightingale take ${r[1]} first`); const t = JSON.parse(read(m)); copyFileSync(`takes/${r[1]}.wav`, `cast/${n}.wav`); writeFileSync(`cast/${n}.json`, JSON.stringify({ describe: `from the recording ${r[1]}`, text: t.text, lang: t.language === "en" ? "english" : "spanish" }, null, 1)); console.log(`${n} is cast from ${r[1]}`); return; }
+    const j = { describe: r[0] ?? fail("describe the voice"), text: r[1] ?? "Son las seis de la mañana, y nadie se quiere ir. Dame otra, dale, que no se acabe.", lang: r[2] ?? "spanish" }; writeFileSync(`build/cast-${n}.json`, JSON.stringify(j));
+    await perform({ do: "cast", ...j, seed: Date.now() % 9999, out: [1, 2, 3, 4].map(i => `takes/cast-${n}-${i}.wav`) }, j.text, j.lang);
+    console.log(`choose with: ./nightingale cast ${n} pick NUMBER`);
+  },
+  async act() { // act NAME "words" [COUNT] [LABEL]
+    const [n, text, count, label] = a; if (!text) fail('act NAME "words" [COUNT] [LABEL]'); if (!existsSync(`cast/${n}.json`)) fail(`'${n}' has not been cast`); const c = JSON.parse(read(`cast/${n}.json`));
+    const slug = clean(label ?? (text.normalize("NFD").replace(/[^a-z ]/gi, "").trim().split(/\s+/).slice(0, 3).join("-").toLowerCase() || "line")); let k = 1; while (existsSync(`takes/act-${n}-${slug}-${k}.wav`)) k++;
+    await perform({ do: "act", text, ref: `cast/${n}.wav`, ref_text: c.text, lang: c.lang, seed: Date.now() % 9999, out: Array.from({ length: Math.min(8, +(count ?? 3)) }, (_, i) => `takes/act-${n}-${slug}-${k + i}.wav`) }, text, c.lang);
+  },
+  spark() { const l = read(".claude/skills/nightingale/sparks.txt").split("\n").filter(x => x && !x.startsWith("#")); const by: Record<string, string[]> = {}; for (const x of l) { const [k, ...v] = x.split(": "); (by[k] ??= []).push(v.join(": ")); } for (const [k, v] of Object.entries(by)) console.log(`${k}: ${v[Math.floor(Math.random() * v.length)]}`); },
+  doctor() { const r = run([".venv/bin/python", "doctor.py"]); console.log(r.out || r.err); if (!r.ok) process.exit(1); },
   help() { console.log(read("GUIDE.md").split("## Commands")[1]?.split("\n## ")[0].trim()); },
 };
 if (!Object.hasOwn(C, cmd)) fail(`unknown command '${cmd}'. Try ./nightingale help`);

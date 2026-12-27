@@ -1,10 +1,15 @@
 .venv/
+.voices/
 models/
 build/
 bin/
-takes/
+takes/*
+!takes/act-*
+sounds/
 __pycache__/
 .DS_Store
 *.wav
+!cast/*.wav
+!takes/act-*.wav
 *.aiff
 *.mp3

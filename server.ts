@@ -40,6 +40,7 @@ Bun.serve({
       if (u.pathname === "/state") { const s = song(); return J({ song: s, version: +read(`build/${s}/version`) }); }
       if (u.pathname === "/takes") return J(readdirSync("takes").filter(f => f.endsWith(".wav")).map(f => { let j: any = {}; try { j = JSON.parse(read(`takes/${f.slice(0, -4)}.json`)); } catch {} return { name: f.slice(0, -4), section: j.section, text: j.text }; }));
       let m = u.pathname.match(/^\/take\/([\w-]+)$/); if (m) return new Response(Bun.file(`takes/${m[1]}.wav`));
+      m = u.pathname.match(/^\/sound\/(\w+)\/([\w-]+\.wav)$/); if (m && existsSync(`sounds/${m[1]}/${m[2]}`)) return new Response(Bun.file(`sounds/${m[1]}/${m[2]}`), { headers: { "cache-control": "no-store" } });
       m = u.pathname.match(/^\/audio\/([\w-]+)\/(main|preview|a|b)\/(mix\.wav|info\.json)$/);
       if (m) { const f = `build/${m[1]}/${m[2] === "main" ? "" : m[2] + "/"}${m[3]}`; if (existsSync(f)) return new Response(Bun.file(f), { headers: { "cache-control": "no-store" } }); }
       return J({ error: "not found" }, 404);
