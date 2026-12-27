@@ -14,6 +14,22 @@
   "width": -13.0,
   "level": -8.1
  },
+ "alive": {
+  "same_low": 0.71,
+  "same_mid": 0.32,
+  "same_top": 0.61,
+  "deep": -10.8,
+  "body": -2.5,
+  "growl": -6.3
+ },
+ "travels": {
+  "phone": -10.4,
+  "laptop": -8.1,
+  "car": -2.0,
+  "club": -0.7,
+  "mono_loss": -0.2,
+  "mono_loss_top": -0.5
+ },
  "every_8_bars": [
   {
    "bar": 0,

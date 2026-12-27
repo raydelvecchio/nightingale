@@ -2,7 +2,7 @@
 listen.py ref file name  |  listen.py check song [reference]"""
 import json, os, re, subprocess, sys
 import numpy as np, soundfile as sf
-from scipy.signal import butter, sosfiltfilt
+from scipy.signal import butter, resample_poly, sosfiltfilt
 from voice import scale, SEM
 
 SR = 44100
@@ -16,6 +16,34 @@ def balance(x, B, a, b):
     r = {k: round(db(v[a:b].mean()) - db(p), 1) for k, v in B.items()}
     r["width"] = round(db(np.mean((x[a:b, 0] - x[a:b, 1]) ** 2) / 4) - db(p), 1)
     r["level"] = round(db(p), 1)
+    return r
+
+
+def alive(x, bpm, at, n=16):
+    """How much it repeats, and how deep it is between the kicks. sameness: 1.0 is a photocopy."""
+    bar = 240 / bpm * SR; m = x[int(at * bar): int((at + n) * bar)].mean(1); n = int(len(m) / bar)
+    if n < 6: return {}
+    f = lambda lo, hi: sosfiltfilt(butter(4, [lo, hi], "band", fs=SR, output="sos"), m); r = {}
+    for k, lo, hi in (("low", 30, 150), ("mid", 300, 3000), ("top", 6000, 15000)):
+        v = np.abs(f(lo, hi)); v = v[: len(v) // 441 * 441].reshape(-1, 441).mean(1); q = bar / 441; R = [np.interp(np.arange(180) * q / 180 + i * q, np.arange(len(v)), v) for i in range(n)]
+        r[f"same_{k}"] = round(float(np.mean([np.corrcoef(R[i], R[i + 4])[0, 1] for i in range(n - 4)])), 2)
+    e = np.abs(f(30, 110)); ks = [np.argmax(np.diff(np.convolve(e[int(i * bar / 4): int((i + .5) * bar / 4)], np.ones(200) / 200, "same"))) for i in range(16)]; k = int(np.median(ks)); F = 0; w = int(bar / 16)
+    for b in range(n - 1):
+        for s in (2, 3, 6, 7, 10, 11, 14, 15): g = m[int(b * bar + s * bar / 16) + k:][:w]; F = F + np.abs(np.fft.rfft(g * np.hanning(len(g)), 1 << 16)) ** 2
+    q = np.fft.rfftfreq(1 << 16, 1 / SR); T = F[(q > 25) & (q < 16000)].sum() + 1e-9
+    for nm, a, b in (("deep", 25, 52), ("body", 52, 90), ("growl", 90, 180)): r[nm] = round(float(10 * np.log10(F[(q >= a) & (q < b)].sum() / T)), 1)
+    return r
+
+
+SPEAKERS = dict(phone=(350, 9000), laptop=(180, 15000), car=(45, 9000), club=(30, 18000))
+
+
+def travels(x, at, n, bpm):
+    """How the busiest part survives other systems: level kept on small speakers, and what mono playback loses, in dB."""
+    bar = 240 / bpm * SR; y = x[int(at * bar): int((at + n) * bar)]; m = y.mean(1); full = np.mean(y ** 2); r = {}
+    for k, (lo, hi) in SPEAKERS.items(): r[k] = round(db(np.mean(sosfiltfilt(butter(2, [lo, hi], "band", fs=SR, output="sos"), m) ** 2) / full), 1)
+    r["mono_loss"] = round(db(np.mean(m ** 2) / full), 1)
+    hp = sosfiltfilt(butter(4, 2000, "high", fs=SR, output="sos"), y, axis=0); r["mono_loss_top"] = round(db(np.mean(hp.mean(1) ** 2) / np.mean(hp ** 2)), 1)
     return r
 
 
@@ -36,9 +64,9 @@ def ref(path, name):
     B = split(m); w = int(8 * 240 / bpm * SR)
     parts = [dict(bar=i * 8, **balance(x, B, i * w, (i + 1) * w)) for i in range(len(m) // w)]
     drop = max(parts[1:-1] or parts, key=lambda s: s["level"] + .5 * s["mid"])
-    d = dict(name=name, bpm=bpm, key_guess=key, seconds=round(len(m) / SR), drop=drop, every_8_bars=parts)
+    d = dict(name=name, bpm=bpm, key_guess=key, seconds=round(len(m) / SR), drop=drop, alive=alive(x, bpm, drop["bar"]), travels=travels(x, drop["bar"], 8, bpm), every_8_bars=parts)
     os.makedirs("refs", exist_ok=True); json.dump(d, open(f"refs/{name}.json", "w"), indent=1)
-    print(f"{bpm} BPM, {key} (a guess), {len(m) // SR // 60}:{len(m) // SR % 60:02d}\ndrop: {drop}\nlevel every 8 bars: {[round(s['level']) for s in parts]}\nbass every 8 bars: {[round(s['level'] + s['bass']) for s in parts]}")
+    print("alive:", d["alive"]); print(f"{bpm} BPM, {key} (a guess), {len(m) // SR // 60}:{len(m) // SR % 60:02d}\ndrop: {drop}\nlevel every 8 bars: {[round(s['level']) for s in parts]}\nbass every 8 bars: {[round(s['level'] + s['bass']) for s in parts]}")
 
 
 def check(song, against=None):
@@ -51,6 +79,13 @@ def check(song, against=None):
     if against:
         t = json.load(open(f"refs/{against}.json"))["drop"]; top = max(rows, key=lambda r: r["level"] + .5 * r["mid"])
         print(f"{'vs ' + against:<13} " + " ".join(f"{top[k] - t[k]:+8.1f}" for k in top) + "   (our drop minus theirs, dB)")
+    for s in d["sections"]:
+        if s["bars"] >= 8 and (r := alive(x, d["bpm"], s["bar"], min(16, s["bars"]))) and s["name"].startswith(("drop", "groove", "main")): print(f"alive {s['name']:<8} " + "  ".join(f"{k} {v}" for k, v in r.items()))
+    j = json.load(open(f"refs/{against}.json")) if against else {}
+    if "alive" in j: print(f"alive {against:<8} " + "  ".join(f"{k} {v}" for k, v in j["alive"].items()) + "   (same_*: 1.0 is a photocopy, lower is more alive)")
+    b = d["sections"][rows.index(max(rows, key=lambda r: r["level"] + .5 * r["mid"]))]
+    print(f"speakers {b['name']}: {travels(x, b['bar'], b['bars'], d['bpm'])}, true peak {20 * np.log10(max(np.abs(resample_poly(x[i: i + SR * 20], 8, 1, axis=0)).max() for i in range(0, len(x), SR * 20))):.1f} dB")
+    if against and "travels" in j: print(f"speakers {against}: {j['travels']}")
     print("track levels: " + ", ".join(f"{t['name']} {t['rms']:.0f}" for t in d["tracks"]))
     for t in d["tracks"]:
         if max(t["peaks"]) < .004: print(f"! {t['name']} is silent or unused")
