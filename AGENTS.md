@@ -11,7 +11,7 @@ Nightingale is a toolkit you operate to produce electronic music with a person l
 
 ## Strict rules
 
-1. **NO VOICE MAY SOUND LIKE AI.** A voice is a recording of a real person, or one the studio built and that passed the checks: `./nightingale vocal check FILE` must print no `!` line, and the person has the last word. Their ears outrank every score. If nothing passes, the track has no voice.
+1. **NO VOICE MAY SOUND LIKE AI.** A voice is a recording of a real person, or one the studio built and that passed the checks: `./nightingale vocal check FILE` must print no `!` line, and the person has the last word. Their ears outrank every score: line takes up with `./nightingale audition add`, let them rate, and read what they said with `./nightingale audition ratings`. If nothing passes, the track has no voice.
 2. **Nothing may sound small, thin or fizzy.** Set `tone=` on the master and `level=` on every track, and fix every line that starts with `!` before the person hears it.
 
 ## Which file for which job
@@ -48,9 +48,9 @@ Nightingale is a toolkit you operate to produce electronic music with a person l
 | `tools/listen.py` | measures a mix, checks it, compares it with a reference |
 | `tools/pack.py` | export to Ableton, FL Studio and others |
 | `tools/doctor.py` | fails if a command, setting or recipe word is undocumented |
-| `server.ts`, `web/` | the studio page, reachable only from this computer |
+| `server.ts`, `web/` | the studio page and the auditions page, reachable only from this computer |
 
-Made on this computer and never committed: `songs/`, `projects/` (finished tracks, kept whole), `takes/`, `people/`, `singers/`, `refs/`, `sounds/`, `build/`, and `taste.md` in the skill folder (what this person likes).
+Made on this computer and never committed: `songs/`, `projects/` (finished tracks, kept whole), `takes/`, `people/`, `auditions/` (takes to compare, and the person's ratings), `singers/`, `refs/`, `sounds/`, `build/`, and `taste.md` in the skill folder (what this person likes).
 
 ## If you change the toolkit
 

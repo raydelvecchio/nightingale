@@ -6,6 +6,16 @@ Best to worst: **their own voice**, **real singers** through `./nightingale sing
 
 What made earlier voices sound fake, so nobody repeats it: text-to-speech of any kind, tuning onto exact notes, moving a hook around in pitch, echo throws on every word, stretching a line to fit a bar, and flat sentences read by someone who was not performing.
 
+## Auditions
+
+You cannot hear, and a voice can pass every measurement and still sound like a machine. So the person judges voices, not you.
+
+- Put every candidate on the auditions page: `./nightingale audition add GROUP FILE --line "what was measured"`. A group is one approach or one idea; give it a title with `audition about GROUP "Title" "what it is"`.
+- `./nightingale audition` opens the page. They play each take at matched loudness and rate it from 1, a robot, to 5, a person, with a note on what they hear.
+- `./nightingale audition ratings` prints their ratings and notes, best first. Read it before deciding what to do next, and before saying anything is good.
+- Keep a real recording in the `reference` group, so a 5 has something to be compared with.
+- Never tell them a take is human because it scored well. Say what was measured and ask them to listen.
+
 ## Writing a voice file
 
 A score is a text file that says who sings which word on which beat. `./nightingale sing SCORE` cuts those words out of studio recordings of 20 professional singers (VocalSet, CC BY 4.0: note it in the song) and writes them as a sound set to play with a `kit` track. See [scores/dream.txt](../../../scores/dream.txt).

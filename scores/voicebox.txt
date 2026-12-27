@@ -1,0 +1,12 @@
+# the same lines as first.txt, sung by the voice box bodies: vowels from spectra measured on real singers, consonants from the drawn mouth
+bpm 100
+key A minor
+sound solo
+take body=mae
+@1 hold:E4:1 me:G4:1 close:A4:2 to/night:G4/E4:1/3
+sound low
+take body=sol
+@1 life:E3:1 is:D3:1 but:C3:1 a:B2:1 dream:A2:4
+sound round
+take body=mae
+@1 row:C4:1.5 row:C4:1.5 row:C4:1 your:D4:.5 boat:E4:1.5 _:1.5 gent/ly:E4/D4:1/.5 down:E4:1 the:F4:.5 stream:G4:3

@@ -21,14 +21,19 @@ def blur(x, s):
 # a body: mouth (1 is a grown man, 1.17 a woman: shorter throat, higher resonances), centre (the note it is comfortable on), breath (air leaking through),
 # open (how long the folds stay apart: 0.45 pressed, 0.75 soft), bright (Hz: how hard the folds snap shut), vib (cents) at rate (Hz), after (seconds before vibrato starts),
 # rough (uneven pulses), drift (cents of wandering), scoop (semitones it slides up into a phrase), ring (0-1: the 3 kHz shine trained singers have), speed (consonant length),
-# lisp (where the hiss of s sits), walls (how soft the mouth is: above 1 the resonances are wider and the vowels less pointed)
-BODY = dict(mouth=1.0, centre=55, breath=.25, open=.58, bright=2600, vib=28, rate=5.6, after=.22, rough=.008, drift=7, scoop=1.2, ring=.3, speed=1.0, lisp=1.0, walls=1.0)
+# lisp (where the hiss of s sits), walls (how soft the mouth is: above 1 the resonances are wider and the vowels less pointed),
+# box (0-1: how much of each vowel is sung by the voice box, whose spectra were measured on real singers, instead of the drawn mouth)
+# Measured on 38 real takes (mimic.py rules): women sit around note 64 and men around 52; vibrato is 60-67 cents each way at 5.7 Hz when a trained singer uses it and 15-17 cents of wobble is left when
+# they try to sing straight; pitch drifts about 10 cents inside a note; a phrase starts within 20 cents of its note, not a slide of a semitone or more.
+BODY = dict(mouth=1.0, centre=55, breath=.25, open=.58, bright=2600, vib=45, rate=5.7, after=.05, rough=.008, drift=10, scoop=.3, ring=.3, speed=1.0, lisp=1.0, walls=1.0, box=0)
 BODIES = dict(
-    ana=dict(mouth=1.17, centre=67, breath=.45, open=.66, bright=2900, vib=22, rate=5.8, scoop=1.5),
-    leo=dict(mouth=1.0, centre=57, breath=.25, open=.56, bright=2800, vib=30, rate=5.5),
-    nox=dict(mouth=.92, centre=48, breath=.2, open=.5, bright=2100, vib=18, rate=5.1, rough=.014, scoop=.6),
-    wisp=dict(mouth=1.2, centre=69, breath=.9, open=.78, bright=2000, vib=10, rate=5.4, after=.5, scoop=.8),
-    belt=dict(mouth=1.12, centre=66, breath=.12, open=.46, bright=4200, vib=38, rate=5.9, ring=.7, scoop=2),
+    ana=dict(mouth=1.17, centre=64, breath=.45, open=.66, bright=2900, vib=50, rate=5.8, scoop=.4),
+    leo=dict(mouth=1.0, centre=52, breath=.25, open=.56, bright=2800, vib=45, rate=5.5),
+    nox=dict(mouth=.92, centre=48, breath=.2, open=.5, bright=2100, vib=30, rate=5.1, rough=.014),
+    wisp=dict(mouth=1.2, centre=66, breath=.9, open=.78, bright=2000, vib=17, rate=5.4, after=.3),
+    belt=dict(mouth=1.12, centre=66, breath=.12, open=.46, bright=4200, vib=65, rate=5.9, ring=.7, scoop=.6),
+    mae=dict(mouth=1.17, centre=64, breath=.3, bright=2800, vib=50, rate=5.8, scoop=.4, box=1),  # the voice box: vowels from spectra measured on real women
+    sol=dict(mouth=1.0, centre=52, breath=.3, bright=2800, vib=45, rate=5.5, box=1),  # the same, from real men
 )
 # habits: how any trained singer performs, whatever the body. Measured on real singers with mimic.py (voice-lab.md has the numbers behind each).
 # early: seconds before the vowel that the pitch starts to move. quick (Hz) and damp: how fast the folds reach a new note and how much they overshoot. sour: cents each note lands off the exact pitch.
@@ -37,7 +42,7 @@ BODIES = dict(
 # ease: dB a note loses between its loudest moment and its last tenth. tremble: dB of quick loudness movement. veil: octaves duller the tone is as a note starts and ends. sigh: how much more breath there is at those edges.
 # throb, glint, gape: what each swing of vibrato does besides pitch: dB of loudness, octaves of brightness, and how far the folds open.
 # loud_oct: dB louder per octave higher. bright_db: octaves the tone opens per 12 dB louder. press: how much the folds close per 10 dB. wander: share the mouth shape drifts while a note is held. flicker: octaves the brightness drifts. squeeze: how much polish evens out loud and soft.
-HABIT = dict(early=.045, quick=9., damp=.6, sour=12., vib_start=.7, vib_grow=.3, vib_end=.75, hurry=.13, vib_least=.3, vib_short=.4, vib_wander=.2, rate_wander=.05, sag=.1,
+HABIT = dict(early=.045, quick=9., damp=.6, sour=12., vib_start=.7, vib_grow=.3, vib_end=.75, hurry=.13, vib_least=.3, vib_short=.4, vib_wander=.3, rate_wander=.08, sag=.1,
              swell=3., peak=.35, ease=1.2, taper=4., uneven=1.5, waver=1.2, tremble=.8, veil=.25, sigh=1.5, loud_oct=10., bright_db=.8, press=.07, wander=.03, flesh=.013, flicker=.15, throb=.8, glint=.12, gape=.015, squeeze=.4)
 TAKE = dict(body="ana", seed=1, gain=0, pan=0, late=0, harm=0, oct=0, loose=12)
 SEM = dict(C=0, D=2, E=4, F=5, G=7, A=9, B=11)
@@ -108,7 +113,7 @@ def perform(syl, V, seed=1, lead=.45, puppet=None):
         if d_ > c_: mouth(c_, d_, vf); asp[c_:d_] = 3.5; av[c_:d_] = 0
         return e3
     def length(cs): return sum((CON[c].get("dur", 0) or CON[c]["close"] + CON[c]["burst"] / V["speed"] + CON[c]["puff"]) * V["speed"] for c in cs)
-    notes = []
+    notes = []; segs = []  # segs: every speech sound with its start and end, for the voice box
     for i, y in enumerate(syl):
         nx = syl[i + 1] if i + 1 < len(syl) and abs(syl[i + 1]["t"] - y["t"] - y["d"]) < .02 else None
         lo, lc, ln = length(y["on"]), length(y["co"]), length(nx["on"]) if nx else 0
@@ -117,13 +122,14 @@ def perform(syl, V, seed=1, lead=.45, puppet=None):
         V_ = dict(V, speed=V["speed"] * q) if q < 1 else V; sv, V = V, V_
         fresh = i == 0 or syl[i - 1]["t"] + syl[i - 1]["d"] < y["t"] - .1
         t = y["t"] - length(y["on"]) * (1 if i == 0 or not (i and abs(syl[i - 1]["t"] + syl[i - 1]["d"] - y["t"]) < .02) else 1)
-        for c in y["on"]: t = cons(c, t, y["v"], y["vel"] ** .5)
+        for c in y["on"]: t_ = t; t = cons(c, t, y["v"], y["vel"] ** .5); segs.append((c, t_, t, None))
         t0 = y["t"]; t1 = t0 + max(.05, room); a, z = ix(t0), ix(t1); vw = VOW[y["v"]]
         if len(vw) == 1: mouth(a, z, vw[0])
         else:  # a gliding vowel: singers hold the first shape and move late
             g = min(.16, .45 * (t1 - t0)); m = ix(t1 - g); mouth(a, m, vw[0]); mouth(m, z, vw[1])
         av[a:z] = 1.; asp[a:z] = V["breath"]; t = t1
-        for c in y["co"]: t = cons(c, t, None, .8 * y["vel"] ** .5)
+        segs.append((y["v"], t0, t1, y["notes"][0][0]))
+        for c in y["co"]: t_ = t; t = cons(c, t, None, .8 * y["vel"] ** .5); segs.append((c, t_, t, None))
         V = sv; a, z = ix(y["t"] - lo), ix(max(t, y["t"] + y["d"] - ln * q)); m = z - a; e = np.zeros(m)
         if m > 8:  # in dB: a note opens, peaks about a third of the way in, eases, and falls away at its end; short notes do less of all this
             x = np.linspace(0, 1, m); k = min(1., m / SR / .5); e = -k * (H["swell"] * (1 - np.sin(np.pi / 2 * np.minimum(1, x / H["peak"]))) + H["ease"] * np.clip((x - H["peak"]) / (.9 - H["peak"]), 0, 1) + H["taper"] * (.5 if nx else 1) * np.clip((x - .8) / .2, 0, 1) ** 2)
@@ -166,7 +172,14 @@ def perform(syl, V, seed=1, lead=.45, puppet=None):
     b0 = ix(syl[0]["t"] - length(syl[0]["on"]) - .34); b1 = ix(syl[0]["t"] - length(syl[0]["on"]) - .05)
     if b1 - b0 > 2000: e = np.sin(np.linspace(0, np.pi, b1 - b0)) ** 1.5; asp[b0:b1] += e * (1.2 + 2 * V["breath"])
     asp[last - int(.05 * SR):last + int(.12 * SR)] += V["breath"] * 3 * np.hanning(len(asp[last - int(.05 * SR):last + int(.12 * SR)]))
+    perform.segs = segs
+    if puppet and puppet.get("track") is not None: import voicebox; return voicebox.sing(segs, lead, n, f0, loud, V, seed, track=puppet["track"]), lead  # only for measuring: see mimic.py
     y = sing(f0, av, oq, tilt, asp, F, B, af, ffc, fbw, ab, V["rough"], V["rough"] * 4, seed, nose=blur(nose, .02 * SR))
+    if V.get("box"):  # the voice box sings the vowels, from spectra measured on real singers (voicebox.py); the drawn mouth keeps the consonants, which is what makes the words clear
+        import voicebox; w = np.zeros(n)
+        for ph, a, z, _ in segs:
+            if ph in VOW: w[ix(a + .015):ix(z - .015)] = 1
+        w = blur(w, .012 * SR) * min(1., V["box"]); yb = voicebox.sing(segs, lead, n, f0, loud, V, seed); y = y * (1 - w) + yb * w * np.sqrt((y * y * w).sum() / ((yb * yb * w).sum() + 1e-12))
     return y, lead
 
 

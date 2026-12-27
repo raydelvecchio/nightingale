@@ -1,0 +1,382 @@
+"""The neural singer: performs the same scores as vocal.py, but the sound comes from a model trained on real singers (DiffSinger voicebanks, run with onnxruntime).
+neural.py write scores/NAME.txt [--voice V] [key=value ...] | try "words" [VOICE] [NOTE] [key=value ...] | voices | judge SET
+The score decides every word, note and start time. The model decides what a singer would: how long each consonant is, how the pitch moves between notes, vibrato, breath, loudness and tone.
+Voices live in models/svs/voices/NAME/ (an unpacked OpenUtau DiffSinger voicebank). A voice is NAME, NAME/COLOUR, or a blend NAME/soft:0.6+power:0.4.
+
+Controls (after a take's own words in a score comment `# neural BODY = VOICE key=value ...`, or on the command line for every take):
+  gender   -1..1   moves the size of the throat without moving the notes (negative: smaller, younger, brighter; positive: larger, darker)
+  breath   dB      more or less air in the tone      tension  -1..1  pressed and belted, or relaxed      energy  dB  how hard it is sung      voicing  dB  how much of the sound is the folds
+  speed    0.5..2  how quickly the mouth moves into each sound (consonants snap or drawl)
+  expr     0..1    how much the model's own pitch style (slides, vibrato) is used; 0 is plain
+  tune     0..1    1 pulls every note's centre exactly onto the score; 0 leaves the model's own intonation
+  vib      0..2    scales the vibrato and wobble the model sang around each note
+  air      0/1     take a breath before each phrase     steps  diffusion steps (more: cleaner, slower)     depth  0..1  how much the diffusion repaints
+  pitch    model: the voicebank's own pitch model sings the notes (default) | curve: vocal.py's performer draws the pitch (its overshoot, vibrato, drift and scoops) | notes: the plain notes, only smoothed
+  key      semitones the model hears the song transposed by (the notes that come out stay the score's): reaches a voice's better register
+"""
+import json, os, re, sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); SVS = f"{ROOT}/models/svs"
+try:
+    import onnxruntime as ort, yaml, numba  # noqa: F401
+except ImportError:  # the studio's own environment lacks something: use the one kept beside the models
+    py = f"{SVS}/.venv/bin/python"
+    if os.path.exists(py) and os.path.realpath(sys.executable) != os.path.realpath(py) and not os.environ.get("NEURAL_REEXEC"): os.environ["NEURAL_REEXEC"] = "1"; os.execv(py, [py, *sys.argv])
+    raise
+import numpy as np, soundfile as sf
+from scipy.ndimage import gaussian_filter1d, median_filter
+from scipy.signal import butter, sosfilt, resample_poly
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from phones import VOW, say, syllables
+from vocal import phrase, degree, midi, heard, match, TAKE, BODY, BODIES
+
+SR = 44100
+CTL = dict(gender=0., breath=0., tension=0., energy=0., voicing=0., speed=1., expr=1., tune=1., vib=1., air=1., steps=0, depth=0., key=0., pitch="model", body="")
+# which voice sings each of vocal.py's bodies, and what of the body's character is passed on. Filled from what is installed: see cast().
+PREFER = dict(female=["azure", "leona", "chiaki", "qixuan"], male=["tiger", "canary", "triton", "chiaki"])
+CHARACTER = dict(ana={}, leo={}, nox=dict(gender=.35), wisp=dict(breath=5., tension=-.4, energy=-2.), belt=dict(tension=.5, energy=3.))
+ort.set_default_logger_severity(3)
+
+
+# ---------------------------------------------------------------- voicebanks
+def banks():
+    """{name: folder holding the acoustic dsconfig.yaml} for everything unpacked under models/svs/voices."""
+    out = {}; base = f"{SVS}/voices"
+    for nm in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        for d, sub, fs in os.walk(f"{base}/{nm}"):
+            if "dsconfig.yaml" in fs and os.path.basename(d) not in ("dsdur", "dspitch", "dsvariance", "dsvocoder"): out[nm] = d; break
+    return out
+
+
+class Bank:
+    def __init__(self, name, path):
+        self.name = name; self.path = path; self.cfg = self.conf(path); self.sess = {}; self.seed = None
+        self.sub = {k: self.find(k) for k in ("dsdur", "dspitch", "dsvariance")}
+        self.hop = self.cfg.get("hop_size", 512) / self.cfg.get("sample_rate", 44100); self.maps = {}
+        info = {}
+        for f in ("character.yaml",):
+            if os.path.exists(f"{path}/{f}"): info = yaml.safe_load(open(f"{path}/{f}", encoding="utf-8", errors="replace")) or {}
+        self.subbanks = {str(s.get("suffix") or s.get("color")): s for s in info.get("subbanks", []) if isinstance(s, dict)}
+        self.colours = [self.short(s) for s in self.cfg.get("speakers", [])]
+
+    @staticmethod
+    def short(s): return os.path.splitext(os.path.basename(str(s)))[0]
+
+    def conf(self, d):
+        c = yaml.safe_load(open(f"{d}/dsconfig.yaml", encoding="utf-8", errors="replace")) or {}; c["_dir"] = d; return c
+
+    def find(self, k):
+        for d in (f"{self.path}/{k}", f"{os.path.dirname(self.path)}/{k}"):
+            if os.path.exists(f"{d}/dsconfig.yaml"): return self.conf(d)
+        return None
+
+    def run(self, cfg, key, feed, seeded=False):
+        """Run one model of the bank. feed holds every input any version might want; only the ones this model declares are sent, cast to the type and rank it asks for."""
+        p = os.path.join(cfg["_dir"], cfg[key]); k = (p, self.seed if seeded else None)
+        if k not in self.sess:
+            if seeded: ort.set_seed(int(self.seed or 0) + 1)
+            o = ort.SessionOptions(); o.log_severity_level = 3; self.sess[k] = ort.InferenceSession(p, o, providers=["CPUExecutionProvider"])
+        s = self.sess[k]; d = {}
+        for i in s.get_inputs():
+            if i.name not in feed: raise ValueError(f"{self.name}: {os.path.basename(p)} wants '{i.name}', which neural.py does not know")
+            t = dict(int64=np.int64, float=np.float32, bool=np.bool_, double=np.float64, int32=np.int32)[re.search(r"\((\w+)\)", i.type)[1]]; v = np.asarray(feed[i.name]).astype(t)
+            d[i.name] = v.reshape([1] * len(i.shape)) if v.ndim == 0 or (v.size == 1 and len(i.shape) < v.ndim) else v
+        return dict(zip([o.name for o in s.get_outputs()], s.run(None, d)))
+
+    def tokens(self, cfg):
+        """name -> number for one model, and the language numbers if it has them."""
+        d = cfg["_dir"]
+        if d not in self.maps:
+            f = os.path.join(d, cfg["phonemes"]); ph = json.load(open(f, encoding="utf-8")) if f.endswith(".json") else {l.strip(): i for i, l in enumerate(open(f, encoding="utf-8")) if l.strip()}
+            lg = json.load(open(os.path.join(d, cfg["languages"]), encoding="utf-8")) if cfg.get("languages") else {}
+            self.maps[d] = (ph, lg)
+        return self.maps[d]
+
+    def english(self, cfg):
+        """ARPAbet sound -> this bank's name for it."""
+        ph, _ = self.tokens(cfg); out = {}
+        for a in [*VOW, *"P B T D K G CH JH F V TH DH S Z SH ZH HH M N NG L R W Y".split()]:
+            for c in (f"en/{a.lower()}", a.lower(), a, f"en/{a}", *ALT.get(a, ())):
+                if c in ph: out[a] = c; break
+            else: raise ValueError(f"{self.name} has no English sound for {a} (it knows: {' '.join(list(ph)[:80])} ...)")
+        return out
+
+    def embed(self, cfg, mix, n):
+        """The singer's colour for n frames: one of the bank's voices or a blend."""
+        sp = cfg.get("speakers")
+        if not sp: return None
+        names = {self.short(s): s for s in sp}; e = 0; tot = 0
+        for nm, w in (mix or [(next(iter(names)), 1.)]):
+            k = nm if nm in names else next((x for x in names if x.lower().endswith(nm.lower()) or nm.lower() in x.lower()), None)
+            if k is None:  # a sub-model without this colour sings in its first one
+                k = next(iter(names))
+            f = os.path.join(cfg["_dir"], names[k]); f = f if f.endswith(".emb") else f + ".emb"; e = e + w * np.fromfile(f, "<f4"); tot += w
+        return np.tile((e / tot)[None, None], (1, n, 1)).astype("f4")
+
+
+ALT = dict(AX=("ax",), HH=("h", "en/h"), ER=("er", "en/er", "ax r"), DX=("dx",))
+_banks = {}
+
+
+def bank(name):
+    if name not in _banks:
+        b = banks()
+        if name not in b: raise ValueError(f"no voice '{name}'. Voices: {', '.join(b) or 'none installed in models/svs/voices'}")
+        _banks[name] = Bank(name, b[name])
+    return _banks[name]
+
+
+def voice(spec):
+    """'tiger', 'tiger/soft', 'tiger/soft:0.6+power:0.4' -> (bank, [(colour, weight)] or None)."""
+    nm, _, col = spec.partition("/"); b = bank(nm)
+    if not col: return b, None
+    mix = [(c.partition(":")[0], float(c.partition(":")[2] or 1)) for c in col.split("+")]
+    for c, _ in mix:
+        if not any(c.lower() in x.lower() for x in b.colours): raise ValueError(f"{nm} has no colour '{c}'. Colours: {', '.join(b.colours)}")
+    return b, mix
+
+
+def cast(body, own=None):
+    """The voice and controls for one of vocal.py's bodies: women's bodies get a woman's voice, men's a man's, and the body's character (airy, belted, deep) is passed on."""
+    have = banks(); V = dict(BODY, **BODIES.get(body, {}), **(own or {})); sex = "female" if V["mouth"] > 1.08 else "male"
+    nm = next((v for v in PREFER[sex] if v in have), None) or next((v for v in PREFER["male" if sex == "female" else "female"] if v in have), None) or next(iter(have), None)
+    if nm is None: raise ValueError("no voices are installed in models/svs/voices")
+    c = dict(CHARACTER.get(body, {}))
+    if body not in CHARACTER: c = dict(breath=round((V["breath"] - .3) * 8, 1), tension=round((.58 - V["open"]) * 3, 2), gender=round((1.0 if sex == "male" else 1.17) - V["mouth"], 2) * 3)
+    return nm, c
+
+
+# ---------------------------------------------------------------- one phrase
+def frames(t, hop): return int(round(t / hop))
+
+
+def perform(syl, spec, seed=1, lead=.6, tail=.5, **ctl):
+    """One singer, one phrase (the syllables phrase() returns). Returns audio that starts `lead` seconds before the first beat, so the breath and first consonant fit, and the lead."""
+    C = dict(CTL, **ctl); b, mix = voice(spec); b.seed = int(seed); hop = b.hop; A = b.cfg; shift = float(C["key"])
+    # ---- the sounds, in groups that each start on a vowel: the consonants that follow belong to it, up to the next vowel. The first group is silence (and a breath) and the first consonants.
+    G = []; t0 = -lead; pre = ["SP"]
+    for i, y in enumerate(syl):
+        if i == 0 or y["t"] - (syl[i - 1]["t"] + syl[i - 1]["d"]) > .06:
+            if i: G.append(dict(ph=[syl[i - 1]["v"], *syl[i - 1]["co"]], a=syl[i - 1]["t"], m=syl[i - 1]["notes"][0][0])); t0 = syl[i - 1]["t"] + syl[i - 1]["d"]
+            G.append(dict(ph=["SP", *(["AP"] if C["air"] and y["t"] - t0 > .45 else []), *y["on"]], a=t0, m=y["notes"][0][0], rest=1))
+        else: G.append(dict(ph=[syl[i - 1]["v"], *syl[i - 1]["co"], *y["on"]], a=syl[i - 1]["t"], m=syl[i - 1]["notes"][0][0]))
+    y = syl[-1]; end = y["t"] + y["d"]; G.append(dict(ph=[y["v"], *y["co"]], a=y["t"], m=y["notes"][0][0])); G.append(dict(ph=["SP"], a=end, m=y["notes"][-1][0], rest=1))
+    for g, v in zip([g for g in G if not g.get("rest")], weak(syl)):
+        if v: g["ph"][0] = "AX"
+    edge = [frames(g["a"] + lead, hop) for g in G] + [frames(end + tail + lead, hop)]
+    for k in range(1, len(edge)): edge[k] = max(edge[k], edge[k - 1] + len(G[k - 1]["ph"]))  # every sound gets at least a frame
+    wdur = np.diff(edge); N = int(edge[-1]); names = [p for g in G for p in g["ph"]]; wdiv = [len(g["ph"]) for g in G]
+
+    def tok(cfg):
+        ph, lg = b.tokens(cfg); en = b.english(cfg); nm = [p if p in ("SP", "AP") else ("en/ax" if p == "AX" and "en/ax" in ph else "ax" if p == "AX" and "ax" in ph else en["AH" if p == "AX" else p]) for p in names]
+        if "AP" not in ph: nm = ["SP" if p == "AP" else p for p in nm]
+        return dict(tokens=[[ph[p] for p in nm]], languages=[[0 if p in ("SP", "AP") else lg.get("en", 0) for p in nm]])
+
+    # ---- how long each sound lasts: the model's own sense of it, fitted so every vowel starts exactly on its note
+    D = b.sub["dsdur"]
+    if D:
+        f = tok(D); f.update(word_div=[wdiv], word_dur=[wdur]); e = b.run(D, "linguistic", f)
+        pm = [[0 if p in ("SP", "AP") else g["m"] + shift for g in G for p in g["ph"]]]
+        f.update(e, ph_midi=pm, spk_embed=b.embed(D, mix, len(names))); pred = np.maximum(b.run(D, "dur", f)["ph_dur_pred"][0], .5)
+    else: pred = np.concatenate([[max(1., w - 6. * (n - 1))] + [6.] * (n - 1) for w, n in zip(wdur, wdiv)])
+    if C["speed"] != 1:  # consonants take less or more of the time; vowels and silences absorb the difference
+        pred = np.array([d if p in VOW or p in ("SP", "AP") else d / C["speed"] for p, d in zip(names, pred)])
+    dur = []; i = 0
+    for g, w, n in zip(G, wdur, wdiv):
+        p = pred[i:i + n].copy(); i += n
+        if n > 1:  # the first sound of a group (its vowel or its silence) stretches; the consonants keep the length the model gave them unless there is no room
+            rest = p[1:].sum(); room = w - max(1., min(p[0], .35 * w) if rest > w - 1 else 1.)
+            if rest > room: p[1:] *= room / rest
+            p[0] = w - p[1:].sum()
+        else: p[0] = w
+        c = np.round(np.cumsum(p)).astype(int); c[-1] = w; c = np.maximum.accumulate(np.maximum(c, np.arange(1, n + 1))); c = np.minimum(c, w - np.arange(n - 1, -1, -1)); dur += list(np.diff(np.r_[0, c]))
+    dur = np.array(dur, dtype=np.int64)
+    # ---- the notes as the pitch model reads them
+    nt = [(edge[0], None)]
+    for i, y in enumerate(syl):
+        if i and y["t"] - (syl[i - 1]["t"] + syl[i - 1]["d"]) > .06: nt.append((frames(syl[i - 1]["t"] + syl[i - 1]["d"] + lead, hop), None))
+        tt = y["t"]
+        for m, d in y["notes"]: nt.append((frames(tt + lead, hop), m)); tt += d
+    nt.append((frames(end + lead, hop), None)); st = np.array([a for a, _ in nt] + [N]); st = np.maximum.accumulate(st); nd = np.diff(st); keep = nd > 0
+    nm_ = [m for _, m in nt]; real = [m for m in nm_ if m is not None]; fill = []; last = real[0]
+    for m in nm_:
+        if m is not None: last = m
+        fill.append(last)
+    for k in range(len(nm_)):  # a silence before a note is heard at the pitch of the note to come
+        if nm_[k] is None and k + 1 < len(nm_) and nm_[k + 1] is not None: fill[k] = nm_[k + 1]
+    nmidi = np.array(fill, float)[keep]; nrest = np.array([m is None for m in nm_])[keep]; nd = nd[keep]; step = np.repeat(nmidi, nd); sung = np.repeat(~nrest, nd)
+    P = b.sub["dspitch"]; got = None
+    if C["pitch"] == "curve": got = drawn(syl, C["body"] or "ana", seed, N, hop, lead)
+    if got is not None: pit = got
+    elif P and C["pitch"] != "notes":
+        f = tok(P); f.update(ph_dur=[dur]); e = b.run(P, "linguistic", f)
+        f.update(e, note_midi=[nmidi + shift], note_dur=[nd], note_rest=[nrest], pitch=[step + shift], retake=np.ones((1, N), bool), expr=np.full((1, N), float(np.clip(C["expr"], 0, 1))),
+                 spk_embed=b.embed(P, mix, N), speedup=max(1, 1000 // int(C["steps"] or 20)), steps=int(C["steps"] or 20))
+        pit = b.run(P, "pitch", f, seeded=True)["pitch_pred"][0].astype(float) - shift
+    else: pit = gaussian_filter1d(step, .035 / hop)
+    # ---- intonation: keep the model's movement, but sit each note's centre on the score, and scale the movement
+    if got is None and (C["tune"] > 0 or C["vib"] != 1):
+        a = 0; base = np.zeros(N);
+        for m, d, r in zip(nmidi, nd, nrest):
+            s = slice(a, a + d); a += d
+            if r or d < 4: continue
+            core = pit[s][int(d * .25):max(int(d * .25) + 1, int(d * .9))]; off = np.median(core) - m  # the settled part of the note
+            base[s] = off
+        base = gaussian_filter1d(base, .03 / hop); pit = pit - C["tune"] * base
+        if C["vib"] != 1:
+            slow = gaussian_filter1d(pit, .09 / hop); pit = slow + (pit - slow) * C["vib"]
+    f0 = 440 * 2 ** ((pit - 69) / 12)
+    # ---- breath, effort and tone, frame by frame
+    var = {}; Vc = b.sub["dsvariance"]; want = [k for k in ("energy", "breathiness", "voicing", "tension") if A.get(f"use_{k}_embed")]
+    if Vc and want:
+        f = tok(Vc); f.update(ph_dur=[dur]); e = b.run(Vc, "linguistic", f); pv = [k for k in ("energy", "breathiness", "voicing", "tension") if Vc.get(f"predict_{k}")]
+        f.update(e, pitch=[pit + shift], retake=np.ones((1, N, max(1, len(pv))), bool), spk_embed=b.embed(Vc, mix, N), speedup=max(1, 1000 // int(C["steps"] or 20)), steps=int(C["steps"] or 20),
+                 **{k: np.zeros((1, N)) for k in ("energy", "breathiness", "voicing", "tension")})
+        o = b.run(Vc, "variance", f, seeded=True); var = {k: o[f"{k}_pred"][0].astype(float) for k in pv if f"{k}_pred" in o}
+    # each syllable's loudness mark (! or ?) and the take's own controls move what the model chose
+    vel = np.zeros(N)
+    for y in syl:
+        if y["vel"] != 1: vel[frames(y["t"] + lead - .05, hop):frames(y["t"] + y["d"] + lead, hop)] = 20 * np.log10(y["vel"])
+    vel = gaussian_filter1d(vel, .03 / hop)
+    if "energy" in var: var["energy"] = np.minimum(var["energy"] + C["energy"] + 1.5 * vel, -1.)
+    if "breathiness" in var: var["breathiness"] = np.minimum(var["breathiness"] + C["breath"] - .5 * vel, -1.)
+    if "voicing" in var: var["voicing"] = np.minimum(var["voicing"] + C["voicing"] + vel, -1.)
+    if "tension" in var: var["tension"] = np.clip(var["tension"] + 5 * C["tension"] + .25 * vel, -10, 10)
+    for k in want:
+        if k not in var: raise ValueError(f"{b.name} needs {k} but has no model that predicts it")
+    # ---- the voice itself
+    rng_ = (A.get("augmentation_args") or {}).get("random_pitch_shifting", {}).get("range", [-5., 5.]); g = float(np.clip(C["gender"], -1, 1)); ks = -g * (rng_[1] if g < 0 else -rng_[0]) + 0
+    md = float(A.get("max_depth", 0) or 0); steps = int(C["steps"] or 20); dp = float(C["depth"]) or (md if 0 < md <= 1 else md / 1000 if md > 1 else 1.)
+    f = tok(A); f.update(durations=[dur], f0=[f0 * 2 ** (shift / 12)] if 0 else [f0], gender=np.full((1, N), ks if not shift else ks), velocity=np.full((1, N), 1.), spk_embed=b.embed(A, mix, N),
+                         steps=steps, speedup=max(1, 1000 // steps), **{k: [v] for k, v in var.items()})
+    s = b.sess.get((os.path.join(A["_dir"], A["acoustic"]), b.seed))
+    f["depth"] = dp
+    try: mel = b.run(A, "acoustic", f, seeded=True)["mel"]
+    except Exception as e:
+        if "depth" not in str(e): raise
+        f["depth"] = int(round(dp * 1000 / f["speedup"]) * f["speedup"]); mel = b.run(A, "acoustic", f, seeded=True)["mel"]
+    vd = A["_dir"] + "/dsvocoder"
+    if not os.path.exists(vd + "/vocoder.yaml"): vd = next((f"{SVS}/vocoders/{d}" for d in sorted(os.listdir(f"{SVS}/vocoders")) if os.path.exists(f"{SVS}/vocoders/{d}/vocoder.yaml")) if os.path.isdir(f"{SVS}/vocoders") else None, None)
+    if not vd: raise ValueError(f"{b.name} has no vocoder (dsvocoder/) and none is in models/svs/vocoders")
+    vc = yaml.safe_load(open(vd + "/vocoder.yaml")); vc["_dir"] = vd; x = b.run(vc, "model", dict(mel=mel, f0=[f0]))
+    x = np.asarray(next(iter(x.values()))).reshape(-1).astype(float); sr = vc.get("sample_rate", 44100)
+    if sr != SR: x = resample_poly(x, SR, sr)
+    perform.last = dict(names=names, dur=dur, hop=hop, pitch=pit, notes=list(zip(nmidi, nd, nrest)), var=var)
+    return x, lead
+
+
+def weak(syl):
+    """For each syllable: is its vowel the unstressed 'uh' of 'a', 'the', 'tonight'? Singers keep that one small, and the voicebanks have a sound for it."""
+    import cmudict
+    global _cmu; _cmu = globals().get("_cmu") or cmudict.dict(); out = []
+    while len(out) < len(syl):
+        w = syl[len(out)]["word"]; e = None if w.startswith("{") else _cmu.get(re.sub(r"[^a-z']", "", w.lower()))
+        out += [x == "AH0" for x in e[0] if x[-1].isdigit()] if e else [False] * max(1, sum(x in VOW for x in w.strip("{}").upper().split()))
+    return out[:len(syl)]
+
+
+def drawn(syl, body, seed, N, hop, lead):
+    """The pitch vocal.py's performer would sing for this phrase (semitones, one value a frame): its performance code runs with the throat switched off."""
+    import vocal
+    got = {}; keep = vocal.sing
+    def mute(f0, av, *a, **k): got["f0"] = np.asarray(f0, float); return np.zeros(len(got["f0"]))
+    vocal.sing = mute
+    try: _, ld = vocal.perform(syl, dict(BODY, **BODIES.get(body, BODIES["ana"])), int(seed))
+    except Exception as e: print(f"  (vocal.py's pitch could not be read: {e}; the model's is used)"); return None
+    finally: vocal.sing = keep
+    if "f0" not in got: return None
+    t = (np.arange(N) * hop - lead + ld) * vocal.SR; f = np.interp(t, np.arange(len(got["f0"])), got["f0"]); return 69 + 12 * np.log2(np.maximum(f, 20) / 440)
+
+
+def polish(x):
+    """Rumble out and a steady level, nothing else: the dynamics are the singer's."""
+    x = sosfilt(butter(2, 70, "high", fs=SR, output="sos"), x); return x / (np.percentile(np.abs(x), 99.9) + 1e-9) * .5
+
+
+# ---------------------------------------------------------------- scores
+def read(path):
+    """A vocal.py score, plus what only this singer reads from its comments: `# neural BODY = VOICE key=value ...` (BODY * is every body)."""
+    bpm = 120.; key = "A minor"; cur = None; S = {}; own = {}; who = {}
+    for no, l in enumerate(open(path), 1):
+        m = re.match(r"\s*#\s*neural\s+(\S+)\s*=\s*(\S+)(.*)", l)
+        if m: who[m[1]] = (m[2], {k: v if k in ("pitch", "body") else float(v) for k, v in (a.split("=") for a in m[3].split())}); continue
+        l = re.sub(r"(^|\s)#.*", "", l).strip()
+        if not l: continue
+        w = l.split()
+        try:
+            if w[0] == "bpm": bpm = float(w[1])
+            elif w[0] == "key": key = " ".join(w[1:])
+            elif w[0] == "body": d = dict(a.split("=") for a in w[2:]); lk = d.pop("like", ""); own[w[1]] = dict(BODY, **BODIES.get(lk, {}), **own.get(lk, {}), **{k: float(v) for k, v in d.items()}, like=lk)
+            elif w[0] == "sound": cur = w[1]; S[cur] = dict(lines=[], takes=[])
+            elif cur is None: raise ValueError("start with: sound NAME")
+            elif w[0] == "take":
+                d = dict(a.split("=") for a in w[1:])
+                if set(d) - set(TAKE): raise ValueError(f"a take has: {', '.join(TAKE)}")
+                S[cur]["takes"].append(dict(TAKE, **{k: v if k == "body" else float(v) for k, v in d.items()}))
+            elif w[0].startswith("@"): S[cur]["lines"].append((float(w[0][1:]) * 60 / bpm, phrase(" ".join(w[1:]), bpm), " ".join(x.split(":")[0].strip("!?") for x in w[1:] if not x.startswith("_"))))
+            else: raise ValueError("a line starts with @BEAT, take, sound, body, bpm or key")
+        except (ValueError, IndexError) as e: raise ValueError(f"{path} line {no}: {e}")
+    return bpm, key, S, own, who
+
+
+def write(path, only=None, **ctl):
+    """Every sound of a score to sounds/NAME/SOUND-v1-1.wav, as vocal.py's write does, so a song plays either."""
+    import time
+    bpm, key, S, own, who = read(path); st = os.path.splitext(os.path.basename(path))[0]; os.makedirs(f"{ROOT}/sounds/{st}", exist_ok=True); words = {}
+    for f in os.listdir(f"{ROOT}/sounds/{st}"):
+        if f.endswith(".wav"): os.remove(f"{ROOT}/sounds/{st}/{f}")
+    for nm, d in S.items():
+        if not d["lines"]: raise ValueError(f"sound {nm} has no lines")
+        L = max(at + s[-1]["t"] + s[-1]["d"] for at, s, _ in d["lines"]) + 1.2; y = np.zeros((int(L * SR), 2)); t0 = time.time(); used = []
+        for k, t in enumerate(d["takes"] or [dict(TAKE)]):
+            bd = t["body"]; o = own.get(bd); base = o["like"] if o and o.get("like") in BODIES else bd; spec, c = cast(base, o)
+            for w_ in ("*", base, bd):
+                if w_ in who: spec = who[w_][0]; c = dict(c, **who[w_][1])
+            if only: spec = only
+            c.update(ctl); c.setdefault("body", base); rng = np.random.default_rng(int(t["seed"]) * 77 + k); used.append(spec)
+            for j, (at, syl, _) in enumerate(d["lines"]):
+                sy = [dict(s, notes=[((degree(m, int(t["harm"]), key) if t["harm"] else m) + 12 * int(t["oct"]), dd) for m, dd in s["notes"]], t=s["t"] + (rng.normal() * t["loose"] / 1000 if k else 0)) for s in syl]
+                x, lead = perform(sy, spec, int(t["seed"]) * 131 + j * 7 + k, **c); x = polish(x) * 10 ** (t["gain"] / 20); i = int((at - lead + t["late"] / 1000) * SR)
+                if i < 0: x = x[-i:]; i = 0
+                x = x[:len(y) - i]; a = (t["pan"] + 1) * np.pi / 4; y[i:i + len(x), 0] += x * np.cos(a) * 1.414; y[i:i + len(x), 1] += x * np.sin(a) * 1.414
+        y *= .8 / max(.8, np.abs(y).max()); sf.write(f"{ROOT}/sounds/{st}/{nm}-v1-1.wav", y, SR, subtype="PCM_24"); words[nm] = " ".join(t for _, _, t in d["lines"])
+        print(f"{st}/{nm}: {len(d['lines'])} lines, {len(d['takes']) or 1} takes ({', '.join(used)}), {L * bpm / 60:.1f} beats, {time.time() - t0:.1f} s to sing {L:.1f} s")
+    json.dump(words, open(f"{ROOT}/sounds/{st}/words.json", "w"))
+
+
+def judge(st):
+    W = json.load(open(f"{ROOT}/sounds/{st}/words.json")); tot = []
+    for nm, t in W.items():
+        x, _ = sf.read(f"{ROOT}/sounds/{st}/{nm}-v1-1.wav"); h = heard(x.mean(1)); r = match(t, h); tot.append(r); print(f"{nm}: {r:.0%}  wrote: {t} | heard: {h}")
+    print(f"words understood: {np.mean(tot):.0%}")
+
+
+def attempt(text, spec=None, note="A3", out=None, **ctl):
+    """Sing a plain sentence on one note, to test a voice or a word."""
+    spec = spec or cast("ana")[0]; n = lambda w: len(syllables(say(w)))
+    syl = phrase(" ".join(f"{w}:{'/'.join([note] * n(w))}:{'/'.join(['0.8'] * n(w))}" for w in text.split()), 120); x, _ = perform(syl, spec, **ctl); x = polish(x)
+    if out: os.makedirs(os.path.dirname(out), exist_ok=True); sf.write(out, np.stack([x, x], 1), SR, subtype="PCM_24")
+    return x
+
+
+def voices():
+    for nm, p in banks().items():
+        b = bank(nm); has = [k for k in ("dsdur", "dspitch", "dsvariance") if b.sub[k]]; ctl = [k for k in ("energy", "breathiness", "voicing", "tension") if b.cfg.get(f"use_{k}_embed")]
+        try: b.english(b.cfg); en = "sings English"
+        except ValueError as e: en = "NO ENGLISH"
+        print(f"{nm}: {en}; colours: {', '.join(b.colours) or 'one'}; models: {', '.join(has)}; controls: gender{', ' if ctl else ''}{', '.join(ctl)}")
+    print("bodies: " + ", ".join(f"{k} -> {cast(k)[0]}" for k in BODIES))
+
+
+if __name__ == "__main__":
+    try:
+        a = sys.argv[1:]; kv = r"[a-z]+=[-\w.]+"; ctl = {k: v if k in ("pitch", "body") else float(v) for k, v in (x.split("=") for x in a if re.fullmatch(kv, x))}; a = [x for x in a if not re.fullmatch(kv, x)]
+        if "--pitch" in a: ctl["pitch"] = a.pop(a.index("--pitch") + 1); a.remove("--pitch")
+        if set(ctl) - set(CTL): raise ValueError(f"controls are: {', '.join(CTL)}")
+        only = a.pop(a.index("--voice") + 1) if "--voice" in a else None; a = [x for x in a if x != "--voice"]; c = a[0] if a else ""
+        if c == "write": write(a[1], only, **ctl)
+        elif c == "judge": judge(a[1])
+        elif c == "voices": voices()
+        elif c == "try": x = attempt(*a[1:4], out=f"{ROOT}/sounds/lab/neural-v1-1.wav", **ctl); h = heard(x); print(f"heard: {h} ({match(a[1], h):.0%})  sounds/lab/neural-v1-1.wav")
+        else: raise ValueError("neural.py write SCORE [--voice V] [key=value ...] | try \"words\" [VOICE] [NOTE] | voices | judge SET")
+    except (ValueError, IndexError, FileNotFoundError) as e: sys.exit(f"! {e}")

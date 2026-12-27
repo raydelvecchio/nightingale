@@ -1,0 +1,85 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Auditions · Nightingale</title><link rel="icon" type="image/svg+xml" href="/icon.svg"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+@font-face{font-family:Inter;src:url(/inter.woff2) format("woff2");font-weight:100 900;font-display:swap}
+:root{color-scheme:dark;--page:#0a0a0b;--card:#101012;--tile:#161719;--ctl:#1e1f22;--hover:#292b2e;--fg:#fff;--body:#cbcdd0;--quiet:#9b9fa4;--muted:#84888e;--voice:#439cfc}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--page);color:var(--fg);font:400 15px/1.35 Inter,system-ui,sans-serif;letter-spacing:-.1px;-webkit-font-smoothing:antialiased}
+main{max-width:920px;margin:0 auto;padding:32px clamp(16px,2.6vw,36px) 96px}
+header{display:flex;align-items:baseline;gap:16px}h1{flex:1;font-size:28px;line-height:1.2;font-weight:530;letter-spacing:0;margin:0}
+a{color:inherit;text-decoration:none}header a{color:var(--quiet);border-radius:6px}header a:hover{color:var(--fg)}
+.lead{color:var(--quiet);margin:8px 0 0;max-width:560px;text-wrap:pretty}#say{color:var(--body);font-size:13px;min-height:18px;margin-top:8px}
+h2{font-size:18px;line-height:1.3;font-weight:530;letter-spacing:0;margin:0;scroll-margin-top:24px}section{margin-top:40px}
+.about{color:var(--muted);font-size:13px;margin:2px 0 10px;max-width:640px;text-wrap:pretty}
+button,input{font:inherit;letter-spacing:inherit;color:var(--fg);border:0}button{cursor:pointer;background:var(--ctl);transition:transform 125ms,background-color 125ms}button:hover{background:var(--hover)}button:active{transform:scale(.96)}
+:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
+#board{margin-top:28px}#board h2{margin-bottom:10px}
+.b{display:grid;grid-template-columns:minmax(0,190px) minmax(40px,1fr) minmax(0,150px);gap:14px;align-items:center;padding:7px 12px;margin:0 -12px;border-radius:10px}.b:hover{background:var(--card)}
+.b span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--body)}.b i{display:block;height:6px;border-radius:3px;background:var(--ctl);overflow:hidden}.b i b{display:block;height:100%;border-radius:3px;background:var(--voice)}
+.b span:last-child{color:var(--quiet);font-size:13px;font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+.row{display:grid;grid-template-columns:39px minmax(0,1fr) minmax(120px,260px) auto;grid-template-areas:"play who wave rate" "play who note note";column-gap:14px;row-gap:4px;align-items:center;padding:10px 12px;margin:0 -12px;border-radius:14px;scroll-margin:80px}
+.row:hover{background:var(--card)}.row.sel{background:var(--tile)}
+.play{grid-area:play;width:39px;height:39px;border-radius:50%;padding:0;display:grid;place-items:center}.play svg{display:block}.play .ii,.playing .play .i{display:none}.playing .play .ii{display:block}.playing .play{background:var(--voice);color:#06101f}.playing .play:hover{background:#6db5ff}
+.who{grid-area:who}.name{font-weight:530;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.line{color:var(--quiet);font-size:13px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
+canvas{grid-area:wave;display:block;width:100%;height:32px;cursor:pointer;border-radius:4px}
+.rate{grid-area:rate;display:flex;gap:4px}.rate button{width:31px;height:31px;border-radius:50%;padding:0;font-size:13px;font-weight:530;color:var(--quiet);font-variant-numeric:tabular-nums}
+.rate .in{background:#14253d;color:#8cc6ff}.rate .is{background:var(--voice);color:#06101f}.rate .is:hover{background:#6db5ff}
+.note{grid-area:note;width:100%;height:31px;border-radius:8px;background:none;padding:0 10px;font-size:13px;color:var(--body)}.note::placeholder{color:var(--muted)}.note:hover,.note:focus{background:var(--ctl)}.note:focus{outline:0;color:var(--fg)}
+.empty{color:var(--muted);font-size:13px;margin:0}.none{padding:56px 0;text-align:center}.none p{color:var(--quiet);margin:6px 0 0}.hint{color:var(--muted);font-size:13px;margin-top:40px}
+@media(max-width:700px){h1{font-size:25px}.row{grid-template-columns:39px minmax(0,1fr);grid-template-areas:"play who" "wave wave" "rate rate" "note note";row-gap:8px}.rate{gap:8px}.rate button{width:39px;height:39px;font-size:15px}.note{height:39px;font-size:16px;background:var(--ctl)}.b{grid-template-columns:minmax(0,1fr) 56px auto;gap:10px}.hint{display:none}}
+@media(prefers-reduced-motion:reduce){button{transition:none}button:active{transform:none}}
+</style></head><body><main>
+<header><h1>Auditions</h1><a href="/" data-testid="studio">Studio</a></header>
+<p class="lead">Rate each take from 1, a robot, to 5, a person. Every take plays at the same loudness, and your ratings decide what gets built next.</p>
+<div id="say" role="status"></div>
+<div id="list"></div>
+<div class="hint">Space plays, the arrows move, 1 to 5 rates</div>
+</main><script>
+const $=s=>document.querySelector(s),el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e},say=t=>$('#say').textContent=t;
+let data={groups:[]},ac,src=null,cur=null,off=0,t0=0,sel=null,seq=0,stale=false;const bufs=new Map(),wait=new Map(),where=new Map(),dec=new OfflineAudioContext(1,1,44100);
+const all=()=>data.groups.flatMap(g=>g.items),item=id=>all().find(i=>i.id===id),row=id=>document.getElementById('r-'+id),mmss=s=>`${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`;
+// how loud the sung parts are, leaving out the gaps, so every take can be played at the same level
+function loud(c,sr){const n=Math.floor(sr*.05),e=[];for(let i=0;i+n<=c.length;i+=n){let s=0;for(let j=i;j<i+n;j+=2)s+=c[j]*c[j];e.push(s/(n/2))}let mx=1e-9;for(const v of e)if(v>mx)mx=v;const a=e.filter(v=>v>mx*.01);return Math.sqrt(a.reduce((p,q)=>p+q,0)/Math.max(1,a.length))}
+function get(id){if(!wait.has(id))wait.set(id,(async()=>{const r=await fetch('/audition/'+id+'.wav');if(!r.ok)throw new Error("That take didn't load. Reload the page and try again");const b=await dec.decodeAudioData(await r.arrayBuffer()),c=b.getChannelData(0),n=200,s=Math.max(1,Math.floor(c.length/n)),pk=new Float32Array(n);let top=1e-6;
+  for(let i=0;i<n;i++){let q=0;for(let j=i*s;j<Math.min(c.length,(i+1)*s);j+=3){const v=Math.abs(c[j]);if(v>q)q=v}pk[i]=q;if(q>top)top=q}
+  const o={b,pk,top,g:Math.min(8,.1/Math.max(loud(c,b.sampleRate),1e-4),.97/top)};bufs.set(id,o);return o})().catch(e=>{wait.delete(id);throw e}));return wait.get(id)}
+const pos=()=>cur?Math.min(off+ac.currentTime-t0,bufs.get(cur).b.duration):0;
+function halt(){const was=cur;if(src){const s=src;src=null;s.onended=null;try{s.stop()}catch{}}if(was){where.set(was,pos());cur=null;wave(was)}}
+async function play(id,at){const tok=++seq;halt();sel=id;mark();ac??=new AudioContext();if(ac.state==='suspended')await ac.resume();let o;try{o=await get(id)}catch(e){return say(e.message)}if(tok!==seq)return;say('');
+  src=ac.createBufferSource();src.buffer=o.b;const g=ac.createGain();g.gain.value=o.g;src.connect(g).connect(ac.destination);off=Math.max(0,Math.min(at??where.get(id)??0,o.b.duration-.05));t0=ac.currentTime;src.start(0,off);cur=id;
+  const me=src;src.onended=()=>{if(src!==me)return;src=null;cur=null;where.delete(id);mark();wave(id)};mark();tick()}
+const toggle=id=>{if(cur===id){halt();mark()}else play(id)};
+function tick(){if(!cur)return;wave(cur);requestAnimationFrame(tick)}
+function wave(id){const r=row(id);if(!r)return;const cv=r.querySelector('canvas'),o=bufs.get(id),w=cv.clientWidth,h=cv.clientHeight,d=devicePixelRatio||1;if(!w)return;if(cv.width!==Math.round(w*d)){cv.width=Math.round(w*d);cv.height=Math.round(h*d)}
+  const g=cv.getContext('2d');g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,w,h);if(!o){g.fillStyle='#1e1f22';g.fillRect(0,h/2-1,w,2);return}
+  const n=Math.max(8,Math.floor(w/4)),p=(id===cur?pos():where.get(id)||0)/o.b.duration;
+  for(let i=0;i<n;i++){const a=Math.floor(i*o.pk.length/n),z=Math.max(a+1,Math.floor((i+1)*o.pk.length/n));let v=0;for(let j=a;j<z;j++)if(o.pk[j]>v)v=o.pk[j];const bh=Math.max(2,v/o.top*h);g.fillStyle=(i+.5)/n<=p?'#a8d4ff':'#2f6db3';g.fillRect(i*4,(h-bh)/2,2.5,bh)}}
+const text=i=>[new Date(i.at).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}),bufs.has(i.id)&&mmss(bufs.get(i.id).b.duration),i.line].filter(Boolean).join(' · ');
+function mark(){for(const r of document.querySelectorAll('.row')){const id=r.id.slice(2),on=id===cur;r.classList.toggle('sel',id===sel);r.classList.toggle('playing',on);r.querySelector('.play').setAttribute('aria-label',`${on?'Pause':'Play'} ${r.querySelector('.name').textContent}`)}}
+function paint(id){const r=row(id),i=item(id);if(!r||!i)return;r.querySelectorAll('.rate button').forEach((b,k)=>{b.classList.toggle('is',k+1===i.stars);b.classList.toggle('in',k+1<i.stars);b.setAttribute('aria-checked',k+1===i.stars)})}
+async function rate(id,stars,note){const i=item(id);if(!i)return;if(stars!=null)i.stars=i.stars===stars?0:stars;if(note!=null)i.note=note;paint(id);board();
+  try{const r=await fetch('/audition/rate',{method:'POST',body:JSON.stringify({id,stars:i.stars,note:i.note})});if(!r.ok)throw 0;say('')}catch{say("That rating didn't save. Reload the page and rate it again")}}
+function board(){const B=$('#board');if(!B)return;const L=data.groups.map((g,k)=>{const s=g.items.filter(i=>i.stars).map(i=>i.stars);return{g,k,n:s.length,avg:s.length?s.reduce((p,q)=>p+q,0)/s.length:0}}).sort((a,b)=>b.avg-a.avg||a.k-b.k);
+  B.replaceChildren(el('h2','','Your ratings so far'),...L.map(({g,n,avg})=>{const a=el('a','b');a.href='#g-'+g.id;a.dataset.testid='board-'+g.id;const bar=el('i'),f=el('b');f.style.width=avg/5*100+'%';bar.append(f);a.append(el('span','',g.title),bar,el('span','',n?`${avg.toFixed(1)} of 5 from ${n} rated`:'Not rated yet'));return a}))}
+const seen=new IntersectionObserver(es=>{for(const e of es)if(e.isIntersecting){const id=e.target.id.slice(2);seen.unobserve(e.target);get(id).then(()=>{wave(id);const i=item(id),r=row(id);if(i&&r)r.querySelector('.line').textContent=text(i)},()=>{})}},{rootMargin:'200px'});
+function draw(){if(document.activeElement?.classList.contains('note')){stale=true;return}stale=false;const L=$('#list');
+  if(!all().length){const n=el('div','none');n.append(el('h2','','No auditions yet'),el('p','','Takes appear here as they are made'));return L.replaceChildren(n)}
+  const out=[el('section')];out[0].id='board';
+  for(const g of data.groups){const s=el('section'),h=el('h2','',g.title);h.id='g-'+g.id;s.append(h,el('p','about',g.about));
+    for(const i of g.items){const r=el('div','row');r.id='r-'+i.id;
+      const p=el('button','play');p.dataset.testid='play-'+i.id;p.innerHTML='<svg class="i" width="14" height="14" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true"><path d="M3.5 1.6v10.8a.6.6 0 0 0 .92.5l8.3-5.4a.6.6 0 0 0 0-1L4.42 1.1a.6.6 0 0 0-.92.5z"/></svg><svg class="ii" width="14" height="14" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true"><rect x="2.5" y="1.5" width="3.2" height="11" rx=".8"/><rect x="8.3" y="1.5" width="3.2" height="11" rx=".8"/></svg>';p.onclick=()=>toggle(i.id);
+      const nm=el('div','name',i.title);nm.title=i.title;const cv=el('canvas');cv.onclick=e=>{const b=cv.getBoundingClientRect(),o=bufs.get(i.id);play(i.id,o?(e.clientX-b.left)/b.width*o.b.duration:0)};
+      const rt=el('div','rate');rt.setAttribute('role','radiogroup');rt.setAttribute('aria-label','Rate '+i.title);for(let k=1;k<=5;k++){const b=el('button','',k);b.setAttribute('role','radio');b.dataset.testid=`rate-${i.id}-${k}`;b.onclick=()=>{sel=i.id;mark();rate(i.id,k)};rt.append(b)}
+      const nt=el('input','note');nt.placeholder='What do you hear';nt.maxLength=500;nt.value=i.note;nt.setAttribute('aria-label','Note on '+i.title);nt.dataset.testid='note-'+i.id;nt.onfocus=()=>{sel=i.id;mark()};nt.onchange=()=>rate(i.id,null,nt.value.trim());nt.onblur=()=>{if(stale)setTimeout(draw)};
+      const who=el('div','who');who.append(nm,el('div','line',text(i)));r.append(p,who,cv,rt,nt);s.append(r)}
+    if(!g.items.length)s.append(el('p','empty','No takes yet'));
+    out.push(s)}
+  L.replaceChildren(...out);board();for(const i of all()){paint(i.id);wave(i.id);seen.observe(row(i.id))}if(sel&&!item(sel))sel=null;mark()}
+async function load(){try{data=await(await fetch('/auditions.json')).json();draw()}catch{say("The studio isn't answering. Reload the page in a moment")}}
+addEventListener('keydown',e=>{const t=e.target;if(t.matches?.('input'))return void(e.key==='Enter'&&t.blur());if(e.metaKey||e.ctrlKey||e.altKey)return;const L=all().map(i=>i.id),k=L.indexOf(sel);
+  if(e.code==='Space'){if(t.closest?.('button,a'))return;e.preventDefault();const id=sel??L[0];if(id)toggle(id)}
+  else if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const n=L[Math.max(0,Math.min(L.length-1,k+(e.key==='ArrowDown'?1:-1)))];if(n){sel=n;mark();row(n).scrollIntoView({block:'nearest'})}}
+  else if(/^[1-5]$/.test(e.key)&&sel)rate(sel,+e.key)});
+addEventListener('resize',()=>{for(const i of all())wave(i.id)});
+new EventSource('/events').onmessage=e=>{try{if(JSON.parse(e.data).do==='auditions')load()}catch{}};
+load();
+</script></body></html>

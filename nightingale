@@ -133,6 +133,28 @@ const C: Record<string, (...x: any[]) => any> = {
     const [what, x] = a; if (!what) fail("sing fetch | who [SINGER] | scores/NAME.txt"); const w = what === "fetch" || what === "who", f = w ? "" : [what, `scores/${what}.txt`, `songs/${what}.txt`].find(p => p.endsWith(".txt") && existsSync(p)) ?? fail(`no score '${what}'`);
     const r = run([".venv/bin/python", "tools/sing.py", ...(w ? [what, ...(x ? [x] : [])] : ["write", f])]); if (!r.ok) fail(r.err); console.log(r.out); if (!w) await C.hear(basename(f, ".txt"));
   },
+  async audition() { // (open the page) | add GROUP FILE... [--line "text"] | about GROUP "Title" "what it is" | ratings | drop GROUP[/NAME]
+    const [what, ...r] = a, D = "auditions"; mkdirSync(D, { recursive: true }); const json = (f: string) => { try { return JSON.parse(read(f)); } catch { return {}; } };
+    const ping = async () => { await up(); await fetch(URL_ + "/cmd", { method: "POST", body: JSON.stringify({ do: "auditions" }) }); };
+    if (!what) { await up(); run(["open", URL_ + "/auditions"]); console.log(`auditions open at ${URL_}/auditions`); }
+    else if (what === "add") { // a take keeps its name and its rating; the same name with new sound becomes NAME-2, so a rating never moves to audio the person did not hear
+      const li = r.indexOf("--line"), line = li >= 0 ? r.splice(li, 2)[1] : undefined, g = clean(r[0] ?? fail("audition add GROUP FILE...")); if (r.length < 2) fail("audition add GROUP FILE..."); mkdirSync(`${D}/${g}`, { recursive: true });
+      for (const f0 of r.slice(1)) {
+        const f = [f0, resolve(process.env.PWD ?? ".", f0)].find(p => existsSync(p)) ?? fail(`no file ${f0}`), st = statSync(f), from = `${st.size}-${Math.round(st.mtimeMs)}`, title = basename(f).replace(/\.[a-z0-9]+$/i, "");
+        const base = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 56) || fail(`'${f0}' has no letters in its name`); let n = base, k = 1, have = false;
+        while (existsSync(`${D}/${g}/${n}.wav`)) { if (json(`${D}/${g}/${n}.json`).from === from) { have = true; break; } n = `${base}-${++k}`; }
+        if (!have) { const c = run(["ffmpeg", "-v", "error", "-y", "-i", f, "-c:a", "pcm_s24le", "-ar", "44100", `${D}/${g}/${n}.wav`]); if (!c.ok) fail(c.err); }
+        writeFileSync(`${D}/${g}/${n}.json`, JSON.stringify({ ...json(`${D}/${g}/${n}.json`), title: k > 1 ? `${title} (${k})` : title, from, ...(line === undefined ? {} : { line }) })); console.log(`${g}/${n}${have ? " (already there)" : ""}`);
+      }
+      await ping();
+    } else if (what === "about") { const g = clean(r[0] ?? fail('audition about GROUP "Title" "what it is"')); mkdirSync(`${D}/${g}`, { recursive: true }); writeFileSync(`${D}/${g}/about.txt`, `${r[1] ?? g}\n${r[2] ?? ""}`); await ping(); }
+    else if (what === "ratings") { // what the person said, best first: this is the ground truth every score has to agree with
+      const R = json(`${D}/ratings.json`), all: any[] = (await (await (await up(), fetch(URL_ + "/auditions.json"))).json()).groups;
+      for (const g of all) { const s = g.items.filter((i: any) => i.stars).map((i: any) => i.stars); console.log(`${g.title}: ${s.length ? `${(s.reduce((p: number, q: number) => p + q, 0) / s.length).toFixed(1)} of 5 from ${s.length} rated, best ${Math.max(...s)}` : "not rated"}${g.items.length - s.length ? `, ${g.items.length - s.length} waiting` : ""}`); }
+      console.log(Object.entries(R).sort((p: any, q: any) => q[1].stars - p[1].stars || p[0].localeCompare(q[0])).map(([id, v]: any) => `${v.stars || "-"}  ${id}${v.note ? `  "${v.note}"` : ""}`).join("\n") || "(nothing rated yet)");
+    } else if (what === "drop") { const [g, n] = (r[0] ?? fail("audition drop GROUP[/NAME]")).split("/"); clean(g); if (n) { clean(n); for (const e of ["wav", "json"]) rmSync(`${D}/${g}/${n}.${e}`, { force: true }); } else rmSync(`${D}/${g}`, { recursive: true, force: true }); await ping(); }
+    else fail('audition | add GROUP FILE... [--line "text"] | about GROUP "Title" "what it is" | ratings | drop GROUP[/NAME]');
+  },
   async vocal() { // SCORE | try "words" [BODY] [NOTE] | judge SET | bodies | check FILE.. | compare A B | lab ...
     const [what, ...r] = a; if (!what) fail('vocal SCORE | try "words" [BODY] [NOTE] | judge SET | bodies | check FILE | compare A B | lab ...'); const py = (f: string, ...x: string[]) => { const q = run([".venv/bin/python", f, ...x]); if (!q.ok) fail(q.err); console.log(q.out); };
     if (what === "try") { py("tools/vocal.py", "try", ...r); await C.hear("lab/try"); }

@@ -21,7 +21,7 @@ The rule for every entry: a person's ears outrank every score.
 
 ## How a test is judged
 
-1. The person listens. Their words go in the table as they said them.
+1. The person listens on the auditions page (`./nightingale audition`) and rates each take from 1, a robot, to 5, a person. `./nightingale audition ratings` prints what they said. Their words go in the table as they said them.
 2. The trained judge: can a machine tell it from a real singer it has never heard?
 3. Speech-to-text: are the words understood?
 4. Pitch against the score.

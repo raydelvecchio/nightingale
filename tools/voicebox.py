@@ -9,6 +9,9 @@ from scipy.signal import stft, istft
 SR = 44100; ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); TABLES = f"{ROOT}/scores/voice-tables.json"; HOP = 441; NG = 64; STATES = 4
 GRID = 700 * (10 ** (np.linspace(2595 * np.log10(1 + 50 / 700), 2595 * np.log10(1 + 14000 / 700), NG) / 2595) - 1)  # 64 frequencies from 50 Hz to 14 kHz, closer together where the ear is sharper
 KIN = dict(UW="OW", UH="OW", OY="OW", AA="AH", AE="EH", EY="EH", ER="AH", AO="OW", W="R", NG="N", V="DH", ZH="Z", SH="S", TH="F", HH="F", P="B", K="T", G="D", CH="JH")  # nearest relative of a sound the singers never sang
+WOB = 1.; AIR = -6.; ROUGH = .15  # flutter of each overtone (dB at 4 kHz), noise level against what was measured (dB), and how uneven the fold swings are
+SHARP = 1.3; DIP = 0.  # averaging many singers blurs each one's resonances and leaves too much noise between 1 and 5 kHz: how much to sharpen the peaks, and dB of noise to take out there
+SWAY = .025; GLOW = 2.  # how far the resonances sway inside a held sound (share of their frequency), and dB the brightness comes and goes
 _T = None
 
 
@@ -61,6 +64,9 @@ def sing(segs, lead, n, f0, loud, V, seed=1, sex=None, track=None):
         o = np.argsort(ct); ct = np.array(ct)[o]; H = np.array(H)[o]; N = np.array(N)[o]; vz = np.array(vz)[o]; sil = np.full(NG, -110.)
         ct = np.r_[ct[0] - .12, ct[0] - .06, ct, ct[-1] + .08, ct[-1] + .2]; H = np.vstack([sil, H[0] - 25, H, H[-1] - 25, sil]); N = np.vstack([sil, N[0] - 12, N, N[-1] - 12, sil]); vz = np.r_[0, vz[0], vz, vz[-1], 0]
         Eh = np.stack([np.interp(t, ct, H[:, g]) for g in range(NG)], 1); En = np.stack([np.interp(t, ct, N[:, g]) for g in range(NG)], 1); vo = np.interp(t, ct, vz)  # the mouth glides from each sound's shape to the next
+        if SHARP != 1:
+            from scipy.ndimage import gaussian_filter1d; sm = gaussian_filter1d(Eh, 6, axis=1); Eh = sm + SHARP * (Eh - sm)
+        En = En - DIP * np.exp(-.5 * (np.log2(GRID / 2400) / .8) ** 2)[None] * np.clip(vo, 0, 1)[:, None]
     else:
         k = len(track["v"]); ix = np.clip(np.round((t + 0) * 100).astype(int), 0, k - 1); Eh = track["h"][ix]; En = track["n"][ix]; vo = track["v"][ix].astype(float)
     lf = loud[np.minimum(np.arange(nf) * HOP, n - 1)]; fm = f0[np.minimum(np.arange(nf) * HOP, n - 1)]
@@ -68,13 +74,16 @@ def sing(segs, lead, n, f0, loud, V, seed=1, sex=None, track=None):
     if abs(r - 1) > 1e-3: Eh = np.stack([np.interp(gw, GRID, e) for e in Eh]); En = np.stack([np.interp(gw, GRID, e) for e in En])
     up = np.clip(np.log2(GRID / 700) / np.log2(3200 / 700), 0, 1.6); Eh = Eh + (.68 * lf[:, None] + 6 * np.log2(V["bright"] / 2800)) * up[None] + V["ring"] * 5 * np.exp(-.5 * ((GRID - 3000) / 500) ** 2)[None]  # louder is brighter: 0.68 dB of upper tone for each dB, as measured
     En = En + 6 * np.log2(max(V["breath"], .02) / .3) * np.clip(vo, 0, 1)[:, None]  # a breathier body has more air between the overtones
+    from scipy.ndimage import gaussian_filter1d as gb
+    slow = lambda sec: (lambda u: u / (u.std() + 1e-9))(gb(rng.normal(size=nf), sec * SR / HOP)); sway = 1 + SWAY * .7 * (slow(.25) + slow(.06)); Eh = np.stack([np.interp(GRID / sway[j], GRID, Eh[j]) for j in range(nf)])  # a held mouth is never still: its resonances sway a few percent
+    Eh = Eh + GLOW * .7 * (slow(.2) + slow(.05))[:, None] * up[None]  # and the brightness comes and goes: real singers move 2 to 3 dB inside one note
     Eh += lf[:, None]; En += lf[:, None] * np.clip(vo, 0, 1)[:, None]
     # overtones: sample the overtone levels at each multiple of the pitch, with the delay a real tube would give
     K = int(min(160, 13000 / max(30., np.percentile(fm, 5)))); uf = np.linspace(0, SR / 2, 513); EU = np.stack([np.interp(uf, GRID, e) for e in Eh]); PH = minphase(EU); kf = np.arange(1, K + 1)[None] * fm[:, None]
-    A = np.zeros((nf, K)); TH = np.zeros((nf, K)); wob = rng.normal(size=(nf, K)) * np.clip(kf / 4000, .15, 1.5)  # no overtone holds still: each flutters, the high ones more
+    A = np.zeros((nf, K)); TH = np.zeros((nf, K)); wob = WOB * rng.normal(size=(nf, K)) * np.clip(kf / 4000, .15, 1.5)  # no overtone holds still: each flutters, the high ones more
     for j in range(nf): A[j] = 10 ** ((np.interp(kf[j], GRID, Eh[j], right=-120) + wob[j]) / 20) * (kf[j] < 13500); TH[j] = np.interp(kf[j], uf, PH[j])
-    A *= np.clip((vo - .25) / .5, 0, 1)[:, None]; jit = 1 + V["rough"] * 1.5 * np.interp(np.arange(n), np.arange(0, n, 300), rng.normal(size=len(range(0, n, 300)))); y, cyc = _overtones(f0 * jit, A, TH, HOP)
+    A *= np.clip((vo - .25) / .5, 0, 1)[:, None]; jit = 1 + V["rough"] * ROUGH * np.interp(np.arange(n), np.arange(0, n, 300), rng.normal(size=len(range(0, n, 300)))); y, cyc = _overtones(f0 * jit, A, TH, HOP)
     # noise: shaped by the measured noise levels, and pulsing with the folds while they sound
     w = rng.normal(size=n + 2048); f, tt, X = stft(w, SR, nperseg=1024, noverlap=768); ti = np.clip(tt * SR / HOP - 1024 / HOP, 0, nf - 1); g = np.stack([np.interp(f, GRID, e, right=-120) for e in En]); gi = g[np.round(ti).astype(int)].T
-    _, z = istft(X * 10 ** (gi / 20), SR, nperseg=1024, noverlap=768); z = z[1024:1024 + n]; vs = np.interp(np.arange(n), np.arange(nf) * HOP, np.clip(vo, 0, 1)); z = z * (1 + .6 * vs * np.cos(cyc + 2.))
+    _, z = istft(X * 10 ** ((gi + AIR) / 20), SR, nperseg=1024, noverlap=768); z = z[1024:1024 + n]; vs = np.interp(np.arange(n), np.arange(nf) * HOP, np.clip(vo, 0, 1)); z = z * (1 + .6 * vs * np.cos(cyc + 2.))
     return y + z
