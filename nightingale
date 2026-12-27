@@ -85,7 +85,11 @@ const C: Record<string, (...x: any[]) => any> = {
   takes() { for (const f of readdirSync("takes").filter(f => f.endsWith(".wav"))) { const m = `takes/${f.replace(".wav", ".json")}`; const j = existsSync(m) ? JSON.parse(read(m)) : {}; console.log(f.slice(0, -4), JSON.stringify({ song: j.song, over: j.section, from_bar: j.bar, text: j.text })); } },
   take() { const s = current(), n = a[0] ?? readdirSync("takes").filter(f => f.endsWith(".wav")).sort((x, y) => statSync(`takes/${y}`).mtimeMs - statSync(`takes/${x}`).mtimeMs)[0]?.slice(0, -4) ?? fail("no recordings yet"); const r = run([".venv/bin/python", "voice.py", "take", n, field(s, "key", "A minor"), field(s, "bpm", "128"), ...(a[1] ? [a[1]] : [])]); if (!r.ok) fail(r.err); console.log(n, r.out); },
   import() { const n = clean(a[1] ?? ""); const r = run(["ffmpeg", "-v", "error", "-n", "-i", resolve(process.env.PWD ?? ".", a[0]), "-ac", "1", "-ar", "44100", `takes/${n}.wav`]); if (!r.ok) fail(r.err || "import failed"); console.log(`imported as take '${n}'`); },
-  export() { const s = current(), t = field(s, "title", s).replace(/[\/:]/g, "-"), out = `${LIB}/${t} stems`; build(s, `songs/${s}.song`, `build/${s}`, ["--stems"]); aiff(`build/${s}/mix.wav`, master(s), s); for (const m of read(`songs/${s}.song`).matchAll(/^track\s+(\S+)/gm)) aiff(`build/${s}/stems/${m[1]}.wav`, `${out}/${t} - ${m[1]}.aiff`, s, `${t} - ${m[1]}`); console.log(`${master(s)}\n${out}/`); },
+  export() { // everything a DAW needs: mix, stems, MIDI and the sounds the song uses
+    const s = current(), t = field(s, "title", s).replace(/[\/:]/g, "-"), out = `${LIB}/${t} project`, txt = read(`songs/${s}.song`); build(s, `songs/${s}.song`, `build/${s}`, ["--stems"]); aiff(`build/${s}/mix.wav`, master(s), s);
+    for (const m of txt.matchAll(/^track\s+(\S+)/gm)) aiff(`build/${s}/stems/${m[1]}.wav`, `${out}/stems/${t} - ${m[1]}.aiff`, s, `${t} - ${m[1]}`);
+    const py = (...x: string[]) => { const r = run([".venv/bin/python", "pack.py", ...x]); if (!r.ok) fail(r.err); console.log(r.out); }; py("midi", s, `${out}/midi`); const sets = [...new Set([...txt.matchAll(/^track\s+\S+\s+kit\s.*?set=(\w+)/gm)].map(m => m[1]))]; if (sets.length) py("sounds", `${out}/sounds`, ...sets); console.log(`${master(s)}\n${out}/`);
+  },
   // ---- sounds ----
   async sound() {
     const [what, ...r] = a, py = (f: string, ...x: string[]) => { const p = run([".venv/bin/python", f, ...x]); if (!p.ok) fail(p.err); console.log(p.out); };
@@ -94,8 +98,9 @@ const C: Record<string, (...x: any[]) => any> = {
     else if (what === "resample") { // sound resample TRACK SET FROM_BAR TO_BAR [PIECES]
       const s = current(), [t, set, x, y, n] = r; if (!y) fail("sound resample TRACK SET FROM_BAR TO_BAR [PIECES]"); clean(t); build(s, `songs/${s}.song`, `build/${s}`, ["--stems"]); const b = 240 / +field(s, "bpm", "128"), f = `build/${s}/bounce.wav`;
       const c = run(["ffmpeg", "-v", "error", "-y", "-ss", String((+x - 1) * b), "-to", String(+y * b), "-i", `build/${s}/stems/${t}.wav`, f]); if (!c.ok) fail(c.err); py("sounds.py", "chop", f, set, ...(n ? [n] : []));
+    } else if (what === "pack") { for (const x of r) if (!/^\w+$/.test(x)) fail(`bad set name '${x}'`); py("pack.py", "sounds", `${LIB}/Sounds`, ...r); console.log(`${LIB}/Sounds/`);
     } else if (["make", "vary", "keep", "info", "all"].includes(what)) { py("forge.py", what, ...r); if (what === "vary") await send({ do: "pads", play: true, list: readdirSync("sounds/lab").filter(f => /^n\d+-/.test(f)).sort((p, q) => parseInt(p.slice(1)) - parseInt(q.slice(1))).map(f => ({ name: f.slice(1).split("-")[0], files: [`lab/${f}`] })) }); if (what === "make" || what === "keep") await C.hear(r[0]); }
-    else fail("sound list | fetch | make | vary | keep | info | all | add | chop | resample");
+    else fail("sound list | fetch | make | vary | keep | info | all | add | chop | resample | pack");
   },
   async hear(...n: string[]) { // hear SET, SET/SOUND or a recording
     const list: any[] = [];

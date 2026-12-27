@@ -38,7 +38,7 @@ static Sect S[MAXS]; static int nS;
 static Vox V[MAXP]; static int nV;
 static float bpm = 128, swing = 50, loud = -9, mdrive = 1.2f;
 static char title[128] = "Untitled", key[32] = "";
-static int N, bars, lineno, stems;
+static int N, bars, lineno, stems; static FILE *evf;
 static double spstep;
 static char *outdir, *voxdir, *mute = "", *solo = "";
 static int *kicks, nk;
@@ -467,6 +467,7 @@ static void *render(void *arg) {
             prev = st->hz[0]; ps = st->slide;
         }
     }
+    if (evf) { pthread_mutex_lock(&mu); for (int i = 0; i < ne; i++) { const Step *q = &ev[i].st; fprintf(evf, "%s\t%.4f\t%.4f\t%.3f\t", t->name, ev[i].at / spstep, ev[i].len / spstep, q->vel); if (q->nn) for (int k = 0; k < q->nn; k++) fprintf(evf, "%s%.3f", k ? "+" : "", q->hz[k]); else fprintf(evf, "%s", !strcmp(t->kind, "vox") ? V[q->vox].id : q->art[0] ? q->art : q->open ? "open" : "hit"); fputc('\n', evf); } pthread_mutex_unlock(&mu); }
     uint32_t rs = 2463534242u + (uint32_t)ti * 7919u; int sy = !strcmp(t->kind, "synth"), vx = !strcmp(t->kind, "vox"), kt = !strcmp(t->kind, "kit"), last = -1; rs ^= (uint32_t)seed * 977u; if (!rs) rs = 1;
     float dfv = num(o, "drift", 0); if (dfv > 0) { double p1 = unit(hash((uint32_t)ti, 0, 7)) * PI2, p2 = unit(hash((uint32_t)ti, 0, 8)) * PI2; for (int i = 0; i < nb; i++) { double q = (double)i * BLK / SR; float x = (float)(sin(q * .43 + p1) * .55 + sin(q * .161 + p2) * .45); b.cut[i] *= powf(2, x * dfv); b.g[i] += x * dfv * 1.2f; } }
     for (int i = 0; i < ne; i++) { if (sy) synth(t, &b, &ev[i], &rs); else if (vx) voxhit(t, &b, &ev[i]); else if (kt) kithit(t, &b, &ev[i], &rs, &last); else drum(t, &b, &ev[i], &rs); }
@@ -539,9 +540,11 @@ int main(int c, char **v) {
     kicks = malloc(sizeof(int) * MAXE);
     for (int si = 0; si < nS; si++) for (int s = 0; s < S[si].bars * 16; s++) for (int u = 0; u < S[si].nu; u++) { const Pat *p = &P[S[si].u[u].pat]; if ((!strcmp(T[p->tr].kind, "kick") || num(&T[p->tr].o, "trigger", 0) > 0) && p->s[s % p->n].on && inbar(&S[si].u[u].o, s / 16) && !gap(&S[si].u[u].o, s) && nk < MAXE) { kicks[nk++] = hitpos(p->tr, S[si].bar * 16 + s); break; } }
     mixL = calloc((size_t)N, 8); mixR = calloc((size_t)N, 8); pthread_t th[MAXT];
+    if (stems) { char fn[1200]; snprintf(fn, sizeof fn, "%s/events.tsv", outdir); evf = fopen(fn, "w"); }
     long nc = sysconf(_SC_NPROCESSORS_ONLN); if (nc < 1) nc = 1; if (nc > nT) nc = nT; if (nc > MAXT) nc = MAXT;
     for (int i = 0; i < nc; i++) if (pthread_create(&th[i], 0, worker, 0)) { if (!i) { fprintf(stderr, "cannot start a thread\n"); return 1; } nc = i; }
     for (int i = 0; i < nc; i++) pthread_join(th[i], 0);
+    if (evf) fclose(evf);
     float *a = malloc(4 * (size_t)N), *b = malloc(4 * (size_t)N), *L = malloc(4 * (size_t)N), *R = malloc(4 * (size_t)N); float env = 0; Svf z[4] = {{0}}; Cf hc = cf(24, .7f), sc = cf(120, .7f), tc = cf(18800, .75f); Svf zt[2] = {{0}};
     for (int i = 0; i < N; i++) { // glue compression and saturation
         float l = (float)mixL[i], r = (float)mixR[i]; svf(&z[0], &hc, l, 0, &l); svf(&z[1], &hc, r, 0, &r); float side = (l - r) * .5f, mid = (l + r) * .5f; svf(&z[2], &sc, side, 0, &side); l = svf(&zt[0], &tc, mid + side, 0, 0); r = svf(&zt[1], &tc, mid - side, 0, 0); float p = l * l + r * r; env += (p > env ? .0025f : .00018f) * (p - env);
