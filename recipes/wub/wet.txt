@@ -1,0 +1,2 @@
+wet steps=6 rate=2 hp=95
+out takes=1 levels=1

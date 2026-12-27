@@ -1,0 +1,2 @@
+screech note=F4 steps=4 rate=8 bend=12 bendtime=0.12 hp=350
+out takes=1 levels=1

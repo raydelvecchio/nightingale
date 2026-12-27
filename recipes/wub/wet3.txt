@@ -1,0 +1,2 @@
+wet steps=8 rate=3 say=i-u-e hi=8000 hp=95
+out takes=1 levels=1

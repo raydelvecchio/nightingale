@@ -1,0 +1,2 @@
+screech steps=4 rate=4 bend=-7 hp=250
+out takes=1 levels=1

@@ -1,0 +1,2 @@
+zap steps=4 rate=4 hp=120
+out takes=1 levels=1

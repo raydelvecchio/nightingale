@@ -1,47 +1,66 @@
-# Half-time dubstep, 140 BPM, 104 bars = 2:58. The snare lands on beat 3.
+# Dubstep, 140 BPM, 124 bars = 3:32. The snare lands on beat 3. Two basslines, and a last drop that plays both at once.
+# Slot: where in a set does this play?
+# Rule: what is the one constraint?  Signature: which sound would people describe to a friend?
+# Put a short spoken line in the silent bar before each drop (last bar of build1, build2 and fake).
 title New Dubstep
-key E minor
+key F minor
 bpm 140
 swing 50
-seed 5
-groove 0 7 2 9 0 6 3 10 0 7 2 9 0 5 3 11
-master loud=-8 drive=1.7
+seed 9
+groove 0 4 1 6 0 4 2 6 0 4 1 6 0 3 2 7
+accent 0 -1 0 -1 0 -1 0 -1 0 -1 0 -1 0 -1 0 0
+master loud=-5.5 drive=2
 
 
-track kick kit set=nkick art=deep trigger=1 gain=-6 hum=0.03 vary=0.05
-track snare kit set=nsnare art=crack gain=-2 loose=2 rev=0.16 size=0.6
-track hat kit set=nhat art=tick gain=-6 loose=5 vary=0.5
-track open kit set=nhat art=wash gain=-8 loose=6 vary=0.4
-track sub   synth  gain=-4 wave=sine cut=400 env=0 a=0.006 s=1 r=0.05 duck=0.9 rel=0.09
-track wob   synth  gain=-4 wave=saw uni=3 det=14 cut=240 res=0.45 env=0 lfo=4 lfoamt=-3.6 s=1 r=0.03 drive=1.5 hp=95 duck=0.85 rel=0.09 width=0.7
-track growl synth  gain=-6 wave=fm fm=5 ratio=1.5 cut=700 res=0.5 env=0 lfo=2 lfoamt=-3 s=1 r=0.03 drive=1.6 hp=120 duck=0.85 rel=0.09 rev=0.06
-track pad   synth  gain=-7 wave=saw uni=7 det=20 cut=1100 env=0 a=0.5 s=1 r=0.6 hp=170 width=1 rev=0.45 size=1
-track pluck synth  gain=-5 wave=fm fm=1.4 ratio=3 cut=5000 env=0 d=0.18 s=0 r=0.15 dly=0.4 rev=0.3
-track rise  riser  gain=-6 len=8
-track boom  impact gain=-3 len=2 rev=0.2
-track crash crash  gain=-7 decay=1
+# ---- weight ----
+track kick  kit   set=nkick art=punch trigger=1 gain=-3 hum=0.02 vary=0
+track snare kit   set=nsnare art=big trigger=1 gain=0 hum=0.03 vary=0.03
+track sub   synth gain=1 wave=sine cut=300 env=0 a=0.004 s=1 r=0.03 gate=0.96 duck=0.85 rel=0.07 drive=0.3 vary=0
+track wub   kit   set=wub gain=5.5 hum=0 vary=0 duck=0.8 rel=0.06
+track wub2  kit   set=wub gain=0 hum=0 vary=0 duck=0.8 rel=0.06 hp=250
+# ---- hands ----
+track hat   kit   set=nhat art=tick gain=1 loose=2 vary=0.1 hum=0.06
+track open  kit   set=nhat art=wash gain=-1 loose=3 vary=0.1
+track sax   keys  set=sax gain=-7 hp=260 r=0.05 strum=4 drive=0.5 rev=0.12 size=0.4 duck=0.5 rel=0.08
+# ---- moments ----
+track roll  kit   set=nsnare gain=-5 loose=1 hum=0.03
+track rise  riser gain=-7 len=7
+track boom  impact gain=-3 len=2
+track crash crash gain=-3 decay=1.2
 
-pattern k1  kick  x.........x.....|x.....x...x.....
+pattern k0  kick  x...x...x...x...
+pattern k1  kick  x.........x.....|x.....x.........|x.........x.....|x.....x.....x.x.
+pattern k2  kick  x..x..x.........|x..x..x...x.....
 pattern s1  snare ........X.......
-pattern h1  hat   x.xgx.x.g.x.x.xg|x.xgx.x.g.xxx.xx
-pattern o1  open  ......o.......o.
-pattern su  sub   E1 _*7 . . E1 _*5 | G1 _*5 E1 _ . . D1 _*5
-pattern w1  wob   E2 _*7 . . . . . . . . | G2 _*5 . . . . D2 _*5
-pattern g1  growl . . . . . . . . . . E2! _ G2 _ E3~ _ | . . . . . . E2 _ . . . . . . B2! _
-pattern pd  pad   E3+G3+B3+D4 _*31 | C3+E3+G3+B3 _*15 D3+F#3+A3+C4 _*15
-pattern pl  pluck E5 . . B4 . . G4 . . . D5 . . B4 . . | E5 . . B4 . . A4 . . . G4 . . F#4 . .
-pattern r4  snare x...x...x...x...
-pattern r8  snare x.x.x.x.x.x.x.x.
-pattern r16 snare xgxgxgxgxgxgXgXX
+pattern s2  snare ........X.......|........X.......|........X.......|........X.....gX
+pattern h1  hat   x.x.x.xgx.x.x.xg|x.x.x.xgx.xgxgxx
+pattern o1  open  ..x...x...x...x.
+pattern r4  roll  crack . . . crack . . . crack . . . crack . . .
+pattern r8  roll  crack . crack . crack . crack . crack . crack . crack . crack .
+pattern r16 roll  crack crack? crack crack? crack crack? crack crack? crack! crack? crack! crack? crack! crack! crack! crack!
 pattern one rise  x...............
 pattern bm  boom  x...............
 pattern cr  crash x...............
 
-section intro  16 pd[lp=400>5000] pl[from=9] h1[from=9,gain=-10>0,swap=0.25]
-section build   8 pd[hp=100>500] pl r4[to=4,gain=-12>-6] r8[from=5,to=6,gain=-6] r16[on=7/8,gain=-4] one[on=1/8]
-section drop1a 16 k1 s1 h1[swap=0.25] o1 su w1 g1 cr[on=1/8] bm[on=1/16]
-section drop1b 16 k1 s1 h1[swap=0.25] o1 su w1[lfo=2] g1[lfo=1] cr[on=1/8]
-section break  16 pd[lp=700>8000] pl s1[from=9,gain=-6] r8[from=13,to=14,gain=-6] r16[from=15,to=15,gain=-4] one[on=9/16] cr[on=1/16]
-section drop2a  8 k1 s1 h1[swap=0.25] o1 su w1[lfo=1.333] g1 cr[on=1/8] bm[on=1/8]
-section drop2b 16 k1 s1 h1[swap=0.25] o1 su w1[lfo=2] g1[lfo=1.333] pl cr[on=1/8]
-section outro   8 k1[to=4] s1[to=4] h1[gain=0>-12,swap=0.25] pd[lp=5000>400]
+# ---- the conversation: a long wub asks, short growls answer ----
+pattern wa  wub   wub2 _*7 yoi _*3 growl2 _*3 | wub3 _*7 gun _*3 yoi _*3 | wub2 _*7 yoi _*3 growl2 _*3 | growl _*5 . . tear _*3 screech _*3 | wub2 _*7 yoi _*3 growl2 _*3 | wub4 _*7 wow _*3 yoiup _*3 | wub2 _*7 yoi _*3 growl2 _*3 | speed _*7 . . . . . . . .
+pattern wb  wub   growl2 _ . growl2 _ . growl2 _ yoi _*3 yoi _*3 | growl2 _ . growl2 _ . growl2 _ wet _*5 . . | growl2 _ . growl2 _ . growl2 _ yoi _*3 yoiup _*3 | gun _*3 tear _*3 screech _*3 gun _*3 | growl2 _ . growl2 _ . growl2 _ yoi _*3 yoi _*3 | growl2 _ . growl2 _ . growl2 _ wet3 _*7 | growl2 _ . growl2 _ . growlup _ yoi _*3 yoiup _*3 | speed _*7 . . . . . . . .
+pattern sa  sub   F1 _*7 F1 _*3 F1 _*3 | F1 _*7 . _ _ _ F1 _*3 | F1 _*7 F1 _*3 F1 _*3 | F1 _*5 . . F1 _*3 . . . . | F1 _*7 F1 _*3 F1 _*3 | F1 _*7 F1 _*3 G#1 _*3 | F1 _*7 F1 _*3 F1 _*3 | F1 _*7 . . . . . . . .
+pattern sb  sub   F1 _ . F1 _ . F1 _ F1 _*3 F1 _*3 | F1 _ . F1 _ . F1 _ F1 _*5 . . | F1 _ . F1 _ . F1 _ F1 _*3 G#1 _*3 | . . . . F1 _*3 . . . . . . . . | F1 _ . F1 _ . F1 _ F1 _*3 F1 _*3 | F1 _ . F1 _ . F1 _ F1 _*7 | F1 _ . F1 _ . G#1 _ F1 _*3 G#1 _*3 | F1 _*7 . . . . . . . .
+# drop one's wub, thinned out and laid over drop two: the double drop
+pattern wd  wub2  . . . . . . . . . . . . . . . . | wub4 _*7 . . . . . . . . | . . . . . . . . . . . . screech _*3 | . . . . . . . . . . . . . . . . | . . . . . . . . . . . . . . . . | wub4 _*7 . . . . . . . . | . . . . . . . . . . . . scream _*3 | . . . . . . . . . . . . . . . .
+
+# ---- the horn ----
+pattern sx  sax   F3! . . G#3 . . A#3 . B3 A#3 . G#3 . F3 . D#3? | F3! . . G#3 . . C4! _ . A#3 . G#3 . F3 . .
+pattern sh  sax   F3+C4+F4! . . F3+C4+F4 . . G#3+D#4+G#4! _ . . . . . . . . | .*16 | F3+C4+F4! . . F3+C4+F4 . . A#3+F4+A#4! _ . . . . . . . . | .*16
+
+section intro   16 k0[gain=-3] h1[from=5,gain=-8>0] o1[from=9] sx[from=5,lp=350>4000] bm[on=1/16]
+section build1   8 sx[to=7,hp=170>900,gain=-1>-5] r4[to=4,gain=-10>-5] r8[from=5,to=6,gain=-4] r16[on=7/8,gain=-2] one[on=1/8] k0[to=6,hp=20>250,gain=-3]
+section drop1   16 k1 s2 sa wa h1 cr[on=1/8] bm[on=1/16]
+section drop1b  16 k2 s1 sb wb h1 o1 cr[on=1/8] sh[from=9]
+section break    8 sx[lp=900>9000] k0[from=5,gain=-3] h1[from=3] bm[on=1/8]
+section build2   8 sx[to=7,hp=170>900,gain=-1>-5] r4[to=4,gain=-10>-5] r8[from=5,to=6,gain=-4] r16[on=7/8,gain=-2] one[on=1/8] k0[to=6,hp=20>250,gain=-3]
+section fake     4 k1[to=2] s2[to=2] sa[to=2] wa[to=2] h1[to=2] cr[on=1/4]
+section drop2   16 k2 s1 sb wb h1 o1 cr[on=1/8] bm[on=1/16] sh[from=9]
+section double  16 k2 s2 sb wb wd h1 o1 sh cr[on=1/8] bm[on=1/16]
+section outro   16 k0 h1 o1[to=8] s1[to=8] sx[to=8,lp=6000>300] bm[on=1/16]

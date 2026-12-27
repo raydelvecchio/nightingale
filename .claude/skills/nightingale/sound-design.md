@@ -52,6 +52,33 @@ Blend synthetic and real: a designed layer gives weight and identity, a quiet re
 - Tune the kick to the key or keep it clear of the sub notes. `duck=0.9 rel=0.12` on the sub leaves the kick room.
 - `check` shows `deep` (25-52 Hz), `body` (52-90) and `growl` (90-180) between the kicks, next to the reference.
 
+## The bass engines
+
+Wubs and growls are recipes too, in `recipes/wub/`. Eight engines share one chain (oscillator, fold, comb, vowels, filter, dirt, squash, wet), and one wobble moves all of it at once, which is what makes a bass seem to talk.
+
+| Engine | Sounds like |
+| --- | --- |
+| `wub` | the classic: round, deep, opening and closing |
+| `growl` | FM snarl with a mouth |
+| `talk` | "yoi", "wow": a saw pushed through vowels |
+| `screech` | a high metallic scream |
+| `reese` | wide, slow, dark, detuned |
+| `wet` | flanged and watery, with a small splash around it |
+| `zap` | lasers and machine guns: the pitch falls on every wobble |
+| `tear` | torn, stepped, random, crushed |
+
+    growl note=F1 steps=4 rate=3 fm=8 ratio=0.5 say=u-a-i hp=95
+    out takes=1 levels=1
+
+- **Timing**: `steps` long at `bpm` (match the song, or the wobble drifts), `rate` wobbles per beat, or a list such as `rate=1,2,4,8` that speeds up inside the note. `phase` shifts it. `shape` is wub (stays closed longer), sine, down, up, square, step (random) or hold.
+- **Source**: `note`, `osc` saw|square|sine|fm|sync, `uni` voices with `det` cents, `fm` with `ratio`, `sync`, `low` (sine underneath), `bend` semitones falling over `bendtime`, `each=1` to bend on every wobble.
+- **Mouth**: `say` is vowels such as `o-a-e`, `talk` is how much of them.
+- **Filter**: `lo` and `hi` Hz are closed and open, `res`.
+- **Dirt**: `fold`, `comb`, `dirt`, `squash`, `crunch`, `bite` (less mud, more teeth), `gate` (volume follows the wobble).
+- **Dry or wet**: `wet` 0-1, `spread` for width.
+
+Playing them: one `kit set=wub` track with `hum=0 vary=0`, one bass at a time, each held to its length (`wub2 _*7 yoi _*3 growl2 _*3`), and a `synth wave=sine` sub in the same rhythm. Let one bass ask and another answer. Make a new recipe for a new note, such as `growlup`. Give both `kick` and `snare` tracks `trigger=1` so the bass gets out of their way. If they say "more wub", raise `gate` or lower `lo`; "more teeth", raise `bite`; "too harsh", lower `hi`; "wetter", `wet` and `comb`; "more like a voice", `talk` and a wider `say`.
+
 ## Synths
 
 The `synth` track is one flexible voice (see GUIDE.md). To keep it from sounding like a preset: `vary=0.5` changes the filter on every hit, `drift=0.6` lets it wander, `wow=1` is a worn tape, `crush=14000` an old sampler, `loose=6` a hand. Detune little (`det=9`); wide supersaws date a track at once.
@@ -61,7 +88,7 @@ The `synth` track is one flexible voice (see GUIDE.md). To keep it from sounding
     track piano keys set=piano hp=170 r=0.12 drive=0.25 duck=0.55
     pattern p1 piano A3+C4+E4+G4! _ . A3+C4+E4+G4 _ .
 
-`keys` plays recorded instruments by note: `piano` (an old upright, soft and hard touch) and `vibes` (bowed vibraphone, for slow glowing chords). `r` is how long a note rings after the finger lifts, `strum` how many milliseconds the fingers land apart. Short stabs with a little `drive` are classic piano house; long notes with `rev` carry a break. Use this for anything meant to move people, and synths for weight and grit.
+`keys` plays recorded instruments by note: `piano` (an old upright, soft and hard touch) `sax` (a tenor saxophone, for riffs and horn stabs) and `vibes` (bowed vibraphone, for slow glowing chords). `r` is how long a note rings after the finger lifts, `strum` how many milliseconds the fingers land apart. Short stabs with a little `drive` are classic piano house; long notes with `rev` carry a break. Use this for anything meant to move people, and synths for weight and grit.
 
 To add one, name each note's recording after its MIDI number (`./nightingale sound add FILE SET n60`).
 

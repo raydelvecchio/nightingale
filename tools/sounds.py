@@ -51,6 +51,7 @@ def instruments():
             for n in notes:
                 for i, v in enumerate(vels): out.append((VCSL + urllib.parse.quote(folder + pattern.format(n=n, o=o, v=v)), st, f"n{NOTE[n] + 12 * (o + 2)}", i + 1, 1))
     add("piano", "Chordophones/Zithers/Upright Piano, Knight/Sustains/", "Player_vl{v}_rr1_{n}{o}.wav", (1, 2, 3, 4), ("C#", "D#", "F", "G", "A", "B"), (1, 2))
+    for n, os_ in (("A#", (1, 2, 3, 4)), ("C", (2, 3, 4, 5)), ("D", (2, 3, 4, 5)), ("E", (2, 3, 4, 5)), ("F#", (2, 3, 4)), ("G#", (1, 2, 3, 4))): add("sax", "Aerophones/Reed Aerophones/Tenor Saxophone/Non-Vibrato/", "BrettTenor_NV_Main_{n}{o}_vl{v}_rr1.wav", os_, (n,), (2, 3))
     for n, o in (("A", 2), ("E", 3), ("G", 3), ("D", 4), ("A", 4), ("E", 5)): add("vibes", "Idiophones/Struck Idiophones/Vibraphone/Bowed/", "Vibes_bowed_{n}{o}_rr1_Main.wav", (o,), (n,), (1,))
     return out
 

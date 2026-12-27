@@ -1,0 +1,2 @@
+growl steps=6 rate=1.333 hp=95
+out takes=1 levels=1

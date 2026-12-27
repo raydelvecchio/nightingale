@@ -1,0 +1,2 @@
+wub steps=8 rate=2 hp=150
+out takes=1 levels=1 clip=1

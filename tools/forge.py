@@ -10,6 +10,7 @@ import glob, os, re, shutil, sys
 import numpy as np
 from scipy.signal import butter, sosfilt, fftconvolve
 from sounds import SR, read, save
+from engines import BASE, ENGINES, play
 
 LAYER = dict(gain=0, at=0, decay=.2, hold=0, attack=.0004, hp=0, lp=0, drive=0, pan=0, curve=1, vary=1)
 KINDS = {
@@ -20,6 +21,7 @@ KINDS = {
     "pluck": dict(f=110, bright=.5, damp=.5),
     "rec": dict(src="", pitch=0, start=0, back=0),
 }
+KINDS |= {k: {**BASE, **v} for k, v in ENGINES.items()}  # the bass engines
 OUT = dict(gain=0, drive=0, clip=0, hp=0, lp=0, crush=0, room=0, size=.25, punch=0, body=0, fade=.01, takes=4, levels=3, human=.12, width=1, len=0)
 SHAPES = dict(skin=[1, 1.59, 2.14, 2.30, 2.65, 2.92, 3.16, 3.5], wood=[1, 2.57, 4.65, 6.9, 9.1], bar=[1, 2.76, 5.40, 8.93, 13.3], bell=[.5, 1, 1.19, 1.5, 2, 2.51, 2.66, 3.01, 4.1], glass=[1, 2.32, 4.25, 6.63, 9.38], can=[1, 1.47, 2.09, 2.56, 3.39, 4.08, 5.2, 6.1])
 
@@ -27,7 +29,7 @@ SHAPES = dict(skin=[1, 1.59, 2.14, 2.30, 2.65, 2.92, 3.16, 3.5], wood=[1, 2.57, 
 def parse(text):
     layers, out = [], dict(OUT)
     for i, line in enumerate(text.splitlines(), 1):
-        line = line.split("#")[0].split()
+        line = re.split(r"(?:^|\s)#", line)[0].split()  # G#1 is a note, not a comment
         if not line: continue
         kind, kv = line[0], line[1:]
         if kind != "out" and kind not in KINDS: raise ValueError(f"line {i}: layers are {', '.join(KINDS)} or out, not '{kind}'")
@@ -53,7 +55,8 @@ def layer(kind, d, hard, rng, hum):
     """One layer, mono or stereo. hard is 0-1: softer hits are duller, shorter and bend less, like a real drum."""
     j = lambda amt: 2 ** (rng.normal() * hum * amt * d["vary"])
     dec = max(.001, d["decay"] * j(.5) * (.75 + .25 * hard)); n = int((d["hold"] + dec * 7 + d["attack"]) * SR) + 64; n = min(n, SR * 8); t = np.arange(n) / SR
-    if kind == "tone":
+    if kind in ENGINES: x = play(kind, d, rng); n = len(x); t = np.arange(n) / SR
+    elif kind == "tone":
         f1 = d["to"] or d["f"]; f = d["f"] + (f1 - d["f"]) * np.minimum(1, t / (d["hold"] + dec)) + d["sweep"] * (.6 + .4 * hard) * j(.6) * np.exp(-t / max(d["drop"], 1e-4)) + d["click"] * hard * np.exp(-t / max(d["clickdrop"], 1e-4))
         ph = 2 * np.pi * np.cumsum(f * j(.03)) / SR + d["phase"] * 2 * np.pi
         if d["fm"]: ph = ph + d["fm"] * np.exp(-t / d["fmdecay"]) * np.sin(ph * d["ratio"])
@@ -94,6 +97,7 @@ def layer(kind, d, hard, rng, hum):
     if kind == "noise" and d["bursts"] > 1:  # hands never land together
         at = [0] + sorted(rng.uniform(.4, 1.3) * d["spread"] * i for i in range(1, int(d["bursts"]))); env = np.max([np.where(t >= a, np.exp(-np.maximum(0, t - a) / (dec if a == at[-1] else d["spread"] * .3)), 0) * (1 if a == at[-1] else .85) for a in at], 0)
     if kind in ("body",): env = np.minimum(1, t / max(d["attack"], 1e-5)) * np.minimum(1, (n - np.arange(n)) / 200)
+    if kind in ENGINES: env = np.minimum(1, t / .002) * np.minimum(1, (n - np.arange(n)) / 180)
     if x.ndim == 1: x = np.stack([x, x], 1)
     x = filt(x * env[:, None], d["hp"], d["lp"])
     if d["drive"]: x = np.tanh(x * (1 + 3 * d["drive"])) / np.tanh(1 + d["drive"]) * .8
@@ -153,7 +157,7 @@ def alter(text, amt, rng):
     """Nudge the numbers that shape character; leave routing and timing alone."""
     def one(m):
         k, v = m[1], float(m[2])
-        if k in ("takes", "levels", "human", "vary", "pan", "at", "partials", "bursts", "back", "len", "phase", "fade") or v == 0: return m[0]
+        if k in ("takes", "levels", "human", "vary", "pan", "at", "partials", "bursts", "back", "len", "phase", "fade", "steps", "bpm", "rate", "uni", "each") or v == 0: return m[0]
         if k == "gain": return f"gain={v + rng.normal() * 6 * amt:.3g}"
         if k == "pitch": return f"pitch={v + rng.normal() * 5 * amt:.3g}"
         return f"{k}={v * 2 ** (rng.normal() * amt * (.35 if k in ('f', 'to') else 1.3)):.4g}"

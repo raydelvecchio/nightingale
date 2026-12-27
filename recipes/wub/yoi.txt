@@ -1,0 +1,2 @@
+talk steps=4 rate=1 hp=95
+out takes=1 levels=1

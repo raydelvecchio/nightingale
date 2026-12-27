@@ -1,0 +1,2 @@
+tear steps=4 rate=8 hp=95
+out takes=1 levels=1

@@ -1,0 +1,5 @@
+# dubstep kick: a hard knock with a short, tuned low end that gets out of the way of the bass
+tone f=50 sweep=260 drop=0.016 click=2600 clickdrop=0.002 hold=0.05 decay=0.07
+noise band=2500-11000 decay=0.006 gain=-9
+rec src=kicks/tek hp=120 decay=0.05 gain=-9
+out drive=1 clip=0.5 punch=0.7 takes=2 levels=2 human=0.03

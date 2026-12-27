@@ -1,0 +1,2 @@
+growl steps=8 rate=1,2,4,8 fm=7 say=o-a-i hp=95
+out takes=1 levels=1

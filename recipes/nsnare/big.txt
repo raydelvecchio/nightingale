@@ -1,0 +1,7 @@
+# the huge dubstep snare: a pitched chest hit, a bright crack and a short room
+tone f=205 sweep=240 drop=0.01 hold=0.03 decay=0.06 gain=-3
+body f=410 shape=skin bright=0.55 decay=0.05 gain=-9
+noise band=1500-14000 hold=0.02 decay=0.11 width=0.6 gain=1
+rec src=snares/drum_snare_hard hp=350 gain=-5
+rec src=claps/hit hp=700 gain=-9
+out drive=1 clip=0.5 room=0.5 size=0.35 punch=0.7 takes=3 levels=2 human=0.05

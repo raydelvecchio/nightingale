@@ -1,0 +1,2 @@
+zap steps=8 rate=0.5 note=F1 bend=48 bendtime=0.25 gate=0.3 hp=30
+out takes=1 levels=1

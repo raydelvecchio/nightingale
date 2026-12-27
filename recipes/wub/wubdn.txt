@@ -1,0 +1,2 @@
+wub note=D#1 steps=8 rate=4 hp=150
+out takes=1 levels=1 clip=1
