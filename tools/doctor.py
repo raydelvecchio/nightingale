@@ -20,8 +20,10 @@ for f in glob.glob("recipes/*/*.txt"):
 for f in glob.glob(K + "*.md") + ["README.md", "AGENTS.md", "GUIDE.md"]:
     for l in re.findall(r"\]\((?!http)([^)#]+)\)", read(f)):
         if not os.path.exists(os.path.join(os.path.dirname(f), l)): bad.append(f"{f} links to missing {l}")
-os.makedirs("build/doctor", exist_ok=True)
-for f in glob.glob("songs/*.song") + glob.glob("starters/*.song"):
-    v = f"build/{os.path.basename(f)[:-5]}/vox"; r = subprocess.run(["bin/tt", f, "build/doctor", v], capture_output=True, text=True)
-    if r.returncode: bad.append(f"{f}: {r.stderr.strip()}")
+def song(f):
+    n = os.path.basename(f)[:-5]; out = f"build/doctor/{os.path.basename(os.path.dirname(f))}-{n}"; os.makedirs(out, exist_ok=True); r = subprocess.run(["bin/tt", f, out, f"build/{n}/vox"], capture_output=True, text=True)
+    if r.returncode: return [f"{f}: {r.stderr.strip()}"]
+    return [f"{f}: {l}" for l in r.stdout.splitlines() if l.startswith("!")] if f.startswith("starters") else []
+from concurrent.futures import ThreadPoolExecutor
+with ThreadPoolExecutor(3) as p: bad += sum(p.map(song, glob.glob("songs/*.song") + glob.glob("starters/*.song")), [])
 print("\n".join(bad) if bad else "all good: tools, docs, recipes and songs agree"); sys.exit(bool(bad))

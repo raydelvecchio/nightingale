@@ -48,3 +48,11 @@ Measured on current releases: about -3 dB of the energy below 60 Hz, a dip of 10
 ## Speed
 
 Rendering uses every core and one worker per core, so it scales down to small machines. The engine is plain C with no dependencies: `cc -O3 -ffast-math -pthread engine/tt.c -o bin/tt -lm` builds it on any Mac or Linux box. The casting voices need Apple silicon; everything else does not.
+
+## Exact levels and tone
+
+- Write `level=` on every track and `tone=` on the master. The engine measures the result and corrects it, so a new sound or filter never throws the balance off.
+- `tone` targets are medians from released drops, in dB of the whole, for 20-60, 60-120, 120-500, 500-2000, 2000-8000 and 8000-16000 Hz. They are at the top of `engine/tt.c`.
+- The correction is limited to 7 dB per band. When a band needs more, a render says so: change the sounds, for example add `drive` to a sine sub for body.
+- A song with a quiet half and a heavy half takes the tone of its melodic side; the heavy side should then win by rhythm and weight, not brightness.
+- Keep verses 5 dB under the drop. A sub left at full level in a verse is the usual reason a drop feels small.

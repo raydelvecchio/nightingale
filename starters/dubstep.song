@@ -9,7 +9,7 @@ swing 50
 seed 9
 groove 0 4 1 6 0 4 2 6 0 4 1 6 0 3 2 7
 accent 0 -1 0 -1 0 -1 0 -1 0 -1 0 -1 0 -1 0 0
-master loud=-5.5 drive=2
+master loud=-5.5 drive=2 tone=heavy
 
 
 # ---- weight ----
