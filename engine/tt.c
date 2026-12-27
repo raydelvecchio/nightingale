@@ -146,7 +146,7 @@ static void pattern(char *body, Pat *p) {
             if (strchr("| \t", *c)) continue;
             if (p->n == 1024) die("pattern too long");
             Step *s = &p->s[p->n++]; s->len = 1;
-            if (*c != '.') { s->on = 1; s->open = *c == 'o'; s->vel = *c == 'X' ? 1.2f : *c == 'g' ? .4f : .85f; if (*c == 'r') s->prob = 50; if (iskit) { const char *a = *c == 'o' ? "open" : "hit"; if (!hasart(set, a)) die("set '%s' has no '%s': name the sounds instead of x", set, a); strcpy(s->art, a); } }
+            if (*c != '.') { s->on = 1; s->open = *c == 'o'; s->vel = *c == 'X' ? 1.2f : *c == 'g' ? .4f : .85f; if (*c == 'r') s->prob = 50; if (iskit) { const char *a = get(&T[p->tr].o, "art"); if (!a) a = *c == 'o' ? "open" : "hit"; if (!hasart(set, a)) die("set '%s' has no '%s': name the sounds instead of x", set, a); strcpy(s->art, a); } }
         }
         if (!strncmp(T[p->tr].kind, "synth", 5)) for (int i = 0; i < p->n; i++) if (p->s[i].on) die("synth patterns need notes such as A2, not x");
     } else {
@@ -183,7 +183,7 @@ static void pattern(char *body, Pat *p) {
 
 static const char *TK = " gain pan hp lp drive duck rel width rev size dly dtime dfb tune decay open tone punch click snap len hum "
     "wave uni det sub cut res env fd a d s r fm ratio lfo lfoamt glide gate noise "
-    "set pitch vary loose push drift crush wow back loop trigger ";
+    "set pitch vary loose push drift crush wow back loop trigger art ";
 static void section(char *body, Sect *s) {
     for (char *t = strtok(body, " \t"); t; t = strtok(0, " \t")) {
         if (s->nu == 32) die("too many patterns in a section");
@@ -211,7 +211,6 @@ static void parse(const char *fn) {
         else if (!strcmp(w, "bpm")) { bpm = (float)atof(p); if (!(bpm >= 60 && bpm <= 220)) die("bpm must be 60-220"); }
         else if (!strcmp(w, "swing")) { swing = (float)atof(p); if (!(swing >= 50 && swing <= 75)) die("swing must be 50-75"); }
         else if (!strcmp(w, "seed")) seed = atoi(p);
-        else if (!strcmp(w, "character")) {} // used by voice.py
         else if (!strcmp(w, "groove") || !strcmp(w, "accent")) { float *g = *w == 'g' ? groove : accent; int n = 0; for (char *t = strtok(p, " \t|"); t; t = strtok(0, " \t|")) { if (n == 16) die("%s takes 16 numbers", w); g[n++] = (float)atof(t); } if (n != 16) die("%s takes 16 numbers, one per step", w); }
         else if (!strcmp(w, "master")) {
             Opts o = {0}; for (char *t = strtok(p, " \t"); t; t = strtok(0, " \t")) addkv(&o, t);
