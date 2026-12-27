@@ -85,7 +85,7 @@ def load_take(name):
         raise ValueError(f"recording '{name}' is silent")
     x = sosfiltfilt(butter(2, 80, "high", fs=SR, output="sos"), x / np.abs(x).max())
     env = np.sqrt(np.convolve(x * x, np.ones(1500) / 1500, "same") + 1e-12)  # push room noise down, but leave clean recordings alone
-    if np.percentile(env, 5) < .004 * np.percentile(env, 95): return x
+    if np.percentile(env, 5) < .004 * np.percentile(env, 95): return np.ascontiguousarray(x)
     return x * np.minimum(1, env / (2.5 * np.percentile(env, 10) + .004)) ** 2
 
 
@@ -171,6 +171,8 @@ def sing(o, text, key, bpm):
     if any(abs(a - b) > .002 for a, b in zip(src, dst)): at = (src, dst)
     if "land" in o:  # the moment in the recording that should fall on the step; what comes before is a pickup
         lead = float(np.interp(float(o["land"]) - cut / SR, src, dst)); assert 0 <= lead <= dst[-1], "land must be inside the clip"
+    sp = float(o.get("speed", 1)) if "take" in o else 1.0  # like a sampler: faster is higher, nothing is resynthesised
+    if not .4 <= sp <= 2.5: raise ValueError("speed must be 0.4 to 2.5")
     shift, tune, notes = float(o.get("shift", 0)), float(o.get("tune", .85 if "notes" in o else 0)), o.get("notes"); target = None
     if shift or tune or notes:
         f0, _, _ = analyse(x) if tune or notes else (np.zeros(1), 0, 0); v = np.flatnonzero(f0 > 0)
@@ -180,6 +182,7 @@ def sing(o, text, key, bpm):
         def target(t, f): m = 69 + 12 * np.log2(f / 440) + shift; return 440 * 2 ** ((m + (goal(t, m) - m) * tune - 69) / 12)
     fm = float(o.get("formant", 1))
     if target or at or fm != 1: x = bend(x, target, at, fm)
+    if sp != 1: x = np.interp(np.arange(int(len(x) / sp)) * sp, np.arange(len(x)), sosfiltfilt(butter(8, min(.99, .95 / sp), output="sos"), x) if sp > 1 else x); lead /= sp
     return polish(x, float(o.get("dirt", 0)), o.get("dry") == "1"), int(lead * SR)
 
 

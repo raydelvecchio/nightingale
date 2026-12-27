@@ -4,7 +4,7 @@ Best to worst: **their own voice**, **a real reader** from the people library, t
 
 ## Real people
 
-LibriVox volunteers read poems, plays and old books aloud and give the recordings to the public domain, so they can be used in a release. Real breath, real pauses, real intent.
+LibriVox volunteers read poems, plays and old books aloud and give the recordings to the public domain, so they are the easiest to release later. Any other source is fine for a prototype: note it in the song. Real breath, real pauses, real intent.
 
     ./nightingale people search "amor noche"             books and poems (add a language: english, portuguese, french...)
     ./nightingale people get ITEM                        its chapters
@@ -15,7 +15,7 @@ LibriVox volunteers read poems, plays and old books aloud and give the recording
 - Search for a **situation**: a knock at the door, a letter, a fight, a feast. Old plays, love poems and the Song of Songs are full of lines that work at 3 am.
 - Look for imperatives. "Open up", "get up", "drink" become chants.
 - Tell the person where the words come from. Some texts are sacred to people, so let them decide.
-- Credit the reader, even though nobody has to. Do not make the reader appear to say something they did not: whole phrases are fine, splicing words into new sentences is not.
+- Do not make the reader appear to say something they did not: whole phrases are fine, splicing words into new sentences is not.
 - Check the pace: a 2 second line is about a bar at 128 BPM. Take a line that fits instead of stretching one that does not.
 
 In the song, cut with `from` and `to`, leaving 0.1 to 0.2 seconds of breath in front, and give `land` the time of the word that should hit the step. What comes before it plays early, the way a singer leans into a line:
