@@ -13,7 +13,7 @@ button{cursor:pointer}button:hover{border-color:var(--soft)}:focus-visible{outli
 main{flex:1;display:flex;min-height:0;background:var(--deep);overflow-y:auto}
 #names{width:118px;flex:none;padding-top:34px}#names button{display:block;width:100%;min-height:0;border:0;border-radius:0;background:none;text-align:right;padding:0 12px;font-size:14px;overflow:hidden}#names .off{opacity:.35;text-decoration:line-through}#names .solo{color:var(--sky);font-weight:700}
 #wrap{flex:1;position:relative;cursor:pointer}canvas{display:block;width:100%}#head{position:absolute;top:0;width:2px;background:var(--ink);pointer-events:none;left:0}
-#takes{display:flex;gap:8px;overflow-x:auto;max-width:100%}#takes button{white-space:nowrap;font-size:14px}label{color:var(--soft)}label select,label input{color:var(--ink);margin-left:8px}#name{width:120px}
+#takes{display:flex;gap:8px;overflow-x:auto;max-width:100%}#takes button{flex:none;white-space:nowrap;font-size:14px}label{color:var(--soft)}label select,label input{color:var(--ink);margin-left:8px}#name{width:120px}
 #ab{display:none}#pads{display:flex;flex-wrap:wrap;gap:8px;padding:14px 24px;background:#3a1020}#pads:empty{display:none}#pads button{min-width:64px;min-height:56px;font-weight:600}#pads .lit{background:var(--sky);color:#10202c;border-color:var(--sky)}#hint{color:var(--soft);font-size:14px;width:100%}
 @media(max-width:640px){#names{width:78px}header,footer{padding:12px 16px}h1{font-size:26px}}
 </style></head><body>
@@ -53,7 +53,7 @@ function draw(){if(!info)return;document.title=info.title+' · Nightingale';$('t
  const o=$('over'),v=o.value;o.replaceChildren(new Option('nothing (free)',''),...info.sections.map(s=>new Option(s.name,s.name)));o.value=[...o.options].some(x=>x.value===v)?v:'';}
 const cmd=m=>fetch('/cmd',{method:'POST',body:JSON.stringify(m)}).then(async r=>{if(!r.ok)note((await r.json()).error)});
 const note=t=>{$('say').textContent=t};
-async function takes(){const l=await(await fetch('/takes')).json();$('takes').replaceChildren(...l.map(t=>{const b=document.createElement('button');b.textContent='▶ '+t.name;b.title=t.text||'';b.onclick=()=>{new Audio('/take/'+t.name).play()};return b}))}
+async function takes(){const l=await(await fetch('/takes')).json();$('takes').replaceChildren(...l.filter(t=>!/^(act|cast)-/.test(t.name)).map(t=>{const b=document.createElement('button');b.textContent='▶ '+t.name;b.title=t.text||'';b.onclick=()=>{new Audio('/take/'+t.name).play()};return b}))}
 function flip(){if(!alt)return;const p=pos();alt.i^=1;buf=alt.b[alt.i];$('ab').textContent=`${'AB'[alt.i]}: version ${alt.v[alt.i]}`;ver=alt.v[alt.i];if(on)start(p)}
 // ---- recording ----
 const tap=URL.createObjectURL(new Blob([`registerProcessor('tap',class extends AudioWorkletProcessor{process(i){if(i[0][0])this.port.postMessage([currentFrame,i[0][0].slice()]);return true}})`],{type:'text/javascript'}));

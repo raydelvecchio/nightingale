@@ -107,6 +107,8 @@ def fetch():
 
 def chop(path, st, pieces=None):
     x = read(path); m = np.abs(x).max(1)
+    if m.max() < 1e-3: raise ValueError("nothing plays there: that audio is silent")
+    x, m = x / m.max(), m / m.max()
     if pieces: cuts = [int(len(x) * i / int(pieces)) for i in range(int(pieces))]
     else:
         import librosa
@@ -115,6 +117,8 @@ def chop(path, st, pieces=None):
     for a, b in zip(cuts, cuts[1:]):
         if b - a < 800 or m[a:b].max() < .02: continue
         n += 1; p = clean(x[a:b], SR); save(st, f"s{n}", 1, 1, p / max(np.abs(p).max(), .05) * .8)
+    for f in glob.glob(f"sounds/{st}/s*-v1-1.wav"):
+        if int(re.search(r"/s(\d+)-", f)[1]) > n: os.remove(f)
     print(f"{n} sounds in '{st}': s1 to s{n}")
 
 
