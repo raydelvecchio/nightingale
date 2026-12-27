@@ -14,12 +14,15 @@ A mockingbird copies songs. A nightingale sings its own, all night.
 
 ## What's cool about it
 
-- **The song is a text file.** Drums, bass lines, vocals, arrangement and mix all live in one readable `.song` file. An assistant can change any detail precisely, and git gives you the history of a track like the history of code.
-- **It's fast.** A small C program plays every drum and synth and masters the result. A four-minute track renders in a couple of seconds, so you can try things mid-conversation.
-- **It knows where you are listening.** The studio page reports the bar, section, loop and markers. "Make this part darker" needs no further explanation.
-- **Your voice is an instrument.** Record an idea over the track, then have it tuned, sung by another voice with your melody and timing, or turned from a hum into a synth line.
-- **It has measuring ears.** It can measure a track you admire (tempo, energy, tonal balance) and show how far your mix is from it. It saves numbers only, never the audio.
-- **It stays on your machine.** Rendering, voices and speech recognition all run locally. Your recordings are never put in git. Your messages go to whichever assistant you use.
+- **The song is a text file.** Drums, bass lines, vocals, arrangement and mix live in one readable `.song` file. An assistant can change any detail precisely, and git gives a track a history like code.
+- **We build our own sounds.** Every kick, clap and hat is a short text recipe. Ask for "a kick like a door closing in a big house", hear eight versions, say "number 3, but drier".
+- **It's made to not sound machine-made.** Hits switch between several takes, players push and drag, patterns change as they loop. A check measures how much the track repeats and compares it with a record you love.
+- **Voices perform.** Record yourself and keep the breath and grain, or cast a character from a description and have the same person act out every line, several takes at a time.
+- **It knows where you are listening.** "Make this part darker" needs no further explanation.
+- **It's fast.** A small C engine renders and masters a four-minute track in about a second on a recent Mac.
+- **It travels.** The master keeps the bass mono and the peaks safe, and you can preview a phone, laptop, car or mono club.
+- **It leaves whenever you want.** Every render is a tagged AIFF. One command packs stems, MIDI, sounds and settings for Ableton, FL Studio or any other DAW.
+- **It stays on your machine.** Rendering, voices and speech recognition run locally. Your messages go to whichever assistant you use.
 
 ## How it works with Claude Code and other coding tools
 
@@ -31,23 +34,25 @@ There is no plugin, API key or chat window to set up. Nightingale is a folder wi
                        │ (what are you hearing) ▼
                        └────────────── studio page plays it back ──> you listen
 
-1. **It learns the studio by itself.** Claude Code loads `CLAUDE.md` when it starts in this folder. Tools that follow the `AGENTS.md` convention read that instead. Both lead to [GUIDE.md](GUIDE.md), which has the working loop, every command and the song format. For any other tool, say "read GUIDE.md first".
-2. **It acts through one command.** `./nightingale` renders, plays, loops, solos, compares versions, undoes, measures and exports.
+1. **It learns the studio by itself.** Claude Code loads `CLAUDE.md` when it starts in this folder. Tools that follow the `AGENTS.md` convention read that instead. Both lead to the skill in [.claude/skills/nightingale](.claude/skills/nightingale/SKILL.md), which teaches an agent how to produce: composing, sound design, vocals, mixing, honest critique, and a running log of your taste. [GUIDE.md](GUIDE.md) has every command and the song format. For any other tool, say "read AGENTS.md first".
+2. **It acts through one command.** `./nightingale` renders, plays, loops, solos, builds sounds, casts voices, compares versions, undoes, measures and exports.
 3. **It answers with sound.** Each change plays on the page, followed by a question or two versions to choose from.
 
 Dictation works well for the talking part: any speech-to-text app that types into your terminal will do.
 
-Things to say:
+Things to say (many more in [prompts.md](.claude/skills/nightingale/prompts.md)):
 
 - "Start a techno track called night bus."
 - "This part drags. Take the pad out and bring the hats in earlier."
 - "I just recorded something. Auto-tune it and put it in the breakdown."
 - "Give me two versions of that bass line."
-- "How does the low end compare to the reference?"
+- "Make me a hi-hat from scratch. Sandy, not metallic. Give me six."
+- "Tell me what's generic about this, worst first, then fix the worst one."
+- "Pack the drums up for Ableton."
 
 ## Setup (macOS)
 
-You need [Bun](https://bun.sh), [uv](https://docs.astral.sh/uv/) and ffmpeg. The first setup downloads about 350 MB of voice models. The first recording you analyse downloads a speech recognition model too.
+You need [Bun](https://bun.sh), [uv](https://docs.astral.sh/uv/) and ffmpeg. Setup downloads about 350 MB, including a free library of drum recordings. Speech recognition and the performing voices download on first use; the voices add about 5 GB and need Apple silicon.
 
     ./setup.sh
     ./nightingale open
@@ -61,18 +66,24 @@ The C code builds with [FTLC](https://github.com/rysana-os/ftlc) if it is instal
 | Path | What it does |
 | --- | --- |
 | `nightingale` | The command line. Each studio action is one command. |
-| `GUIDE.md` | The manual for the assistant: how to work with you, commands, song format, genre notes. |
-| `CLAUDE.md`, `AGENTS.md` | Point coding tools to the guide. |
+| `.claude/skills/nightingale/` | The skill: how to make good, original music here, and what you like. |
+| `GUIDE.md` | The reference: commands and song format. |
+| `CLAUDE.md`, `AGENTS.md` | Point coding tools to the skill and guide. |
 | `songs/` | Your tracks, one text file each. |
 | `starters/` | House, techno and dubstep tracks to begin from. |
-| `engine/tt.c` | The sound: drum and synth voices, filters, echo, reverb, ducking, mixing and mastering. |
-| `voice.py` | The vocals: speaks and sings lines, tunes recordings, moves a performance to another voice, reads melodies from humming. |
-| `listen.py` | The ears: measures reference tracks and checks a mix. |
-| `server.ts` | Connects the command line to the studio page. Only reachable from your own machine. |
-| `web/index.html` | The studio page: arrangement, playback, muting, A/B switching and recording. |
-| `refs/` | Measurements of reference tracks. |
+| `recipes/` | Our own drums and one-shots, as text. |
+| `engine/tt.c` | The engine: synths, drums, recordings, feel, effects, mixing and mastering. |
+| `forge.py` | The sound lab: builds, varies and measures recipes. |
+| `sounds.py` | The library: fetches free recordings, adds yours, chops audio into kits. |
+| `voice.py` | Vocals: trims, tunes and times recordings, reads words and melodies from them. |
+| `act.py`, `cast/` | Performed voices, and the characters cast so far. |
+| `listen.py` | The ears: measures references, repetition, bass depth and speaker playback. |
+| `pack.py` | Export: sounds, instruments, MIDI and settings for other software. |
+| `server.ts`, `web/index.html` | The studio page: arrangement, playback, auditions and recording. Only reachable from your own machine. |
+| `doctor.py` | Fails if a tool or setting is missing from the docs. |
+| `refs/` | Measurements of reference tracks. Numbers only. |
 
-`build/` (renders and saved versions), `takes/` (your recordings) and `models/` stay out of git.
+`build/` (renders and saved versions), `takes/` (recordings), `sounds/` and `models/` stay out of git, except performances a song needs.
 
 ## A song file
 
@@ -80,29 +91,28 @@ The C code builds with [FTLC](https://github.com/rysana-os/ftlc) if it is instal
     key A minor
     bpm 126
 
-    voice hook by=em_alex beats=2 notes=A2,C3 | sin dormir
-
     track kick kick  gain=-3 tune=52
     track hat  hat   gain=-6
     track bass synth gain=-6 wave=square sub=1 cut=200 duck=0.9
-    track vox  vox   gain=-3 dly=0.2
+    track conga kit  set=conga gain=-9 loose=10
 
     pattern k kick x...x...x...x...
     pattern h hat  ..o...o...o...o.
     pattern b bass . . A1 . . A1 . A1 . . C2 . . G1 A1 .
-    pattern v vox  hook .*15 | .*16
+    pattern c conga . . low? . highm . high . . low . highm%60 . high . high?/2
 
     section intro 8 k h[gain=-12>0]
-    section drop 16 k h b[lp=300>6000] v
+    section drop 16 k h b[lp=300>6000] c[swap=0.2]
 
-Sixteen steps make a bar. Square brackets sweep a setting across a section: here the hats fade in and the bass opens up. The full format is in [GUIDE.md](GUIDE.md).
+Sixteen steps make a bar. Square brackets sweep a setting across a section: here the hats fade in and the bass opens up. The congas are real recordings, played up to 10 ms loose, with one hit that lands 60% of the time and another every second bar. The full format is in [GUIDE.md](GUIDE.md).
 
 ## Good to know
 
 - The assistant can measure a track but cannot hear it. You are the ears.
-- The built-in voices are synthetic. They suit spoken and chopped club vocals better than a big sung lead.
-- To finish a track elsewhere, `./nightingale export` writes the mix and separate stems for Ableton, FL Studio or any other DAW.
+- Cast voices speak; they do not sing a big lead. Your own voice is always the better starting point.
+- `./nightingale export` makes a package of parts, not a native Ableton or FL Studio project file. `START HERE.txt` inside has the steps.
 
 ## Built with
 
-[Kokoro](https://github.com/thewh1teagle/kokoro-onnx) voices, the [WORLD](https://github.com/mmorise/World) vocoder, [librosa](https://librosa.org) and [faster-whisper](https://github.com/SYSTRAN/faster-whisper).
+[Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) through [mlx-audio](https://github.com/Blaizzy/mlx-audio), [Kokoro](https://github.com/thewh1teagle/kokoro-onnx), [Praat](https://github.com/YannickJadoul/Parselmouth) for pitch and timing, the [WORLD](https://github.com/mmorise/World) vocoder, [librosa](https://librosa.org) and [faster-whisper](https://github.com/SYSTRAN/faster-whisper).
+Recordings from the [Versilian Community Sample Library](https://github.com/sgossner/VCSL) and [Sonic Pi](https://github.com/sonic-pi-net/sonic-pi), both public domain.
