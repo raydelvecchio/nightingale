@@ -1,5 +1,5 @@
 """Real recordings for kit tracks.
-sounds.py fetch                      download the free starter library (public domain, CC0)
+sounds.py fetch [SET]                download the free starter library (public domain, CC0)
 sounds.py add FILE SET SOUND         add one recording as a playable sound
 sounds.py chop FILE SET [PIECES]     cut a recording at its hits into sounds s1, s2, ... (or PIECES equal parts)
 sounds.py list
@@ -37,6 +37,21 @@ def vcsl():
     add(I + "Guiro/", "Guiro_Hit_rr{r}_Mid.wav", "guiro", "hit", (1,), (1, 2))
     for a, f in (("fast", "Fast_rr1"), ("med", "Med_rr1"), ("slow", "Slow_rr2")): add(I + "Guiro/", f"Guiro_{f}_Mid.wav", "guiro", a, (1,), (1,))
     add(I + "Agogo Bells/", "Agogo_High_v{v}_rr1_Mid.wav", "agogo", "high", (1, 2, 3), (1,)); add(I + "Agogo Bells/", "Agogo_Low_v{v}_rr1_Mid.wav", "agogo", "low", (1, 2), (1,))
+    return out
+
+
+NOTE = {"C": 0, "C#": 1, "D": 2, "D#": 3, "E": 4, "F": 5, "F#": 6, "G": 7, "G#": 8, "A": 9, "A#": 10, "B": 11}
+
+
+def instruments():
+    """Playable recorded instruments, one sound per note, named n57 after the MIDI note. The library writes A4 (440 Hz) as A3."""
+    out = []
+    def add(st, folder, pattern, octaves, notes, vels):
+        for o in octaves:
+            for n in notes:
+                for i, v in enumerate(vels): out.append((VCSL + urllib.parse.quote(folder + pattern.format(n=n, o=o, v=v)), st, f"n{NOTE[n] + 12 * (o + 2)}", i + 1, 1))
+    add("piano", "Chordophones/Zithers/Upright Piano, Knight/Sustains/", "Player_vl{v}_rr1_{n}{o}.wav", (1, 2, 3, 4), ("C#", "D#", "F", "G", "A", "B"), (1, 2))
+    for n, o in (("A", 2), ("E", 3), ("G", 3), ("D", 4), ("A", 4), ("E", 5)): add("vibes", "Idiophones/Struck Idiophones/Vibraphone/Bowed/", "Vibes_bowed_{n}{o}_rr1_Main.wav", (o,), (n,), (1,))
     return out
 
 
@@ -81,15 +96,20 @@ def read(path):
     ch = int.from_bytes(r.stdout[22:24], "little"); return x[: len(x) // ch * ch].reshape(-1, ch)
 
 
-def fetch():
-    jobs = vcsl()
+def fetch(only=None):
+    jobs = vcsl() + instruments()
     for st, names in SPI_SETS.items():
         for n in names.split(): jobs.append((SPI + n + ".flac", st, re.sub(r"^(bd|sn|hat|loop|ambi|tabla|perc|misc|elec|vinyl)_", "", n), 1, 1))
+    if only: jobs = [j for j in jobs if j[1] == only]
+    if not jobs: raise ValueError(f"the free library has no set '{only}'")
+    play = {j[1] for j in instruments()}
     def get(j):
         for i in range(3):
             try:
-                with urllib.request.urlopen(j[0], timeout=30) as r: x, sr = sf.read(io.BytesIO(r.read()), always_2d=True)
-                return j, clean(x, sr, j[1] not in ("texture", "loops")), None
+                with urllib.request.urlopen(j[0], timeout=60) as r: x, sr = sf.read(io.BytesIO(r.read()), always_2d=True)
+                x = clean(x, sr, j[1] not in ("texture", "loops"))
+                if j[1] in play and len(x) > SR * 8: x = x[: SR * 8] * np.minimum(1, np.arange(SR * 8)[::-1] / SR / 2)[:, None]
+                return j, x, None
             except Exception as e: err = e
         return j, None, err
     with cf.ThreadPoolExecutor(16) as ex: got = list(ex.map(get, jobs))
@@ -97,9 +117,9 @@ def fetch():
     peak = {}
     for (u, st, art, v, r), x, e in got:
         if x is not None:
-            k = (st, art); peak[k] = max(peak.get(k, 0), np.abs(x).max())
+            k = (st, v if st in play else art); peak[k] = max(peak.get(k, 0), np.abs(x).max())
     for (u, st, art, v, r), x, e in got:
-        if x is not None: save(st, art, v, r, x / peak[(st, art)] * .8)
+        if x is not None: save(st, art, v, r, x / peak[(st, v if st in play else art)] * .8)
     open("sounds/README.txt", "w").write("Public domain (CC0) recordings.\nVersilian Community Sample Library: https://github.com/sgossner/VCSL\nSonic Pi samples, from freesound.org and Arovane: https://github.com/sonic-pi-net/sonic-pi/tree/dev/etc/samples\n")
     print(f"{len(got) - len(bad)} recordings ready"); [print("failed", b) for b in bad]
     if bad: sys.exit(1)

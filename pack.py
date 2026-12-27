@@ -17,7 +17,15 @@ def files(st):
     return out
 
 
-def keys(st): return {a: 36 + i for i, a in enumerate(sorted(files(st)))}
+def keys(st):
+    if all(re.fullmatch(r"n\d+", a) for a in files(st)): return {a: int(a[1:]) for a in files(st)}  # a playable instrument keeps its real notes
+    return {a: 36 + i for i, a in enumerate(sorted(files(st)))}
+
+
+def span(k, art):
+    """A drum answers one key; an instrument's note also covers its neighbours up to halfway."""
+    if not all(re.fullmatch(r"n\d+", a) for a in k): return k[art], k[art]
+    v = sorted(k.values()); i = v.index(k[art]); return (0 if i == 0 else (v[i - 1] + v[i]) // 2 + 1), (127 if i + 1 == len(v) else (v[i] + v[i + 1]) // 2)
 
 
 def sounds(out, *sets):
@@ -25,7 +33,7 @@ def sounds(out, *sets):
     for st in sets:
         d = f"{out}/{st}"; shutil.rmtree(d, ignore_errors=True); os.makedirs(d); k = keys(st); sfz = [f"// Nightingale {st}: keys " + ", ".join(f"{n}={a}" for a, n in k.items()), "<control> default_path=", "<global> loop_mode=one_shot ampeg_release=0.05 amp_veltrack=60"]; n = 0
         for art, vels in sorted(files(st).items()):
-            vs = sorted(vels); L = len(vs); sfz.append(f"<group> key={k[art]} // {art}")
+            vs = sorted(vels); L = len(vs); lo_, hi_ = span(k, art); sfz.append(f"<group> lokey={lo_} hikey={hi_} pitch_keycenter={k[art]}" + (" loop_mode=no_loop ampeg_release=0.3" if hi_ > lo_ else "") + f" // {art}")
             for i, v in enumerate(vs):
                 lo, hi = (i * 127 // L) + 1, (i + 1) * 127 // L
                 for r, (take, f) in enumerate(sorted(vels[v])):

@@ -22,13 +22,13 @@
 
 typedef struct { char k[16], v[64]; } KV;
 typedef struct { KV kv[MAXKV]; int n; } Opts;
-typedef struct { char id[32]; float *d; int n; } Vox;
+typedef struct { char id[32]; float *d; int n, lead; } Vox;
 typedef struct { char set[32], art[32]; int vel, n; float *L, *R; } Smp; // one recording: set/art-v2-1.wav
 typedef struct { char name[32], kind[16]; Opts o; int line; } Track;
 typedef struct { int nn; float hz[6]; int vox, len, slide; float vel, off; char on, open, throw_, back; int prob, every, roll; char art[32]; } Step;
 typedef struct { char name[32]; int tr, n; Step *s; } Pat;
 typedef struct { int pat; Opts o; } Use;
-typedef struct { char name[32]; int bar, bars, nu; Use u[32]; } Sect;
+typedef struct { char name[32]; int bar, bars, nu; Use u[32]; char *story; } Sect;
 typedef struct { int at, len; Step st; float from, lfo; } Ev;
 static Smp M[2048]; static int nM; static float groove[16], accent[16]; static int seed = 1;
 
@@ -106,6 +106,7 @@ static float *readwav(const char *p, int *n, int *chans) { // 16-bit 44.1k, as w
 static void loadvox(const char *id) {
     char p[1200]; snprintf(p, sizeof p, "%s/%s.wav", voxdir, id); if (nV == MAXP) die("too many voices");
     Vox *v = &V[nV++]; name(v->id, id); int c = 1; v->d = readwav(p, &v->n, &c); if (!v->d || c != 1) die("voice '%s' has not been generated", id);
+    snprintf(p, sizeof p, "%s/%s.lead", voxdir, id); FILE *f = fopen(p, "r"); if (f) { if (fscanf(f, "%d", &v->lead) != 1 || v->lead < 0) v->lead = 0; fclose(f); }
 }
 static int cmps(const void *a, const void *b) { const Smp *x = a, *y = b; int c = strcmp(x->set, y->set); if (!c) c = strcmp(x->art, y->art); return c ? c : x->vel - y->vel; }
 static void loadset(const char *set) {
@@ -124,6 +125,9 @@ static void loadset(const char *set) {
     qsort(M, (size_t)nM, sizeof(Smp), cmps); for (int i = 0; i < nM; i++) if (!strcmp(M[i].set, set)) return; die("sound set '%s' is empty", set);
 }
 static int hasart(const char *set, const char *art) { for (int i = 0; i < nM; i++) if (!strcmp(M[i].set, set) && !strcmp(M[i].art, art)) return 1; return 0; }
+// playable instruments: sounds named after their MIDI note, n57-v1-1.wav
+static int keyof_(const Smp *m) { return m->art[0] == 'n' && m->art[1] >= '0' && m->art[1] <= '9' ? atoi(m->art + 1) : 0; }
+static int haskeys(const char *set) { for (int i = 0; i < nM; i++) if (!strcmp(M[i].set, set) && keyof_(&M[i])) return 1; return 0; }
 // what can follow a note or a name: ! ? ~ ^ < %50 /4 :3 @2.5
 static void suffix(const char *q, Step *s, const char *tok) {
     while (*q) {
@@ -148,7 +152,7 @@ static void pattern(char *body, Pat *p) {
             Step *s = &p->s[p->n++]; s->len = 1;
             if (*c != '.') { s->on = 1; s->open = *c == 'o'; s->vel = *c == 'X' ? 1.2f : *c == 'g' ? .4f : .85f; if (*c == 'r') s->prob = 50; if (iskit) { const char *a = get(&T[p->tr].o, "art"); if (!a) a = *c == 'o' ? "open" : "hit"; if (!hasart(set, a)) die("set '%s' has no '%s': name the sounds instead of x", set, a); strcpy(s->art, a); } }
         }
-        if (!strncmp(T[p->tr].kind, "synth", 5)) for (int i = 0; i < p->n; i++) if (p->s[i].on) die("synth patterns need notes such as A2, not x");
+        if (!strcmp(T[p->tr].kind, "synth") || !strcmp(T[p->tr].kind, "keys")) for (int i = 0; i < p->n; i++) if (p->s[i].on) die("synth and keys patterns need notes such as A2, not x");
     } else {
         int last = -1;
         for (char *t = strtok(body, " \t|"); t; t = strtok(0, " \t|")) {
@@ -183,7 +187,7 @@ static void pattern(char *body, Pat *p) {
 
 static const char *TK = " gain pan hp lp drive duck rel width rev size dly dtime dfb tune decay open tone punch click snap len hum "
     "wave uni det sub cut res env fd a d s r fm ratio lfo lfoamt glide gate noise "
-    "set pitch vary loose push drift crush wow back loop trigger art ";
+    "set pitch vary loose push drift crush wow back loop trigger art strum ";
 static void section(char *body, Sect *s) {
     for (char *t = strtok(body, " \t"); t; t = strtok(0, " \t")) {
         if (s->nu == 32) die("too many patterns in a section");
@@ -197,6 +201,7 @@ static void section(char *body, Sect *s) {
         u->pat = findp(t); if (u->pat < 0) die("no pattern called '%s'", t);
     }
 }
+static char stn[MAXS][32], *stt[MAXS]; static int nst;
 static void parse(const char *fn) {
     FILE *f = fopen(fn, "r"); if (!f) die("cannot open %s", fn);
     static char l[16384];
@@ -222,9 +227,9 @@ static void parse(const char *fn) {
             Track *t = &T[nT]; t->line = lineno; name(t->name, strtok(p, " \t")); if (findt(t->name) >= 0) die("duplicate track '%s'", t->name);
             char *k = strtok(0, " \t"); if (!k || strlen(k) > 15) die("track needs a kind"); strcpy(t->kind, k);
             char kb[24]; snprintf(kb, sizeof kb, " %s ", k);
-            if (!strstr(" kick hat clap snare perc shaker ride crash riser down impact synth vox kit ", kb)) die("unknown track kind '%s'", k);
+            if (!strstr(" kick hat clap snare perc shaker ride crash riser down impact synth vox kit keys ", kb)) die("unknown track kind '%s'", k);
             for (char *q = strtok(0, " \t"); q; q = strtok(0, " \t")) addkv(&t->o, q);
-            known(&t->o, TK); if (!strcmp(k, "kit")) { const char *z = get(&t->o, "set"); if (!z) die("kit tracks need set=NAME"); loadset(z); } nT++;
+            known(&t->o, TK); if (!strcmp(k, "kit") || !strcmp(k, "keys")) { const char *z = get(&t->o, "set"); if (!z) die("%s tracks need set=NAME", k); loadset(z); if (*k == 'k' && k[1] == 'e' && !haskeys(z)) die("'%s' is not a playable instrument", z); } nT++;
         } else if (!strcmp(w, "pattern")) {
             if (nP == MAXP) die("too many patterns");
             Pat *q = &P[nP]; char *t = p + strcspn(p, " \t"); if (*t) *t++ = 0; t += strspn(t, " \t");
@@ -237,10 +242,14 @@ static void parse(const char *fn) {
             Sect *s = &S[nS]; char *b = p + strcspn(p, " \t"); if (*b) *b++ = 0; name(s->name, p);
             s->bars = (int)strtol(b, &b, 10); if (s->bars < 1 || s->bars > 256) die("section needs a length in bars");
             s->bar = bars; bars += s->bars; section(b, s); nS++;
+        } else if (!strcmp(w, "story")) { // story SECTION | what happens here
+            char *b = strchr(p, '|'); if (!b) die("write it as: story SECTION | what happens"); *b++ = 0; p[strcspn(p, " \t")] = 0; if (nst == MAXS) die("too many story lines");
+            name(stn[nst], p); b += strspn(b, " \t"); stt[nst++] = strdup(b);
         } else die("unknown command '%s'", w);
     }
     fclose(f);
     if (!nS) die("the song has no sections");
+    for (int k = 0; k < nst; k++) { int hit = 0; for (int i = 0; i < nS; i++) if (!strcmp(S[i].name, stn[k])) { S[i].story = stt[k]; hit = 1; } if (!hit) die("story for '%s', but there is no such section", stn[k]); }
 }
 
 // ---------- dsp ----------
@@ -369,7 +378,7 @@ static void voxhit(const Track *t, Bus *b, const Ev *e) {
     for (int i = 0; i < m; i++) {
         float x[3], g = e->st.vel * fminf(1, i / 90.f) * (i > m - 500 ? (m - i) / 500.f : 1); double w0 = sin(PI2 * .7 * i / SR) * 90; int lag[3] = {0, (int)(800 + w0), (int)(1150 - w0)};
         for (int k = 0; k < (w > 0 ? 3 : 1); k++) { float q = (i - lag[k]) * r; if (e->st.back) q = n - 1 - q; q += s0; int j = (int)floorf(q); x[k] = j >= s0 && j + 1 < v->n && j < s0 + n ? v->d[j] + (q - j) * (v->d[j + 1] - v->d[j]) : 0; }
-        put(b, e->at + i, (x[0] + (w > 0 ? x[1] * w : 0)) * g, (x[0] + (w > 0 ? x[2] * w : 0)) * g);
+        put(b, e->at - (e->st.off > 0 ? 0 : (int)(v->lead / r)) + i, (x[0] + (w > 0 ? x[1] * w : 0)) * g, (x[0] + (w > 0 ? x[2] * w : 0)) * g);
     }
 }
 // recordings: pick the take whose loudness fits the hit, and never the same one twice in a row
@@ -386,6 +395,22 @@ static void kithit(const Track *t, Bus *b, const Ev *e, uint32_t *rs, int *last)
     for (int i = 0; i < n; i++) {
         double z = q + i * r; if (loop) z = fmod(z, m->n - 2.0); if (back) z = m->n - 2 - z; int j = (int)z; if (j < 0 || j + 1 >= m->n) continue; float u = (float)(z - j), g = v * (dec > 0 ? expf(-(float)i / SR / dec) : 1) * fminf(1, (float)i / a) * (i > n - f ? (float)(n - i) / f : 1);
         put(b, e->at + i, (m->L[j] + u * (m->L[j + 1] - m->L[j])) * g, (m->R[j] + u * (m->R[j + 1] - m->R[j])) * g);
+    }
+}
+
+// a recorded instrument: nearest note, the layer that fits the touch, fingers that never land quite together
+static void keyhit(const Track *t, Bus *b, const Ev *e, uint32_t *rs) {
+    const Opts *o = &t->o; const char *set = get(o, "set"); float rel = num(o, "r", .3f) * SR, st = num(o, "strum", 9) * .001f * SR, va = num(o, "vary", .2f);
+    for (int k = 0; k < e->st.nn; k++) {
+        float hz = e->st.hz[k] * powf(2, num(o, "pitch", 0) / 12), nt = 69 + 12 * log2f(hz / 440), best = 999, v = e->st.vel * (1 + num(o, "hum", .12f) * rnd(rs)); int mx = 0, at = e->at + (k ? (int)(st * (k * .5f + fabsf(rnd(rs)))) : 0); const Smp *m = 0;
+        for (int i = 0; i < nM; i++) if (!strcmp(M[i].set, set) && M[i].vel > mx) mx = M[i].vel;
+        int want = (int)ceilf(fminf(1, v / 1.05f) * mx); if (want < 1) want = 1;
+        for (int i = 0; i < nM; i++) if (!strcmp(M[i].set, set) && keyof_(&M[i])) { float d = fabsf(keyof_(&M[i]) - nt) + 20.f * abs(M[i].vel - want); if (d < best) { best = d; m = &M[i]; } }
+        if (!m) return; double r = pow(2, (nt - keyof_(m)) / 12); int on = e->len, n = (int)((m->n - 2) / r); if (on + rel * 5 < n) n = (int)(on + rel * 5); float lz = 0, rz = 0, a = 1 - expf(-(float)PI2 * 9000 * powf(2, va * rnd(rs)) * (.5f + v * .5f) / SR);
+        for (int i = 0; i < n; i++) {
+            double z = i * r; int j = (int)z; float u = (float)(z - j), g = v * (i < on ? 1 : expf(-(i - on) / rel)) * (i > n - 400 ? (n - i) / 400.f : 1);
+            lz += a * (m->L[j] + u * (m->L[j + 1] - m->L[j]) - lz); rz += a * (m->R[j] + u * (m->R[j + 1] - m->R[j]) - rz); put(b, at + i, lz * g, rz * g);
+        }
     }
 }
 
@@ -469,7 +494,7 @@ static void *render(void *arg) {
     if (evf) { pthread_mutex_lock(&mu); for (int i = 0; i < ne; i++) { const Step *q = &ev[i].st; fprintf(evf, "%s\t%.4f\t%.4f\t%.3f\t", t->name, ev[i].at / spstep, ev[i].len / spstep, q->vel); if (q->nn) for (int k = 0; k < q->nn; k++) fprintf(evf, "%s%.3f", k ? "+" : "", q->hz[k]); else fprintf(evf, "%s", !strcmp(t->kind, "vox") ? V[q->vox].id : q->art[0] ? q->art : q->open ? "open" : "hit"); fputc('\n', evf); } pthread_mutex_unlock(&mu); }
     uint32_t rs = 2463534242u + (uint32_t)ti * 7919u; int sy = !strcmp(t->kind, "synth"), vx = !strcmp(t->kind, "vox"), kt = !strcmp(t->kind, "kit"), last = -1; rs ^= (uint32_t)seed * 977u; if (!rs) rs = 1;
     float dfv = num(o, "drift", 0); if (dfv > 0) { double p1 = unit(hash((uint32_t)ti, 0, 7)) * PI2, p2 = unit(hash((uint32_t)ti, 0, 8)) * PI2; for (int i = 0; i < nb; i++) { double q = (double)i * BLK / SR; float x = (float)(sin(q * .43 + p1) * .55 + sin(q * .161 + p2) * .45); b.cut[i] *= powf(2, x * dfv); b.g[i] += x * dfv * 1.2f; } }
-    for (int i = 0; i < ne; i++) { if (sy) synth(t, &b, &ev[i], &rs); else if (vx) voxhit(t, &b, &ev[i]); else if (kt) kithit(t, &b, &ev[i], &rs, &last); else drum(t, &b, &ev[i], &rs); }
+    for (int i = 0; i < ne; i++) { if (sy) synth(t, &b, &ev[i], &rs); else if (vx) voxhit(t, &b, &ev[i]); else if (kt) kithit(t, &b, &ev[i], &rs, &last); else if (!strcmp(t->kind, "keys")) keyhit(t, &b, &ev[i], &rs); else drum(t, &b, &ev[i], &rs); }
     float wow = num(o, "wow", 0) * .001f * SR; if (wow > 0) { // tape speed wobble
         enum { WN = 4096 }; float wl[WN] = {0}, wr[WN] = {0}; if (wow > 900) wow = 900; double q1 = unit(hash((uint32_t)ti, 1, 9)) * PI2;
         for (int i = 0; i < N; i++) { wl[i % WN] = b.L[i]; wr[i % WN] = b.R[i]; double q = (double)i / SR, d = 2 + wow * (1 + .7 * sin(q * 4.1 + q1) + .3 * sin(q * 11.7)); int k = (int)d; float u = (float)(d - k); int j = (i - k + 2 * WN) % WN, m = (j + WN - 1) % WN; b.L[i] = wl[j] + u * (wl[m] - wl[j]); b.R[i] = wr[j] + u * (wr[m] - wr[j]); }
@@ -556,7 +581,7 @@ int main(int c, char **v) {
     char fn[1200]; snprintf(fn, sizeof fn, "%s/mix.wav", outdir); wav(fn, L, R, N);
     snprintf(fn, sizeof fn, "%s/info.json", outdir); FILE *f = fopen(fn, "w"); if (!f) { fprintf(stderr, "cannot write %s\n", fn); return 1; }
     fprintf(f, "{\"title\":"); jstr(f, title); fprintf(f, ",\"key\":"); jstr(f, key); fprintf(f, ",\"bpm\":%g,\"bars\":%d,\"seconds\":%.2f,\"lufs\":%.1f,\"true_peak\":%.2f,\"sections\":[", bpm, bars, (double)N / SR, m, 20 * log10(tpk + 1e-9));
-    for (int i = 0; i < nS; i++) { fprintf(f, "%s{\"name\":", i ? "," : ""); jstr(f, S[i].name); fprintf(f, ",\"bar\":%d,\"bars\":%d}", S[i].bar, S[i].bars); }
+    for (int i = 0; i < nS; i++) { fprintf(f, "%s{\"name\":", i ? "," : ""); jstr(f, S[i].name); fprintf(f, ",\"bar\":%d,\"bars\":%d,\"story\":", S[i].bar, S[i].bars); jstr(f, S[i].story ? S[i].story : ""); fputc('}', f); }
     fprintf(f, "],\"mix\":["); for (int k = 0; k < 1000; k++) { float x = 0; for (int i = (int)((int64_t)k * N / 1000); i < (int)((int64_t)(k + 1) * N / 1000); i++) x = fmaxf(x, fabsf(L[i])); fprintf(f, "%s%.2f", k ? "," : "", x); }
     fprintf(f, "],\"tracks\":["); for (int i = 0; i < nT; i++) { fprintf(f, "%s{\"name\":", i ? "," : ""); jstr(f, T[i].name); fprintf(f, ",\"kind\":\"%s\",\"gain\":%g,\"rms\":%.1f,\"peaks\":[", T[i].kind, num(&T[i].o, "gain", 0), rmsdb[i]); for (int k = 0; k < 1000; k++) fprintf(f, "%s%.3g", k ? "," : "", peaks[i][k]); fprintf(f, "]}"); }
     fprintf(f, "]}\n"); fclose(f); printf("%s: %d bars, %d:%02d, %.1f LUFS\n", title, bars, N / SR / 60, N / SR % 60, m); return 0;
