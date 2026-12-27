@@ -91,7 +91,7 @@ def perform(syl, V, seed=1, lead=.45, puppet=None):
         """Paint one consonant starting at t; returns when it ends. nxt is the vowel it leans toward."""
         p = CON[c]; k = p["kind"]; sp = V["speed"]; vf = [f * 1. for f in VOW[nxt][0]] if nxt else list(neutral)
         if k == "h":
-            e = t + p["dur"] * sp; a, z = ix(t), ix(e); mouth(a, z, vf); asp[a:z] = 5 + 3 * V["breath"]; av[a:z] = .0; return e
+            e = t + p["dur"] * sp; a, z = ix(t), ix(e); mouth(a, z, vf); asp[a:z] = 3 + 2 * V["breath"]; av[a:z] = .0; return e
         f = list(p["F"])
         if p.get("velar"): f[1] = max(1100, min(2300, vf[1] * 1.1)); f[2] = f[1] + 550
         if k == "glide":
@@ -100,12 +100,12 @@ def perform(syl, V, seed=1, lead=.45, puppet=None):
             e = t + p["dur"] * sp; a, z = ix(t), ix(e); mouth(a, z, f, (60, 300, 400)); av[a:z] = .45 * g; nose[a:z] = 1; return e
         if k == "fric":
             e = t + p["dur"] * sp; a, z = ix(t), ix(e); mouth(a, z, f); hiss(a, z, p["hiss"], g); av[a:z] = .45 * g if p["v"] else 0
-            m = np.arange(z - a); fd = np.clip(np.minimum(m + 1, z - a - m) / (.03 * SR), 0, 1); af[a:z] *= fd; ab[a:z] *= fd; return e  # a hiss swells in and dies away, it never switches
+            m = np.arange(z - a); fd = np.clip(np.minimum(m + 1, z - a - m) / min(.03 * SR, .3 * (z - a) + 1), 0, 1); af[a:z] *= fd; ab[a:z] *= fd; return e  # a hiss swells in and dies away, it never switches
         e1 = t + p["close"] * sp; e2 = e1 + p["burst"]; e3 = e2 + p["puff"] * sp; a, b_, c_, d_ = ix(t), ix(e1), ix(e2), ix(e3)  # a stop: shut, burst, puff of air
         mouth(a, c_, f, (60, 150, 200)); av[a:b_] = .12 * g if p["v"] else 0; hs = list(p["hiss"])
         if p.get("velar"): hs[0] = f[1] * 1.15
         hiss(b_, c_, hs, g); av[b_:c_] = .3 * g if p["v"] else 0
-        if d_ > c_: mouth(c_, d_, vf); asp[c_:d_] = 6; av[c_:d_] = 0
+        if d_ > c_: mouth(c_, d_, vf); asp[c_:d_] = 3.5; av[c_:d_] = 0
         return e3
     def length(cs): return sum((CON[c].get("dur", 0) or CON[c]["close"] + CON[c]["burst"] / V["speed"] + CON[c]["puff"]) * V["speed"] for c in cs)
     notes = []

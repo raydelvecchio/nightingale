@@ -9,7 +9,8 @@ SR = 44100
 BREATH = .05; SIGH = .007; HISS = .30; FLAT = .09
 DAMP = 2.5   # open folds let the sound leak down into the lungs: the first resonance rings this much shorter while they are apart
 SKEW = 25.   # folds held closer together let each puff of air build slowly and cut it off hard, which is a firmer, brighter voice: this is how much
-SKMAX = 7.
+SKMAX = 7.   # the most lopsided a puff gets, however hard the folds press
+TIGHT = .6    # how little of the sound the walls of the mouth soak up: lower rings longer after each pulse
 DRIFT = 1.   # nothing in a throat holds still: brightness, loudness, breath and the mouth's shape wander a little all the time, even inside one held note
 AIR = .35; FIZZ = .08     # above 5 kHz a mouth is no longer a simple pipe and lets the snap of the folds straight through: without this a voice has nothing up there and sounds shut in a box
 
@@ -20,9 +21,10 @@ def sing(f0, av, oq, tilt, asp, F, B, af, ffc, fbw, ab, jitter, shimmer, seed, n
     nose 0-1 how far the passage to the nose is open (m, n, ng and the vowels beside them)."""
     n = len(f0); c = lambda x: np.ascontiguousarray(x, dtype=np.float64)
     av = _ease(c(av), 6.5, 4.5); asp = _ease(c(asp), 7., 4.5); af0, ab0 = c(af), c(ab); af = _ease(af0, 6.5, 4.5); ab = _ease(ab0, 6.5, 4.5)  # nothing a body does starts or stops like a switch
-    h = af0 + ab0; on = np.flatnonzero((h > 1e-6) & (h > .5 * maximum_filter1d(h, int(.08 * SR))))  # the tongue is already in place for a hiss before any air comes, and stays until it has died away
+    h = af0 + ab0; on = np.flatnonzero((h > 1e-6) & (h > .8 * maximum_filter1d(h, int(.08 * SR))))  # the tongue is already in place for a hiss before any air comes, and stays until it has died away
     if len(on): k = np.clip(np.searchsorted(on, np.arange(n)), 1, len(on) - 1) if len(on) > 1 else np.zeros(n, int); k = np.where(np.abs(on[k - 1] - np.arange(n)) < np.abs(on[k] - np.arange(n)), k - 1, k) if len(on) > 1 else k; ffc = c(ffc)[on[k]]; fbw = c(fbw)[on[k]]
-    return _sing(c(f0), c(av), c(oq), c(tilt), c(asp), c(F), c(B), c(af), c(ffc), c(fbw), c(ab), np.zeros(n) if nose is None else c(nose), float(jitter), float(shimmer), int(seed), BREATH, SIGH, HISS, FLAT, DAMP, AIR, FIZZ, SKEW, SKMAX, DRIFT)
+    k = av > .3 * av.max(); up = float(np.clip(np.sqrt(np.median(f0[k]) / 160), .7, 2.)) if k.any() else 1.  # a high voice makes more pulses a second, so it is louder: its consonants keep up, as they do in real singers
+    return _sing(c(f0), c(av), c(oq), c(tilt), c(asp), c(F), c(B), c(af), c(ffc), c(fbw), c(ab), np.zeros(n) if nose is None else c(nose), float(jitter), float(shimmer), int(seed), BREATH, SIGH * up, HISS * up, FLAT * up, DAMP, AIR, FIZZ, SKEW, SKMAX, DRIFT, TIGHT)
 
 
 @njit(cache=True)
@@ -41,7 +43,7 @@ def _band(f, w):
 
 
 @njit(cache=True)
-def _sing(f0, av, oq, tilt, asp, F, B, af, ffc, fbw, ab, nose, jitter, shimmer, seed, BREATH, SIGH, HISS, FLAT, DAMP, AIR, FIZZ, SKEW, SKMAX, DRIFT):
+def _sing(f0, av, oq, tilt, asp, F, B, af, ffc, fbw, ab, nose, jitter, shimmer, seed, BREATH, SIGH, HISS, FLAT, DAMP, AIR, FIZZ, SKEW, SKMAX, DRIFT, TIGHT):
     n = len(f0); K = F.shape[0]; out = np.zeros(n); np.random.seed(seed)
     ph = 0.; jit = 0.; shim = 1.; jn = 0.; sn = 0.; lp = 0.; tl = .5; dtl = 0.; flut = 0.; g = 0.; ug = 0.
     y1 = np.zeros(K); y2 = np.zeros(K); b = np.zeros(K); c = np.zeros(K); db = np.zeros(K); dc = np.zeros(K); cs = 0.; dcs = 0.; bw = 80.; dbw = 0.
@@ -55,12 +57,12 @@ def _sing(f0, av, oq, tilt, asp, F, B, af, ffc, fbw, ab, nose, jitter, shimmer, 
         if i % 8 == 0:  # where the mouth will be 8 samples on; in between it glides there, so nothing steps
             j = min(i + 8, n - 1); wt += kd * (21 * np.random.randn() - wt); wa += kd * (21 * np.random.randn() - wa); wb += kd * (21 * np.random.randn() - wb); w1 += kd * (21 * np.random.randn() - w1); w2 += kd * (21 * np.random.randn() - w2)
             for k in range(1, K):
-                nc = -np.exp(-2 * np.pi * B[k, j] / SR); nb = 2 * np.exp(-np.pi * B[k, j] / SR) * np.cos(2 * np.pi * min(F[k, j] * (1 + .012 * DRIFT * (w2 if k == 1 else -w2 if k == 2 else 0.)), SR * .45) / SR)
+                nc = -np.exp(-2 * np.pi * B[k, j] * TIGHT / SR); nb = 2 * np.exp(-np.pi * B[k, j] * TIGHT / SR) * np.cos(2 * np.pi * min(F[k, j] * (1 + .02 * DRIFT * (w2 if k == 1 else -w2 if k == 2 else 0.)), SR * .45) / SR)
                 if i == 0: b[k] = nb; c[k] = nc
                 db[k] = (nb - b[k]) / 8; dc[k] = (nc - c[k]) / 8
-            sf = max(.12, min(1., av[j] * 2.))  # a voice that is only just sounding (starting, stopping, humming behind closed lips) has soft-edged pulses, never sharp ones
-            ncs = np.cos(2 * np.pi * min(F[0, j] * (1 + .015 * DRIFT * w1), SR * .45) / SR); ntl = 1 - np.exp(-2 * np.pi * min(12000., 2 * tilt[j] * 2 ** (.2 * DRIFT * wt)) * sf / SR)
-            namp = 1 + .05 * DRIFT * wa; nbre = 2 ** (.5 * DRIFT * wb)
+            sf = max(.4, min(1., av[j] * 2.))  # a voice that is only just sounding (starting, stopping, humming behind closed lips) has soft-edged pulses, never sharp ones
+            ncs = np.cos(2 * np.pi * min(F[0, j] * (1 + .025 * DRIFT * w1), SR * .45) / SR); ntl = 1 - np.exp(-2 * np.pi * min(12000., 2 * tilt[j] * 2 ** (.4 * DRIFT * wt)) * sf / SR)
+            namp = 1 + .03 * DRIFT * wa; nbre = 2 ** (.5 * DRIFT * wb)
             if i == 0: cs = ncs; bw = B[0, 0]; tl = ntl; amp = namp; bre = nbre
             dcs = (ncs - cs) / 8; dbw = (B[0, j] - bw) / 8; dtl = (ntl - tl) / 8; damp = (namp - amp) / 8; dbre = (nbre - bre) / 8
             sk = min(SKMAX, max(2., 2 + SKEW * (.8 - oq[i]))); un = (sk + 1) / (sk / (sk + 1)) ** sk
@@ -85,7 +87,7 @@ def _sing(f0, av, oq, tilt, asp, F, B, af, ffc, fbw, ab, nose, jitter, shimmer, 
             zf = 270. + 230. * nose[i]; zc = -np.exp(-2 * np.pi * 100. / SR); zb = 2 * np.exp(-np.pi * 100. / SR) * np.cos(2 * np.pi * zf / SR); za = 1 - zb - zc
             w = (v - zb * x1 - zc * x2) / za; x2 = x1; x1 = v; v = pa * w + pb * p1 + pc * p2; p2 = p1; p1 = v
         else: x2 = x1; x1 = v; p2 = p1; p1 = v
-        w = lp * 1.6 * min(1., 4 * av[i] * av[i]) + 1.2 * br + z * av[i] * bre * (.25 + .75 * ug) * FIZZ; top = ta * (w - 2 * v1 + v2) + tb * t1 + tc * t2; v2 = v1; v1 = w; t2 = t1; t1 = top
+        w = lp * 1.6 * min(1., 4 * av[i] * av[i]) + 1.2 * br + ah * 1.8 * av[i] * bre * (.25 + .75 * ug) * FIZZ; top = ta * (w - 2 * v1 + v2) + tb * t1 + tc * t2; v2 = v1; v1 = w; t2 = t1; t1 = top
         r = np.exp(-np.pi * bw * (1 + DAMP * wide) / SR); b0 = 2 * r * cs; c0 = -r * r
         y = (1 - b0 - c0) * v + b0 * y1[0] + c0 * y2[0]; y2[0] = y1[0]; y1[0] = y; v = y
         for k in range(1, K):
