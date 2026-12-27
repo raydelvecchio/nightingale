@@ -1,0 +1,79 @@
+#!/usr/bin/env bun
+// Nightingale command line: every studio action is one command. See GUIDE.md.
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, copyFileSync, statSync, openSync } from "node:fs";
+import { basename, resolve } from "node:path";
+import { homedir } from "node:os";
+const ROOT = import.meta.dir, URL_ = "http://127.0.0.1:4141";
+process.chdir(ROOT);
+const [cmd = "help", ...a] = process.argv.slice(2);
+const fail = (m: string): never => { console.error(m); process.exit(1); };
+const run = (c: string[]) => { const p = Bun.spawnSync(c, { stdout: "pipe", stderr: "pipe" }); return { ok: p.exitCode === 0, out: p.stdout.toString().trim(), err: p.stderr.toString().trim() }; };
+const read = (p: string) => readFileSync(p, "utf8");
+const names = () => readdirSync("songs").filter(f => f.endsWith(".song")).map(f => f.slice(0, -5));
+const clean = (s: string) => /^[a-z0-9][a-z0-9_-]{0,60}$/i.test(s) ? s : fail(`bad name '${s}': use letters, numbers and dashes`);
+mkdirSync("build", { recursive: true }); mkdirSync("takes", { recursive: true });
+const current = () => existsSync("build/current") ? read("build/current") : names()[0] ?? fail("no songs yet");
+const versions = (s: string) => existsSync(`build/${s}/versions`) ? readdirSync(`build/${s}/versions`).filter(f => f.endsWith(".song")).sort() : [];
+const pad = (n: number) => String(n).padStart(3, "0");
+const field = (s: string, k: string, d: string) => read(`songs/${s}.song`).match(new RegExp(`^${k}\\s+(.+)$`, "m"))?.[1].trim() ?? d;
+
+async function up() {
+  const ping = () => fetch(URL_ + "/now").then(r => r.ok, () => false);
+  if (await ping()) return false;
+  const log = openSync("build/server.log", "a");
+  Bun.spawn(["bun", "server.ts"], { cwd: ROOT, stdio: ["ignore", log, log], detached: true } as any).unref();
+  for (let i = 0; i < 40; i++) { await Bun.sleep(100); if (await ping()) return true; }
+  return fail("the studio did not start: see build/server.log");
+}
+async function send(m: object) {
+  await up();
+  const r = await fetch(URL_ + "/cmd", { method: "POST", body: JSON.stringify(m) }); const j: any = await r.json();
+  if (!r.ok) fail(j.error); if (!j.pages) console.log("(the studio page is not open: run ./nightingale open)");
+}
+function engine() {
+  if (existsSync("bin/tt") && statSync("bin/tt").mtimeMs > statSync("engine/tt.c").mtimeMs) return;
+  mkdirSync("bin", { recursive: true }); const f = `${homedir()}/.ftlc/bin/ftlc`;
+  if (existsSync(f) && run([f, "engine/tt.c", "-o", "bin/tt"]).ok) return;
+  const c = run(["cc", "-O3", "-ffast-math", "-pthread", "engine/tt.c", "-o", "bin/tt", "-lm"]); if (!c.ok) fail(c.err);
+}
+function build(song: string, src: string, out: string, extra: string[] = []) {
+  engine(); mkdirSync(`${out}/stems`, { recursive: true }); mkdirSync(`build/${song}/vox`, { recursive: true });
+  if (/^voice\s/m.test(read(src))) { const v = run([".venv/bin/python", "voice.py", "vox", src, `build/${song}/vox`]); if (!v.ok) fail(v.err); }
+  const r = run(["bin/tt", src, out, `build/${song}/vox`, ...extra]); if (!r.ok) fail(r.err); return r.out;
+}
+async function render(song: string, note: string) {
+  if (!existsSync(`songs/${song}.song`)) fail(`no song called '${song}'. Songs: ${names().join(", ")}`);
+  const line = build(song, `songs/${song}.song`, `build/${song}`); writeFileSync("build/current", song);
+  const dir = `build/${song}/versions`; mkdirSync(dir, { recursive: true }); const vs = versions(song), last = vs.at(-1); let n = last ? parseInt(last) : 0;
+  if (!last || read(`${dir}/${last}`) !== read(`songs/${song}.song`)) { n++; copyFileSync(`songs/${song}.song`, `${dir}/${pad(n)}.song`); writeFileSync(`${dir}/${pad(n)}.txt`, note); }
+  writeFileSync(`build/${song}/version`, String(n)); console.log(`v${n}  ${line}`); await send({ do: "load", song, version: n });
+}
+const C: Record<string, () => any> = {
+  async open() { const s = current(); if (!existsSync(`build/${s}/info.json`)) await render(s, "first render"); await up(); run(["open", URL_]); console.log(`studio open at ${URL_}`); },
+  stop_server() { run(["pkill", "-f", "bun server.ts"]); },
+  songs() { for (const s of names()) console.log(s === current() ? "*" : " ", s, `${field(s, "bpm", "?")} BPM, ${field(s, "key", "?")}, ${versions(s).length} versions`); },
+  async new() { const g = a[0], s = clean(a[1] ?? ""); if (!existsSync(`starters/${g}.song`)) fail(`starters: ${readdirSync("starters").map(f => f.slice(0, -5)).join(", ")}`); if (names().includes(s)) fail(`'${s}' already exists`); copyFileSync(`starters/${g}.song`, `songs/${s}.song`); await render(s, `new ${g} track`); },
+  async use() { await render(clean(a[0] ?? ""), "opened"); },
+  async render() { await render(current(), a.join(" ") || "edit"); },
+  versions() { const s = current(); for (const v of versions(s)) console.log(`v${parseInt(v)}  ${read(`build/${s}/versions/${v.replace(".song", ".txt")}`)}`); },
+  async restore() { const s = current(), v = `build/${s}/versions/${pad(+a[0])}.song`; if (!existsSync(v)) fail(`no version ${a[0]}`); copyFileSync(v, `songs/${s}.song`); await render(s, `back to v${a[0]}`); },
+  async undo() { const s = current(), n = versions(s).length; if (n < 2) fail("nothing to undo"); a[0] = String(n - 1); await C.restore(); },
+  async ab() { const s = current(); for (const [k, v] of [["a", a[0]], ["b", a[1]]]) { const f = `build/${s}/versions/${pad(+v)}.song`; if (!existsSync(f)) fail(`no version ${v}`); build(s, f, `build/${s}/${k}`); } await send({ do: "ab", song: s, a: +a[0], b: +a[1] }); console.log(`A = v${a[0]}, B = v${a[1]}. Press X in the studio to switch.`); },
+  async now() { await up(); console.log(await (await fetch(URL_ + "/now")).text()); },
+  async play() { await send({ do: "play", at: a[0] ?? null }); },
+  async pause() { await send({ do: "pause" }); },
+  async loop() { await send({ do: "loop", from: a[0] ?? "off", to: a[1] ?? null }); },
+  async solo() { await send({ do: "mix", solo: a.join(",") }); },
+  async mute() { await send({ do: "mix", mute: a.join(",") }); },
+  async full() { await send({ do: "mix" }); },
+  async say() { await send({ do: "say", text: a.join(" ") }); },
+  check() { const s = current(); build(s, `songs/${s}.song`, `build/${s}`, ["--stems"]); const r = run([".venv/bin/python", "listen.py", "check", s, ...a]); if (!r.ok) fail(r.err); console.log(r.out); },
+  ref() { if (!a[0]) { console.log(readdirSync("refs").join("\n")); return; } const r = run([".venv/bin/python", "listen.py", "ref", resolve(process.env.PWD ?? ".", a[0]), clean(a[1] ?? "")]); if (!r.ok) fail(r.err); console.log(r.out); },
+  takes() { for (const f of readdirSync("takes").filter(f => f.endsWith(".wav"))) { const m = `takes/${f.replace(".wav", ".json")}`; const j = existsSync(m) ? JSON.parse(read(m)) : {}; console.log(f.slice(0, -4), JSON.stringify({ song: j.song, over: j.section, from_bar: j.bar, text: j.text })); } },
+  take() { const s = current(), n = a[0] ?? readdirSync("takes").filter(f => f.endsWith(".wav")).sort((x, y) => statSync(`takes/${y}`).mtimeMs - statSync(`takes/${x}`).mtimeMs)[0]?.slice(0, -4) ?? fail("no recordings yet"); const r = run([".venv/bin/python", "voice.py", "take", n, field(s, "key", "A minor"), field(s, "bpm", "128"), ...(a[1] ? [a[1]] : [])]); if (!r.ok) fail(r.err); console.log(n, r.out); },
+  import() { const n = clean(a[1] ?? ""); const r = run(["ffmpeg", "-v", "error", "-n", "-i", resolve(process.env.PWD ?? ".", a[0]), "-ac", "1", "-ar", "44100", `takes/${n}.wav`]); if (!r.ok) fail(r.err || "import failed"); console.log(`imported as take '${n}'`); },
+  export() { const s = current(), out = resolve(homedir(), "Music/Nightingale", s); mkdirSync(`${out}/stems`, { recursive: true }); build(s, `songs/${s}.song`, `build/${s}`, ["--stems"]); copyFileSync(`build/${s}/mix.wav`, `${out}/${s}.wav`); const live = new Set([...read(`songs/${s}.song`).matchAll(/^track\s+(\S+)/gm)].map(m => m[1] + ".wav")); for (const f of readdirSync(`build/${s}/stems`)) if (live.has(f)) copyFileSync(`build/${s}/stems/${f}`, `${out}/stems/${basename(f)}`); console.log(`exported to ${out}`); },
+  help() { console.log(read("GUIDE.md").split("## Commands")[1]?.split("\n## ")[0].trim()); },
+};
+if (!Object.hasOwn(C, cmd)) fail(`unknown command '${cmd}'. Try ./nightingale help`);
+await C[cmd]();

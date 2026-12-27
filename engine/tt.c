@@ -1,0 +1,473 @@
+// tt: renders a .song file to a mastered WAV. Format reference: GUIDE.md
+// usage: tt song.song out_dir vox_dir [--stems] [--mute a,b] [--solo a,b]
+#include <math.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define SR 44100
+#define BLK 32
+#define PI2 6.28318530717958647692
+#define MAXT 40
+#define MAXP 256
+#define MAXS 64
+#define MAXE 40000
+#define MAXKV 40
+
+typedef struct { char k[16], v[64]; } KV;
+typedef struct { KV kv[MAXKV]; int n; } Opts;
+typedef struct { char id[32]; float *d; int n; } Vox;
+typedef struct { char name[32], kind[16]; Opts o; int line; } Track;
+typedef struct { int nn; float hz[6]; int vox, len, slide; float vel; char on, open; } Step;
+typedef struct { char name[32]; int tr, n; Step *s; } Pat;
+typedef struct { int pat; Opts o; } Use;
+typedef struct { char name[32]; int bar, bars, nu; Use u[32]; } Sect;
+typedef struct { int at, len; Step st; float from, lfo; } Ev;
+
+static Track T[MAXT]; static int nT;
+static Pat P[MAXP]; static int nP;
+static Sect S[MAXS]; static int nS;
+static Vox V[MAXP]; static int nV;
+static float bpm = 128, swing = 50, loud = -9, mdrive = 1.2f;
+static char title[128] = "Untitled", key[32] = "";
+static int N, bars, lineno, stems;
+static double spstep;
+static char *outdir, *voxdir, *mute = "", *solo = "";
+static int *kicks, nk;
+static double *mixL, *mixR;
+static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+static float peaks[MAXT][1000]; static float rmsdb[MAXT];
+
+static void die(const char *f, ...) {
+    va_list a; va_start(a, f);
+    fprintf(stderr, "line %d: ", lineno); vfprintf(stderr, f, a); fputc('\n', stderr);
+    va_end(a); exit(1);
+}
+
+// ---------- parsing ----------
+static const char *get(const Opts *o, const char *k) {
+    for (int i = o->n - 1; i >= 0; i--) if (!strcmp(o->kv[i].k, k)) return o->kv[i].v;
+    return 0;
+}
+static float num(const Opts *o, const char *k, float d) { const char *v = get(o, k); return v ? (float)atof(v) : d; }
+static void addkv(Opts *o, const char *s) {
+    const char *e = strchr(s, '=');
+    if (!e || e == s) die("expected key=value, got '%s'", s);
+    if (o->n == MAXKV) die("too many settings");
+    if (e - s > 15 || strlen(e + 1) > 63) die("setting too long: '%s'", s);
+    KV *k = &o->kv[o->n++];
+    memcpy(k->k, s, (size_t)(e - s)); k->k[e - s] = 0; strcpy(k->v, e + 1);
+}
+static void known(const Opts *o, const char *list) {
+    char b[24];
+    for (int i = 0; i < o->n; i++) { snprintf(b, sizeof b, " %s ", o->kv[i].k); if (!strstr(list, b)) die("unknown setting '%s'", o->kv[i].k); }
+}
+static float notehz(const char *s, const char **end) {
+    static const int sem[7] = {9, 11, 0, 2, 4, 5, 7};
+    if (*s < 'A' || *s > 'G') return 0;
+    int n = sem[*s++ - 'A'];
+    if (*s == '#') n++, s++; else if (*s == 'b') n--, s++;
+    if (*s < '0' || *s > '8') return 0;
+    int oct = *s++ - '0';
+    if (end) *end = s;
+    return 440.f * powf(2, (float)(n + 12 * (oct + 1) - 69) / 12.f);
+}
+static int findt(const char *n) { for (int i = 0; i < nT; i++) if (!strcmp(T[i].name, n)) return i; return -1; }
+static int findp(const char *n) { for (int i = 0; i < nP; i++) if (!strcmp(P[i].name, n)) return i; return -1; }
+static int findv(const char *n) { for (int i = 0; i < nV; i++) if (!strcmp(V[i].id, n)) return i; return -1; }
+static void name(char *d, const char *s) { if (!s) die("missing name"); if (strlen(s) > 31) die("name too long: %s", s); strcpy(d, s); }
+
+static void loadvox(const char *id) {
+    char p[1024]; snprintf(p, sizeof p, "%s/%s.wav", voxdir, id);
+    if (nV == MAXP) die("too many voices");
+    Vox *v = &V[nV++]; name(v->id, id);
+    FILE *f = fopen(p, "rb"); if (!f) die("voice '%s' has not been generated", id);
+    fseek(f, 0, SEEK_END); long z = ftell(f); rewind(f);
+    unsigned char *b = malloc((size_t)z + 1);
+    if (z < 44 || fread(b, 1, (size_t)z, f) != (size_t)z) die("voice '%s' is unreadable", id);
+    fclose(f);
+    long q = 12;                                   // 16-bit mono 44.1k, written by voice.py
+    while (q + 8 <= z) {
+        uint32_t c; memcpy(&c, b + q + 4, 4);
+        if (!memcmp(b + q, "data", 4)) {
+            if (q + 8 + (long)c > z) c = (uint32_t)(z - q - 8);
+            v->n = (int)(c / 2); v->d = malloc(sizeof(float) * (size_t)(v->n + 1));
+            for (int i = 0; i < v->n; i++) { int16_t x; memcpy(&x, b + q + 8 + 2 * i, 2); v->d[i] = x / 32768.f; }
+            break;
+        }
+        q += 8 + (long)c + (c & 1);
+    }
+    free(b); if (!v->d) die("voice '%s' has no audio", id);
+}
+
+static void pattern(char *body, Pat *p) {
+    p->s = calloc(1024, sizeof(Step)); p->n = 0;
+    int isvox = !strcmp(T[p->tr].kind, "vox"), grid = !isvox;
+    for (char *c = body; *c; c++) if (!strchr("xXgo.| \t", *c)) grid = 0;
+    if (grid) {
+        for (char *c = body; *c; c++) {
+            if (strchr("| \t", *c)) continue;
+            if (p->n == 1024) die("pattern too long");
+            Step *s = &p->s[p->n++]; s->len = 1;
+            if (*c != '.') { s->on = 1; s->open = *c == 'o'; s->vel = *c == 'X' ? 1.2f : *c == 'g' ? .4f : .85f; }
+        }
+        if (!strncmp(T[p->tr].kind, "synth", 5)) for (int i = 0; i < p->n; i++) if (p->s[i].on) die("synth patterns need notes such as A2, not x");
+    } else {
+        int last = -1;
+        for (char *t = strtok(body, " \t|"); t; t = strtok(0, " \t|")) {
+            int rep = 1; char *m = strrchr(t, '*');
+            if (m && m != t) { rep = atoi(m + 1); *m = 0; if (rep < 1) die("bad repeat"); }
+            while (rep--) {
+                if (p->n == 1024) die("pattern longer than 64 bars");
+                Step *s = &p->s[p->n]; s->len = 1;
+                if (!strcmp(t, "_")) { if (last >= 0) p->s[last].len = p->n - last + 1; }
+                else if (!strcmp(t, ".")) last = -1;
+                else if (isvox) {
+                    char id[64]; snprintf(id, sizeof id, "%s", t);
+                    s->vel = .9f; size_t l = strlen(id);
+                    if (l && id[l - 1] == '!') { id[l - 1] = 0; s->vel = 1.1f; }
+                    s->vox = findv(id); if (s->vox < 0) die("no voice line called '%s'", id);
+                    s->on = 1; last = p->n;
+                } else {
+                    const char *q = t; s->vel = .85f;
+                    while (*q) {
+                        float h = notehz(q, &q);
+                        if (h <= 0) die("bad note '%s' (use A2, C#3, A2+C3+E3, . or _)", t);
+                        if (s->nn == 6) die("max 6 notes in a chord");
+                        s->hz[s->nn++] = h;
+                        if (*q == '+') { q++; continue; }
+                        while (*q) { if (*q == '!') s->vel = 1.15f; else if (*q == '~') s->slide = 1; else if (*q == '?') s->vel = .5f; else die("bad note '%s'", t); q++; }
+                    }
+                    s->on = 1; last = p->n;
+                }
+                p->n++;
+            }
+        }
+    }
+    if (!p->n || p->n % 4) die("pattern '%s' has %d steps; use a multiple of 16 (one bar)", p->name, p->n);
+}
+
+static const char *TK = " gain pan hp lp drive duck rel width rev size dly dtime dfb tune decay open tone punch click snap len hum "
+    "wave uni det sub cut res env fd a d s r fm ratio lfo lfoamt glide gate noise ";
+static void section(char *body, Sect *s) {
+    for (char *t = strtok(body, " \t"); t; t = strtok(0, " \t")) {
+        if (s->nu == 32) die("too many patterns in a section");
+        Use *u = &s->u[s->nu++]; char *b = strchr(t, '[');
+        if (b) {
+            char *e = strrchr(b, ']'); if (!e) die("missing ] (no spaces inside [ ])");
+            *b++ = 0; *e = 0;
+            while (b && *b) { char *c = strchr(b, ','); if (c) *c++ = 0; addkv(&u->o, b); b = c; }
+            known(&u->o, " gain lp hp cut rev dly lfo on from to ");
+        }
+        u->pat = findp(t); if (u->pat < 0) die("no pattern called '%s'", t);
+    }
+}
+static void parse(const char *fn) {
+    FILE *f = fopen(fn, "r"); if (!f) die("cannot open %s", fn);
+    static char l[16384];
+    while (fgets(l, sizeof l, f)) {
+        lineno++;
+        if (!strchr(l, '\n') && !feof(f)) die("line too long");
+        l[strcspn(l, "\r\n")] = 0;
+        char *p = l + strspn(l, " \t"); if (!*p || *p == '#') continue;
+        char *w = p; p += strcspn(p, " \t"); if (*p) *p++ = 0; p += strspn(p, " \t");
+        if (!strcmp(w, "title")) snprintf(title, sizeof title, "%s", p);
+        else if (!strcmp(w, "key")) snprintf(key, sizeof key, "%s", p);
+        else if (!strcmp(w, "bpm")) { bpm = (float)atof(p); if (!(bpm >= 60 && bpm <= 220)) die("bpm must be 60-220"); }
+        else if (!strcmp(w, "swing")) { swing = (float)atof(p); if (!(swing >= 50 && swing <= 75)) die("swing must be 50-75"); }
+        else if (!strcmp(w, "master")) {
+            Opts o = {0}; for (char *t = strtok(p, " \t"); t; t = strtok(0, " \t")) addkv(&o, t);
+            known(&o, " loud drive "); loud = num(&o, "loud", loud); mdrive = num(&o, "drive", mdrive);
+            if (!(loud >= -24 && loud <= -5)) die("loud must be -24 to -5"); if (!(mdrive >= .1f && mdrive <= 6)) die("drive must be 0.1-6");
+        } else if (!strcmp(w, "voice")) { char *t = strtok(p, " \t"); if (!t) die("voice needs a name"); if (findv(t) >= 0) die("duplicate voice '%s'", t); loadvox(t); }
+        else if (!strcmp(w, "track")) {
+            if (nT == MAXT) die("too many tracks");
+            Track *t = &T[nT]; t->line = lineno; name(t->name, strtok(p, " \t")); if (findt(t->name) >= 0) die("duplicate track '%s'", t->name);
+            char *k = strtok(0, " \t"); if (!k || strlen(k) > 15) die("track needs a kind"); strcpy(t->kind, k);
+            char kb[24]; snprintf(kb, sizeof kb, " %s ", k);
+            if (!strstr(" kick hat clap snare perc shaker ride crash riser down impact synth vox ", kb)) die("unknown track kind '%s'", k);
+            for (char *q = strtok(0, " \t"); q; q = strtok(0, " \t")) addkv(&t->o, q);
+            known(&t->o, TK); nT++;
+        } else if (!strcmp(w, "pattern")) {
+            if (nP == MAXP) die("too many patterns");
+            Pat *q = &P[nP]; char *t = p + strcspn(p, " \t"); if (*t) *t++ = 0; t += strspn(t, " \t");
+            char *b = t + strcspn(t, " \t"); if (*b) *b++ = 0;
+            name(q->name, p); if (findp(p) >= 0) die("duplicate pattern '%s'", p);
+            q->tr = findt(t); if (q->tr < 0) die("no track called '%s'", t);
+            pattern(b, q); nP++;
+        } else if (!strcmp(w, "section")) {
+            if (nS == MAXS) die("too many sections");
+            Sect *s = &S[nS]; char *b = p + strcspn(p, " \t"); if (*b) *b++ = 0; name(s->name, p);
+            s->bars = (int)strtol(b, &b, 10); if (s->bars < 1 || s->bars > 256) die("section needs a length in bars");
+            s->bar = bars; bars += s->bars; section(b, s); nS++;
+        } else die("unknown command '%s'", w);
+    }
+    fclose(f);
+    if (!nS) die("the song has no sections");
+}
+
+// ---------- dsp ----------
+typedef struct { float a, b; } Svf;
+typedef struct { float g, k, a1, a2, a3; } Cf;
+static Cf cf(float hz, float q) {
+    Cf c; if (hz > 20000) hz = 20000; if (hz < 10) hz = 10;
+    c.g = tanf((float)(PI2 / 2) * hz / SR); c.k = 1 / q; c.a1 = 1 / (1 + c.g * (c.g + c.k)); c.a2 = c.g * c.a1; c.a3 = c.g * c.a2; return c;
+}
+// lp, bp and hp from one tick
+static inline float svf(Svf *s, const Cf *c, float x, float *bp, float *hp) {
+    float v3 = x - s->b, v1 = c->a1 * s->a + c->a2 * v3, v2 = s->b + c->a2 * s->a + c->a3 * v3;
+    s->a = 2 * v1 - s->a; s->b = 2 * v2 - s->b;
+    if (bp) *bp = v1; if (hp) *hp = x - c->k * v1 - v2;
+    return v2;
+}
+static inline float rnd(uint32_t *s) { *s ^= *s << 13; *s ^= *s >> 17; *s ^= *s << 5; return (float)(int32_t)*s * 4.6566e-10f; }
+static inline float blep(float t, float dt) {
+    if (t < dt) { t /= dt; return t + t - t * t - 1; }
+    if (t > 1 - dt) { t = (t - 1) / dt; return t * t + t + t + 1; }
+    return 0;
+}
+typedef struct { float *L, *R, *g, *lp, *hp, *cut, *rev, *dly; } Bus;
+static inline void put(Bus *b, int i, float l, float r) { if (i >= 0 && i < N) { b->L[i] += l; b->R[i] += r; } }
+
+static void drum(const Track *t, Bus *b, const Ev *e, uint32_t *rs) {
+    const Opts *o = &t->o; const char *k = t->kind; int at = e->at; float v = e->st.vel;
+    float tune = e->st.nn ? e->st.hz[0] : num(o, "tune", 0), hum = num(o, "hum", .08f); v *= 1 + hum * rnd(rs);
+    if (!strcmp(k, "kick")) {
+        float f0 = tune > 0 ? tune : 50, dec = num(o, "decay", .28f), pu = num(o, "punch", 1), cl = num(o, "click", .3f), sn = num(o, "snap", .028f);
+        int n = (int)((dec * 5 + .05f) * SR); double ph = 0; Svf z = {0}; Cf c = cf(3500, .7f);
+        for (int i = 0; i < n; i++) {
+            float x = (float)i / SR; ph += (f0 + pu * (150 * expf(-x / sn) + 900 * expf(-x / .0035f))) / SR;
+            float am = x < .06f ? 1 : expf(-(x - .06f) / dec), h; svf(&z, &c, rnd(rs), 0, &h);
+            float y = sinf((float)(PI2 * (ph - floor(ph)))) * am + h * cl * expf(-x / .004f);
+            float fade = i < 20 ? i / 20.f : i > n - 400 ? (n - i) / 400.f : 1; y = tanhf(1.5f * y) * v * fade * .9f; put(b, at + i, y, y);
+        }
+    } else if (!strcmp(k, "hat") || !strcmp(k, "ride") || !strcmp(k, "crash") || !strcmp(k, "shaker")) {
+        static const float ra[6] = {205.3f, 304.4f, 369.6f, 522.7f, 540, 800};
+        int hat = *k == 'h', sh = *k == 's', cr = *k == 'c';
+        float dec = e->st.open ? num(o, "open", .16f) : num(o, "decay", hat ? .028f : sh ? .035f : cr ? .9f : .3f);
+        float tone = num(o, "tone", hat ? 8000 : sh ? 6000 : cr ? 4500 : 5500), mt = num(o, "snap", sh ? 0 : hat ? .45f : .5f), tr = tune > 0 ? tune : 1, w = num(o, "width", .3f);
+        int n = (int)(dec * 6 * SR); float p[6]; Svf z1 = {0}, z2 = {0}, y1 = {0}, y2 = {0}; Cf c = cf(tone, .8f); for (int j = 0; j < 6; j++) p[j] = fabsf(rnd(rs));
+        for (int i = 0; i < n; i++) {
+            float x = (float)i / SR, m = 0; for (int j = 0; j < 6; j++) { p[j] += ra[j] * tr * 8 / SR; p[j] -= floorf(p[j]); m += p[j] < .5f ? 1 : -1; }
+            float c0 = rnd(rs), sd = rnd(rs) * w, h1, h2, l;
+            float am = (sh ? fminf(1, x / .012f) : fminf(1, x * 3000)) * expf(-x / dec) * (i > n - 300 ? (n - i) / 300.f : 1) * v * .42f;
+            svf(&z1, &c, m * mt * .4f + (c0 + sd) * (1 - mt * .5f), 0, &h1); svf(&z2, &c, h1, 0, &l);
+            svf(&y1, &c, m * mt * .4f + (c0 - sd) * (1 - mt * .5f), 0, &h2); svf(&y2, &c, h2, 0, &h2); put(b, at + i, l * am, h2 * am);
+        }
+    } else if (!strcmp(k, "clap") || !strcmp(k, "snare")) {
+        int cl = *k == 'c'; float dec = num(o, "decay", cl ? .11f : .13f), tone = num(o, "tone", cl ? 1500 : 2600), w = num(o, "width", .5f), f = tune > 0 ? tune : 185, pn = num(o, "punch", 1);
+        int n = (int)((dec * 6 + .04f) * SR); Svf a1 = {0}, a2 = {0}, h1 = {0}, h2 = {0}; Cf c = cf(tone, cl ? 1.1f : .6f), hc = cf(cl ? 600 : 300, .7f); double ph = 0;
+        for (int i = 0; i < n; i++) {
+            float x = (float)i / SR, am;
+            if (cl) am = x < .010f ? expf(-x / .003f) : x < .021f ? expf(-(x - .010f) / .003f) : x < .031f ? expf(-(x - .021f) / .003f) : expf(-(x - .031f) / dec) * .9f;
+            else am = expf(-x / dec);
+            float c0 = rnd(rs), sd = rnd(rs) * w, bl, br, l = svf(&a1, &c, c0 + sd, &bl, 0), r = svf(&a2, &c, c0 - sd, &br, 0);
+            l = bl * 1.2f + (c0 + sd - l) * .22f; r = br * 1.2f + (c0 - sd - r) * .22f; svf(&h1, &hc, l, 0, &l); svf(&h2, &hc, r, 0, &r);
+            float tn = 0; if (!cl) { ph += f * (1 + .9f * expf(-x / .012f)) / SR; tn = (sinf((float)(PI2 * ph)) + .4f * sinf((float)(PI2 * ph * 1.78))) * expf(-x / .075f) * .75f * pn; }
+            float g = v * .7f * (i > n - 300 ? (n - i) / 300.f : 1); put(b, at + i, tanhf(l * am + tn) * g, tanhf(r * am + tn) * g);
+        }
+    } else if (!strcmp(k, "perc")) {
+        float f = tune > 0 ? tune : 320, dec = num(o, "decay", .07f), pu = num(o, "punch", .5f), nz = num(o, "noise", .15f), ra = num(o, "ratio", 1.5f), fm = num(o, "fm", .6f);
+        int n = (int)(dec * 6 * SR); double ph = 0;
+        for (int i = 0; i < n; i++) {
+            float x = (float)i / SR; ph += f * (1 + pu * expf(-x / .009f)) / SR; float en = expf(-x / dec);
+            float y = sinf((float)(PI2 * ph) + fm * en * sinf((float)(PI2 * ph * ra))) * en + rnd(rs) * nz * expf(-x / .006f);
+            y *= v * .7f * fminf(1, i / 30.f) * (i > n - 200 ? (n - i) / 200.f : 1); put(b, at + i, y, y);
+        }
+    } else { // riser, down, impact: len is in bars
+        int up = *k == 'r', im = *k == 'i'; float len = num(o, "len", im ? 2 : 4); int n = (int)(len * 16 * spstep); if (at + n > N) n = N - at;
+        Svf z1 = {0}, z2 = {0}; Cf c = cf(400, 1.5f); double ph = 0; float mt = num(o, "tone", 1);
+        for (int i = 0; i < n; i++) {
+            float x = (float)i / n, q = up ? x : 1 - x, l, r; if (!(i % BLK)) c = cf((im ? 180 : 300) * powf(im ? 12 : 36, q * mt), 1.4f);
+            float nl = rnd(rs), nr = rnd(rs); svf(&z1, &c, nl, &l, 0); svf(&z2, &c, nr, &r, 0);
+            float am = up ? x * x * (i > n - 600 ? (n - i) / 600.f : 1) : q * q * q * fminf(1, i / 60.f), bo = 0;
+            if (im) { ph += (38 + 60 * expf(-(float)i / SR / .05f)) / SR; bo = sinf((float)(PI2 * (ph - floor(ph)))) * expf(-(float)i / SR / .5f) * 1.1f; }
+            put(b, at + i, (l * am * .5f + bo) * v, (r * am * .5f + bo) * v);
+        }
+    }
+}
+
+static void synth(const Track *t, Bus *b, const Ev *e, uint32_t *rs) {
+    const Opts *o = &t->o; const char *wv = get(o, "wave"); if (!wv) wv = "saw";
+    int w = !strcmp(wv, "saw") ? 0 : !strcmp(wv, "square") ? 1 : !strcmp(wv, "sine") ? 2 : !strcmp(wv, "tri") ? 3 : !strcmp(wv, "fm") ? 4 : -1;
+    lineno = t->line; if (w < 0) die("wave must be saw, square, sine, tri or fm");
+    int uni = (int)num(o, "uni", 1); if (uni < 1) uni = 1; if (uni > 7) uni = 7;
+    float det = num(o, "det", 12), sub = num(o, "sub", 0), cut = num(o, "cut", 2000), res = num(o, "res", .2f), env = num(o, "env", 2), fd = num(o, "fd", .12f);
+    float A = num(o, "a", .003f), D = num(o, "d", .2f), Su = num(o, "s", .7f), R = num(o, "r", .06f), fm = num(o, "fm", 1.5f), ra = num(o, "ratio", 1), gl = num(o, "glide", .05f), wd = num(o, "width", .6f), nz = num(o, "noise", 0);
+    float lr = e->lfo > 0 ? e->lfo : num(o, "lfo", 0), la = num(o, "lfoamt", 2); if (res > .97f) res = .97f; if (A < .0005f) A = .0005f; if (D < .001f) D = .001f; if (R < .002f) R = .002f; if (fd < .001f) fd = .001f;
+    int on = (int)(e->len * num(o, "gate", .92f)), n = on + (int)(R * 5 * SR); float q = .6f / (1 - res);
+    for (int m = 0; m < e->st.nn; m++) {
+        float p[7], pp[7][2], hz = e->st.hz[m], from = e->from > 0 ? e->from : hz, sp = 0, f[7], lv = 0; Svf z[4] = {{0}}; Cf c = {0}; double mp = 0;
+        for (int u = 0; u < uni; u++) { p[u] = uni > 1 ? fabsf(rnd(rs)) : 0; float s = uni > 1 ? 2.f * u / (uni - 1) - 1 : 0, a = (.5f + .5f * s * wd) * (float)(PI2 / 4); pp[u][0] = cosf(a); pp[u][1] = sinf(a); f[u] = powf(2, s * det / 1200); }
+        float am = e->st.vel * .5f / sqrtf((float)uni) / sqrtf((float)e->st.nn);
+        for (int i = 0; i < n && e->at + i < N; i++) {
+            float x = (float)i / SR;
+            if (!(i % 16)) { hz = e->st.hz[m] * powf(from / e->st.hz[m], expf(-x / gl * 3));
+                float oc = env * expf(-x / fd) * (.6f + .4f * e->st.vel); if (lr > 0) oc += la * (-.5f - .5f * cosf((float)(PI2 * i / (lr * spstep))));
+                c = cf(cut * powf(2, oc) * b->cut[(e->at + i) / BLK], q); }
+            float l = 0, r = 0;
+            for (int u = 0; u < uni; u++) {
+                float dt = hz * f[u] / SR, y; p[u] += dt; if (p[u] >= 1) p[u] -= 1;
+                if (w == 0) y = 2 * p[u] - 1 - blep(p[u], dt);
+                else if (w == 1) { float h = p[u] + .5f; if (h >= 1) h -= 1; y = (p[u] < .5f ? 1 : -1) + blep(p[u], dt) - blep(h, dt); }
+                else if (w == 2) y = sinf((float)PI2 * p[u]);
+                else if (w == 3) y = 4 * fabsf(p[u] - .5f) - 1;
+                else { if (!u) { mp += hz * ra / SR; mp -= floor(mp); } y = sinf((float)PI2 * p[u] + fm * (.25f + .75f * expf(-x / fd)) * sinf((float)(PI2 * mp))); }
+                l += y * pp[u][0]; r += y * pp[u][1];
+            }
+            if (nz > 0) { float k = rnd(rs) * nz; l += k; r += k; }
+            float d; l = svf(&z[0], &c, l, 0, 0); l = svf(&z[1], &c, l, &d, 0); r = svf(&z[2], &c, r, 0, 0); r = svf(&z[3], &c, r, &d, 0);
+            if (sub > 0) { sp += hz / SR; if (sp >= 1) sp -= 1; float y = sinf((float)PI2 * sp) * sub * sqrtf((float)uni); l += y; r += y; }
+            float g = i < on ? (x < A ? x / A : Su + (1 - Su) * expf(-(x - A) / D)) : lv * expf(-(float)(i - on) / SR / R); if (i < on) lv = g;
+            if (i > n - 200) g *= (n - i) / 200.f;
+            put(b, e->at + i, l * g * am, r * g * am);
+        }
+    }
+}
+
+static void voxhit(const Track *t, Bus *b, const Ev *e) {
+    const Vox *v = &V[e->st.vox]; int n = v->n, st = e->st.len > 1 ? (int)(e->st.len * spstep) : 0; if (st && st < n) n = st;
+    float w = num(&t->o, "width", 0);
+    for (int i = 0; i < n; i++) {
+        float g = e->st.vel * fminf(1, i / 60.f) * (i > n - 400 ? (n - i) / 400.f : 1), x = v->d[i] * g; put(b, e->at + i, x, x);
+        if (w > 0) { double m = sin(PI2 * .7 * i / SR) * 90; int j = i - (int)(800 + m), k = i - (int)(1150 - m);
+            put(b, e->at + i, j > 0 ? v->d[j] * g * w : 0, k > 0 ? v->d[k] * g * w : 0); }
+    }
+}
+
+static void reverb(Bus *b, float size) {
+    static const int d0[8] = {1557, 1867, 2153, 2467, 2797, 3109, 3371, 3739};
+    float *ln[8], z[8] = {0}, fb[8]; int d[8], q[8] = {0}; float pd[2048] = {0}, hl = 0, hr = 0;
+    for (int j = 0; j < 8; j++) { d[j] = (int)(d0[j] * (.6f + .5f * size)); ln[j] = calloc((size_t)d[j], 4); fb[j] = powf(10, -3.f * d[j] / SR / (.35f + 1.6f * size)); }
+    for (int i = 0; i < N; i++) {
+        float s = b->rev[i / BLK], in = (b->L[i] + b->R[i]) * .5f * s; float x = pd[i & 1023]; pd[i & 1023] = in;
+        float o[8], sum = 0; for (int j = 0; j < 8; j++) { float y = ln[j][q[j]]; z[j] += .55f * (y - z[j]); o[j] = z[j] * fb[j]; sum += o[j]; }
+        for (int j = 0; j < 8; j++) { ln[j][q[j]] = o[j] - sum * .25f + (j & 1 ? -x : x) + 1e-18f; if (++q[j] == d[j]) q[j] = 0; }
+        float l = (o[0] - o[2] + o[4] - o[6]) * .7f, r = (o[1] - o[3] + o[5] - o[7]) * .7f;
+        hl += .03f * (l - hl); hr += .03f * (r - hr); b->L[i] += l - hl; b->R[i] += r - hr;
+    }
+    for (int j = 0; j < 8; j++) free(ln[j]);
+}
+static void echo(Bus *b, float steps, float fb) {
+    int d = (int)(steps * spstep), q = 0; if (d < 64) d = 64; float *l = calloc((size_t)d, 4), *r = calloc((size_t)d, 4), lz = 0, rz = 0, lh = 0, rh = 0; if (fb > .9f) fb = .9f;
+    for (int i = 0; i < N; i++) {
+        float s = b->dly[i / BLK], x = (b->L[i] + b->R[i]) * .5f * s, a = l[q], c = r[q];
+        lz += .35f * (a - lz); rz += .35f * (c - rz); lh += .04f * (lz - lh); rh += .04f * (rz - rh);
+        l[q] = x + (rz - rh) * fb + 1e-18f; r[q] = (lz - lh) * (fb > 0 ? 1 : 0); if (++q == d) q = 0;
+        b->L[i] += lz - lh; b->R[i] += rz - rh;
+    }
+    free(l); free(r);
+}
+
+static void range(const char *v, float *a, float *z) { char *e; *a = *z = strtof(v, &e); if (*e == '>') *z = strtof(e + 1, 0); }
+static int listed(const char *l, const char *n) { char a[2100], b[40]; snprintf(a, sizeof a, ",%s,", l); snprintf(b, sizeof b, ",%s,", n); return strstr(a, b) != 0; }
+static int inbar(const Opts *o, int bar) { // bar is zero-based in the section
+    const char *v = get(o, "on"); if (v) { int a = atoi(v), m = 0; const char *s = strchr(v, '/'); if (s) m = atoi(s + 1); if (m < 1 || a < 1) return 0; if (bar % m != a - 1) return 0; }
+    return bar + 1 >= (int)num(o, "from", 1) && bar + 1 <= (int)num(o, "to", 100000);
+}
+static double steppos(int s) { return (s + (s & 1 ? (swing - 50) / 50 : 0)) * spstep; }
+
+static void wav(const char *fn, float *L, float *R, int n) {
+    FILE *f = fopen(fn, "wb"); if (!f) { fprintf(stderr, "cannot write %s\n", fn); exit(1); }
+    uint32_t h[11] = {0x46464952, 36 + (uint32_t)n * 6, 0x45564157, 0x20746d66, 16, 1 | 2 << 16, SR, SR * 6, 6 | 24 << 16, 0x61746164, (uint32_t)n * 6}; fwrite(h, 4, 11, f);
+    unsigned char *b = malloc((size_t)n * 6); uint32_t rs = 77;
+    for (int i = 0; i < n; i++) for (int c = 0; c < 2; c++) {
+        float x = c ? R[i] : L[i]; x = x > 1 ? 1 : x < -1 ? -1 : x; int v = (int)lrintf(x * 8388600 + rnd(&rs)); unsigned char *p = b + i * 6 + c * 3; p[0] = v & 255; p[1] = v >> 8 & 255; p[2] = v >> 16 & 255;
+    }
+    if (fwrite(b, 6, (size_t)n, f) != (size_t)n || fclose(f)) { fprintf(stderr, "disk write failed: %s\n", fn); exit(1); }
+    free(b);
+}
+
+static void *render(void *arg) {
+    int ti = (int)(intptr_t)arg; const Track *t = &T[ti]; const Opts *o = &t->o; int nb = N / BLK + 2;
+    Bus b; b.L = calloc((size_t)N, 4); b.R = calloc((size_t)N, 4); float **au[6] = {&b.g, &b.lp, &b.hp, &b.cut, &b.rev, &b.dly};
+    const char *an[6] = {"gain", "lp", "hp", "cut", "rev", "dly"}; float df[6] = {0, num(o, "lp", 20000), num(o, "hp", 15), 1, num(o, "rev", 0), num(o, "dly", 0)};
+    for (int k = 0; k < 6; k++) { *au[k] = malloc(4 * (size_t)nb); for (int i = 0; i < nb; i++) (*au[k])[i] = df[k]; }
+    Ev *ev = malloc(sizeof(Ev) * MAXE); int ne = 0; double sb = 16 * spstep;
+    for (int si = 0; si < nS; si++) for (int ui = 0; ui < S[si].nu; ui++) {
+        const Use *u = &S[si].u[ui]; const Pat *p = &P[u->pat]; if (p->tr != ti) continue;
+        int i0 = (int)(S[si].bar * sb / BLK), i1 = (int)((S[si].bar + S[si].bars) * sb / BLK); int fb = (int)num(&u->o, "from", 1) - 1, tb = (int)num(&u->o, "to", (float)S[si].bars);
+        if (fb > 0) i0 += (int)(fb * sb / BLK); if (tb < S[si].bars) i1 = (int)((S[si].bar + tb) * sb / BLK);
+        for (int k = 0; k < 6; k++) { const char *v = get(&u->o, an[k]); if (!v) continue; float a, z; range(v, &a, &z); int ex = k >= 1 && k <= 3 && a > 0 && z > 0;
+            for (int i = i0; i < i1 && i < nb; i++) { float x = (float)(i - i0) / (float)(i1 - i0); (*au[k])[i] = ex ? a * powf(z / a, x) : a + (z - a) * x; } }
+        float prev = 0; int ps = 0;
+        for (int s = 0; s < S[si].bars * 16; s++) {
+            const Step *st = &p->s[s % p->n]; if (!st->on || !inbar(&u->o, s / 16)) continue; if (ne == MAXE) break;
+            int g = S[si].bar * 16 + s; Ev *e = &ev[ne++]; e->at = (int)steppos(g); e->len = (int)steppos(g + st->len) - e->at; e->st = *st; e->from = ps ? prev : 0; e->lfo = num(&u->o, "lfo", 0); prev = st->hz[0]; ps = st->slide;
+        }
+    }
+    uint32_t rs = 2463534242u + (uint32_t)ti * 7919u; int sy = !strcmp(t->kind, "synth"), vx = !strcmp(t->kind, "vox");
+    for (int i = 0; i < ne; i++) { if (sy) synth(t, &b, &ev[i], &rs); else if (vx) voxhit(t, &b, &ev[i]); else drum(t, &b, &ev[i], &rs); }
+    float dr = num(o, "drive", 0), pan = num(o, "pan", 0), pl = pan > 0 ? 1 - pan : 1, pr = pan < 0 ? 1 + pan : 1; Svf z[4] = {{0}}; Cf lc = cf(20000, .7f), hc = cf(15, .7f); float g = 1, gt = powf(10, num(o, "gain", 0) / 20);
+    for (int i = 0; i < N; i++) {
+        int k = i / BLK; if (!(i % BLK)) { lc = cf(b.lp[k], .75f); hc = cf(b.hp[k], .75f); }
+        g += .003f * (gt * powf(10, b.g[k] / 20) - g); if (i == 0) g = gt * powf(10, b.g[0] / 20);
+        float l = b.L[i], r = b.R[i]; if (dr > 0) { float m = 1 / tanhf(1 + dr) * .8f; l = tanhf(l * (1 + dr * 3)) * m; r = tanhf(r * (1 + dr * 3)) * m; }
+        if (b.lp[k] < 19500) { l = svf(&z[0], &lc, l, 0, 0); r = svf(&z[1], &lc, r, 0, 0); }
+        if (b.hp[k] > 16) { svf(&z[2], &hc, l, 0, &l); svf(&z[3], &hc, r, 0, &r); }
+        b.L[i] = l * g * pl; b.R[i] = r * g * pr;
+    }
+    int hd = 0, hr = 0; for (int i = 0; i < nb; i++) { hd |= b.dly[i] > 0; hr |= b.rev[i] > 0; }
+    if (hd) echo(&b, num(o, "dtime", 3), num(o, "dfb", .4f)); if (hr) reverb(&b, num(o, "size", .5f));
+    float du = num(o, "duck", 0), rel = num(o, "rel", .18f) * SR;
+    if (du > 0) for (int j = 0; j < nk; j++) { // short dip ahead of the kick avoids clicks
+        int a = kicks[j], nx = j + 1 < nk ? kicks[j + 1] : N; for (int i = a > 88 ? a - 88 : 0; i < a; i++) { float y = 1 - du * (float)(i - a + 88) / 88; b.L[i] *= y; b.R[i] *= y; }
+        for (int i = a; i < nx - 88 && i - a < rel; i++) { float x = (i - a) / rel, y = 1 - du * (1 - x * x * (3 - 2 * x)); b.L[i] *= y; b.R[i] *= y; }
+    }
+    double e2 = 0; int act = 0; for (int i = 0; i < N; i++) { float a = fmaxf(fabsf(b.L[i]), fabsf(b.R[i])); int k = (int)((int64_t)i * 1000 / N); if (a > peaks[ti][k]) peaks[ti][k] = a; if (a > .001f) { act++; e2 += .5 * (b.L[i] * b.L[i] + b.R[i] * b.R[i]); } }
+    rmsdb[ti] = act ? (float)(10 * log10(e2 / act)) : -99;
+    if (stems) { char fn[1200]; snprintf(fn, sizeof fn, "%s/stems/%s.wav", outdir, t->name); for (int i = 0; i < N; i++) { b.L[i] *= .5f; b.R[i] *= .5f; } wav(fn, b.L, b.R, N); for (int i = 0; i < N; i++) { b.L[i] *= 2; b.R[i] *= 2; } }
+    if ((!*solo || listed(solo, t->name)) && !listed(mute, t->name)) { pthread_mutex_lock(&mu); for (int i = 0; i < N; i++) { mixL[i] += b.L[i]; mixR[i] += b.R[i]; } pthread_mutex_unlock(&mu); }
+    free(b.L); free(b.R); for (int k = 0; k < 6; k++) free(*au[k]); free(ev); return 0;
+}
+
+// integrated loudness, ITU-R BS.1770 with gating
+static double lufs(const float *L, const float *R) {
+    static const double c[2][5] = {{1.5308412300, -2.6509799952, 1.1690790799, -1.6636551132, .7125954281}, {1, -2, 1, -1.9891696736, .9891990357}};
+    int hop = SR / 10, nb = N / hop; double *e = calloc((size_t)nb + 1, sizeof(double));
+    for (int ch = 0; ch < 2; ch++) { const float *x = ch ? R : L; double z[2][2] = {{0}}; for (int i = 0; i < nb * hop; i++) { double y = x[i]; for (int k = 0; k < 2; k++) { double u = c[k][0] * y + z[k][0]; z[k][0] = c[k][1] * y - c[k][3] * u + z[k][1]; z[k][1] = c[k][2] * y - c[k][4] * u; y = u; } e[i / hop] += y * y / hop; } }
+    double th = 1e-7, r = 0; for (int pass = 0; pass < 2; pass++) { double s = 0; int n = 0; for (int i = 0; i + 4 <= nb; i++) { double m = (e[i] + e[i + 1] + e[i + 2] + e[i + 3]) / 4; if (m > th) s += m, n++; } if (!n) { free(e); return -99; } r = s / n; th = r * .1; if (th < 1e-7) th = 1e-7; }
+    free(e); return -.691 + 10 * log10(r);
+}
+static void limit(const float *iL, const float *iR, float *L, float *R, float gain) { // soft clip, then 2 ms look-ahead limiter
+    enum { W = 88 }; float env = 1, *gr = malloc(4 * (size_t)N); const float ceil = .965f, r = 1 - expf(-1.f / (.06f * SR));
+    for (int i = 0; i < N; i++) { float a = iL[i] * gain, c = iR[i] * gain; a = 1.25f * tanhf(a / 1.25f); c = 1.25f * tanhf(c / 1.25f); L[i] = a; R[i] = c; float p = fmaxf(fabsf(a), fabsf(c)); gr[i] = p > ceil ? ceil / p : 1; }
+    int *dq = malloc(sizeof(int) * (size_t)(N + W)), h = 0, tl = 0; float box[W], sum = W; for (int i = 0; i < W; i++) box[i] = 1;
+    for (int i = 0; i < N + W; i++) { // sliding minimum, release, then a box average so gain never steps
+        float x = i < N ? gr[i] : 1; while (tl > h && dq[tl - 1] < N && gr[dq[tl - 1]] >= x) tl--; if (i < N) dq[tl++] = i; while (h < tl && dq[h] <= i - W) h++;
+        float m = h < tl ? gr[dq[h]] : 1; env = m < env ? m : env + r * (m - env); sum += env - box[i % W]; box[i % W] = env; if (i >= W - 1 && i - W + 1 < N) { int j = i - W + 1; float g = fminf(sum / W, 1); L[j] *= g; R[j] *= g; }
+        if (i % 65536 == 0) { sum = 0; for (int k = 0; k < W; k++) sum += box[k]; }
+    }
+    free(gr); free(dq);
+    for (int i = 0; i < N; i++) { L[i] = fmaxf(-ceil, fminf(ceil, L[i])); R[i] = fmaxf(-ceil, fminf(ceil, R[i])); }
+}
+static void jstr(FILE *f, const char *s) { fputc('"', f); for (; *s; s++) { if (*s == '"' || *s == '\\') fputc('\\', f); if ((unsigned char)*s >= 32) fputc(*s, f); } fputc('"', f); }
+
+int main(int c, char **v) {
+    if (c < 4) { fprintf(stderr, "usage: tt song out_dir vox_dir [--stems] [--mute a,b] [--solo a,b]\n"); return 2; }
+    outdir = v[2]; voxdir = v[3];
+    for (int i = 4; i < c; i++) { if (!strcmp(v[i], "--stems")) stems = 1; else if (!strcmp(v[i], "--mute") && i + 1 < c) mute = v[++i]; else if (!strcmp(v[i], "--solo") && i + 1 < c) solo = v[++i]; else { fprintf(stderr, "bad option %s\n", v[i]); return 2; } }
+    parse(v[1]); spstep = 60.0 / bpm / 4 * SR; double len = bars * 16 * spstep; if (len > SR * 900.0) die("the song is over 15 minutes"); N = (int)len;
+    kicks = malloc(sizeof(int) * MAXE);
+    for (int si = 0; si < nS; si++) for (int s = 0; s < S[si].bars * 16; s++) for (int u = 0; u < S[si].nu; u++) { const Pat *p = &P[S[si].u[u].pat]; if (!strcmp(T[p->tr].kind, "kick") && p->s[s % p->n].on && inbar(&S[si].u[u].o, s / 16) && nk < MAXE) { kicks[nk++] = (int)steppos(S[si].bar * 16 + s); break; } }
+    mixL = calloc((size_t)N, 8); mixR = calloc((size_t)N, 8); pthread_t th[MAXT];
+    for (int i = 0; i < nT; i++) if (pthread_create(&th[i], 0, render, (void *)(intptr_t)i)) { fprintf(stderr, "cannot start a thread\n"); return 1; }
+    for (int i = 0; i < nT; i++) pthread_join(th[i], 0);
+    float *a = malloc(4 * (size_t)N), *b = malloc(4 * (size_t)N), *L = malloc(4 * (size_t)N), *R = malloc(4 * (size_t)N); float env = 0; Svf z[2] = {{0}}; Cf hc = cf(24, .7f);
+    for (int i = 0; i < N; i++) { // glue compression and saturation
+        float l = (float)mixL[i], r = (float)mixR[i]; svf(&z[0], &hc, l, 0, &l); svf(&z[1], &hc, r, 0, &r); float p = l * l + r * r; env += (p > env ? .0025f : .00018f) * (p - env);
+        float g = env > .12f ? powf(env / .12f, -.18f) : 1; a[i] = tanhf(l * g * mdrive * .6f) / .6f; b[i] = tanhf(r * g * mdrive * .6f) / .6f;
+    }
+    double g = 1, m = lufs(a, b); if (m > -80) for (int k = 0; k < 4; k++) { if (k == 0) g = pow(10, (loud - m) / 20); limit(a, b, L, R, (float)g); double got = lufs(L, R); if (fabs(got - loud) < .15 || k == 3) { m = got; break; } g *= pow(10, (loud - got) / 20 * 1.2); if (g > 40) g = 40; }
+    else { memset(L, 0, 4 * (size_t)N); memset(R, 0, 4 * (size_t)N); }
+    char fn[1200]; snprintf(fn, sizeof fn, "%s/mix.wav", outdir); wav(fn, L, R, N);
+    snprintf(fn, sizeof fn, "%s/info.json", outdir); FILE *f = fopen(fn, "w"); if (!f) { fprintf(stderr, "cannot write %s\n", fn); return 1; }
+    fprintf(f, "{\"title\":"); jstr(f, title); fprintf(f, ",\"key\":"); jstr(f, key); fprintf(f, ",\"bpm\":%g,\"bars\":%d,\"seconds\":%.2f,\"lufs\":%.1f,\"sections\":[", bpm, bars, (double)N / SR, m);
+    for (int i = 0; i < nS; i++) { fprintf(f, "%s{\"name\":", i ? "," : ""); jstr(f, S[i].name); fprintf(f, ",\"bar\":%d,\"bars\":%d}", S[i].bar, S[i].bars); }
+    fprintf(f, "],\"mix\":["); for (int k = 0; k < 1000; k++) { float x = 0; for (int i = (int)((int64_t)k * N / 1000); i < (int)((int64_t)(k + 1) * N / 1000); i++) x = fmaxf(x, fabsf(L[i])); fprintf(f, "%s%.2f", k ? "," : "", x); }
+    fprintf(f, "],\"tracks\":["); for (int i = 0; i < nT; i++) { fprintf(f, "%s{\"name\":", i ? "," : ""); jstr(f, T[i].name); fprintf(f, ",\"kind\":\"%s\",\"gain\":%g,\"rms\":%.1f,\"peaks\":[", T[i].kind, num(&T[i].o, "gain", 0), rmsdb[i]); for (int k = 0; k < 1000; k++) fprintf(f, "%s%.3g", k ? "," : "", peaks[i][k]); fprintf(f, "]}"); }
+    fprintf(f, "]}\n"); fclose(f); printf("%s: %d bars, %d:%02d, %.1f LUFS\n", title, bars, N / SR / 60, N / SR % 60, m); return 0;
+}

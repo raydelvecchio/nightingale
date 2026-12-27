@@ -1,0 +1,84 @@
+# Tech house, 128 BPM, 120 bars = 3:45. DJ intro and outro are 16 bars each.
+title Sin Dormir
+key A minor
+bpm 128
+swing 53
+master loud=-8.8 drive=1.35
+
+# ---- voices ----
+voice hook   by=em_alex beats=2.5 notes=A2,A2,C3 formant=0.96 | sin dormir
+voice hookhi by=ef_dora beats=2.5 notes=A3,A3,C4 | sin dormir
+voice seis   by=em_alex beats=3.5 shift=-2 tune=0.75 formant=0.95 | Son las seis de la mañana
+voice nadie  by=em_alex beats=3.5 shift=-2 tune=0.75 formant=0.95 | y nadie se quiere ir
+voice luz    by=em_alex beats=3.5 shift=-2 tune=0.75 formant=0.95 | baja la luz, sube el bajo
+voice noche  by=em_alex beats=3.5 shift=-2 tune=0.75 formant=0.95 | que esta noche es sin dormir
+voice nadie2 by=ef_dora beats=3.5 tune=0.8 | y nadie se quiere ir
+voice noche2 by=ef_dora beats=3.5 tune=0.8 | que esta noche es sin dormir
+voice dale   by=em_santa beats=1 shift=-3 formant=0.92 | ¡dale!
+voice otra   by=ef_dora beats=1.5 notes=E3,C3,A3 | otra vez
+voice bajo   by=em_santa beats=3 notes=A2,A2,G2,A2 formant=0.88 | sube el bajo
+
+# ---- tracks ----
+track kick   kick   gain=-3.5 tune=54 decay=0.2 punch=1.1 click=0.35
+track bass   synth  gain=-7 wave=square sub=1.1 cut=190 res=0.35 env=2.6 fd=0.07 d=0.16 s=0.55 r=0.04 gate=0.8 drive=0.5 duck=0.95 rel=0.11 glide=0.04
+track clap   clap   gain=4 decay=0.1 width=0.8 rev=0.12 size=0.3
+track hat    hat    gain=-2 decay=0.022 tone=9000 pan=0.12 width=0.7
+track open   hat    gain=0 open=0.1 tone=7000 width=0.7 duck=0.35 rel=0.09
+track shake  shaker gain=-7 decay=0.03 tone=6500 pan=-0.2 width=0.9
+track ride   ride   gain=-9 decay=0.22 duck=0.4
+track conga  perc   gain=-5 decay=0.09 punch=0.35 noise=0.2 pan=-0.25 rev=0.1 size=0.25
+track bell   perc   gain=-9 decay=0.06 punch=0 noise=0 fm=1.8 ratio=1.48 pan=0.35 dly=0.2
+track snare  snare  gain=-6 decay=0.09 rev=0.15
+track stab   synth  gain=1.5 wave=saw uni=5 det=14 cut=700 res=0.3 env=2.4 fd=0.1 d=0.14 s=0.1 r=0.08 hp=180 duck=0.5 rev=0.16 dly=0.22
+track lead   synth  gain=-1.5 wave=fm fm=2.2 ratio=2 cut=3500 env=1 d=0.12 s=0.1 r=0.1 hp=250 duck=0.4 rev=0.18 dly=0.3
+track pad    synth  gain=-7 wave=saw uni=7 det=22 cut=900 env=0 a=0.4 s=1 r=0.4 hp=160 width=1 duck=0.6 rel=0.3 rev=0.35 size=0.9
+track vox    vox    gain=-2.5 hp=160 rev=0.08 dly=0.1 width=0.12 duck=0.15
+track chop   vox    gain=-3.5 hp=200 rev=0.16 dly=0.3 width=0.3 duck=0.3
+track rise   riser  gain=-7 len=8
+track fall   down   gain=-7 len=4
+track boom   impact gain=-6 len=2 rev=0.2
+track crash  crash  gain=-8 decay=0.7
+
+# ---- patterns: 16 steps = 1 bar ----
+pattern k4    kick   x...x...x...x...
+pattern kfill kick   x...x...x..x..x.
+pattern b1    bass   . . A1! . . A1 . A1 . . A1! . . G1 A1 .  |  . . A1! . . A1 . C2~ . . A1! . . E1 G1 .
+pattern b2    bass   . . A1! . . A1 . A1 . . C2! . . A1 G1 .  |  . . A1! . . A1 . A1 . . E2~ D2 . C2 G1 .
+pattern btea  bass   .*14 G1 A1  |  .*16
+pattern cl    clap   ....x.......x...
+pattern h16   hat    x.xgx.xgx.xgx.xx
+pattern hoff  open   ..o...o...o...o.
+pattern sh    shake  xgXgxgXgxgXgxgXg
+pattern rd    ride   x.x.x.x.x.x.x.x.
+pattern co1   conga  . . . E3? . . A3 . . E3 . . . A3? . C4  |  . . . E3? . . A3 . . E3 . A3 . . C4 A3
+pattern be1   bell   . . . A5 . . . . . . A5 . . . . .  |  . . . A5 . . E5 . . . . . . G5 . .
+pattern roll4 snare  x...x...x...x...
+pattern roll8 snare  x.x.x.x.x.x.x.x.
+pattern roll16 snare xgxgxgxgxgxgXgXX
+pattern st1   stab   A3+C4+E4! . . A3+C4+E4 . . . . . . G3+C4+E4 . . . . .  |  . . . A3+C4+E4 . . A3+C4+E4! . . . . . . . . .
+pattern st2   stab   A3+C4+E4! . . A3+C4+E4 . . A3+C4+E4 . . . G3+B3+D4 . . . . .  |  F3+A3+C4! . . F3+A3+C4 . . . . G3+B3+D4 . . G3+B3+D4 . . . .
+pattern ld1   lead   . . E5 . . D5 . C5 . . A4 . . . . .  |  . . E5 . . D5 . G5 . . E5 . . . . .
+pattern pd    pad    A2+E3+A3+C4 _*63  |  F2+C3+A3+C4 _*31 G2+D3+G3+B3 _*31
+pattern v1    vox    seis .*15 | nadie .*15 | luz .*15 | noche .*15
+pattern v2    vox    seis .*15 | nadie2 .*15 | luz .*15 | noche2 .*15
+pattern vh    vox    hook .*15 | .*16 | hook .*7 dale .*7 | .*16
+pattern vdrop vox    hook .*15 | .*12 dale .*3 | hook .*15 | bajo .*15
+pattern ch1   chop   .*16 | .*8 otra .*7
+pattern ch2   chop   .*10 hookhi .*5 | .*16
+pattern stut  vox    hook _ hook _ hook _ hook _ hook hook hook hook .*4
+pattern one   rise   x...............
+pattern dn    fall   x...............
+pattern bm    boom   x...............
+pattern cr    crash  x...............
+
+# ---- arrangement ----
+section intro   16  k4 h16[from=1,gain=-8>0] hoff[from=9] sh[from=5] co1[from=9] cl[from=9] bm[on=1/16] roll8[on=16/16,gain=-8>0]
+section groove  16  k4[to=15] kfill[on=16/16] b1[lp=260>4000] cl h16 hoff sh co1 be1[from=9] ch1[from=9] vh[from=9,to=12] st1[from=9,lp=300>2500] cr[on=1/16] one[on=9/16]
+section break1   8  pd[lp=500>3500] v1 sh[gain=-6>0] co1 roll8[from=5,to=6,gain=-12>-4] roll16[from=7,to=7] dn[on=1/8] cr[on=1/8]
+section drop1a  12  k4 b1 cl h16 hoff sh co1 be1 vdrop cr[on=1/12] bm[on=1/12]
+section drop1b  12  k4[to=11] kfill[on=12/12] b2 cl h16 hoff sh co1 be1 st1 rd[from=5] vdrop[from=1,to=8] ch2[from=5] cr[on=1/12] roll16[on=12/12]
+section break2   8  pd[lp=400>1800] st1[lp=400>1500,gain=-4] v1 dn[on=1/8] cr[on=1/8]
+section build    8  pd[lp=1800>9000,hp=100>500] st2[lp=1000>12000] v2[to=6] one[on=1/8] sh[gain=-8>0] roll4[to=4,gain=-10>-4] roll8[from=5,to=6] roll16[on=7/8] stut[on=8/8] btea[from=5,to=6,gain=-3]
+section drop2a  12  k4 b2 cl h16 hoff sh co1 be1 st1 rd vdrop cr[on=1/12] bm[on=1/12]
+section drop2b  12  k4[to=11] kfill[on=12/12] b2 cl h16 hoff sh co1 be1 st2 ld1 rd ch2 v2[from=5,to=12] cr[on=1/12] roll16[on=12/12]
+section outro   16  k4 b1[to=8,lp=4000>200] cl[to=12] h16[gain=0>-8] hoff[to=12] sh co1[to=12] vh[to=4] dn[on=1/16] cr[on=1/16]

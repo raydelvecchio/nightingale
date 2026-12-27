@@ -1,0 +1,83 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Nightingale</title><link rel="icon" href="data:,"><meta name="viewport" content="width=device-width">
+<style>
+:root{color-scheme:dark;--bg:#2b0b16;--deep:#1d060e;--line:#54202f;--ink:#ffe9e1;--soft:#d9a59f;--hot:#ff6a4d;--sky:#8fd0ff}
+*{box-sizing:border-box;min-width:0}html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 "Avenir Next",Avenir,"Segoe UI",sans-serif;display:flex;flex-direction:column}
+header,footer{display:flex;align-items:center;gap:14px 26px;padding:18px 24px;flex-wrap:wrap}
+h1{font-size:34px;line-height:1.05;margin:0;font-weight:700;letter-spacing:-.01em}#meta{color:var(--soft)}
+button,select,input{font:inherit;color:inherit;background:var(--deep);border:1px solid var(--line);border-radius:8px;min-height:44px;padding:0 16px}
+button{cursor:pointer}button:hover{border-color:var(--soft)}:focus-visible{outline:3px solid var(--sky);outline-offset:2px}button:disabled{opacity:.45;cursor:default}
+#play{background:var(--hot);border-color:var(--hot);color:#2b0b16;font-weight:700;min-width:104px}#rec{border-color:var(--sky);color:var(--sky);font-weight:700}#rec.on{background:var(--sky);color:#10202c}
+#pos{font-variant-numeric:tabular-nums;font-size:22px;font-weight:600}.grow{flex:1}
+#say{padding:12px 24px;background:var(--sky);color:#10202c;font-weight:600}#say:empty{display:none}
+main{flex:1;display:flex;min-height:0;background:var(--deep);overflow-y:auto}
+#names{width:118px;flex:none;padding-top:34px}#names button{display:block;width:100%;min-height:0;border:0;border-radius:0;background:none;text-align:right;padding:0 12px;font-size:14px;overflow:hidden}#names .off{opacity:.35;text-decoration:line-through}#names .solo{color:var(--sky);font-weight:700}
+#wrap{flex:1;position:relative;cursor:pointer}canvas{display:block;width:100%}#head{position:absolute;top:0;width:2px;background:var(--ink);pointer-events:none;left:0}
+#takes{display:flex;gap:8px;overflow-x:auto;max-width:100%}#takes button{white-space:nowrap;font-size:14px}label{color:var(--soft)}label select,label input{color:var(--ink);margin-left:8px}#name{width:120px}
+#ab{display:none}#hint{color:var(--soft);font-size:14px;width:100%}
+@media(max-width:640px){#names{width:78px}header,footer{padding:12px 16px}h1{font-size:26px}}
+</style></head><body>
+<header><div><h1 id="title">Loading the track</h1><div id="meta">&nbsp;</div></div><div class="grow"></div><button id="ab">A</button><div id="pos" aria-live="off">0:00</div><button id="play">Play</button></header>
+<div id="say" role="status"></div>
+<main><div id="names"></div><div id="wrap"><canvas id="cv"></canvas><div id="head"></div></div></main>
+<footer><label>Sing over<select id="over"></select></label><label>Call it<input id="name" value="idea" maxlength="30"></label><button id="rec">Record</button><div id="takes"></div><div class="grow"></div>
+<div id="hint">Wear headphones to record. Space plays, R records, M drops a marker, X switches A and B. Click a track name to mute it, or Option-click to solo it.</div></footer>
+<script>
+const $=i=>document.getElementById(i),ac=new AudioContext({sampleRate:44100}),out=ac.createGain();out.connect(ac.destination);
+let info,buf,src,gain,t0=0,at=0,on=false,song='',ver=0,loop=null,marks=[],mode='main',mute=new Set,solo=new Set,alt=null,rec=null,job=0;
+const barS=()=>240/info.bpm,pos=()=>{if(!on)return at;let p=ac.currentTime-t0;if(loop&&p>=loop[1])p=loop[0]+(p-loop[0])%(loop[1]-loop[0]);return Math.max(0,p)};
+const secAt=p=>{const b=p/barS();return info.sections.find(s=>b>=s.bar&&b<s.bar+s.bars)};
+function halt(fade=.02){if(src){const s=src,g=gain;g.gain.setTargetAtTime(0,ac.currentTime,fade/3);s.stop(ac.currentTime+fade*2);s.onended=null;src=null}}
+function start(p){halt();if(!buf)return;ac.resume();src=ac.createBufferSource();src.buffer=buf;gain=ac.createGain();gain.gain.value=0;gain.gain.setTargetAtTime(1,ac.currentTime,.005);src.connect(gain).connect(out);
+ if(loop){src.loop=true;src.loopStart=loop[0];src.loopEnd=loop[1];if(p<loop[0]||p>=loop[1])p=loop[0]}
+ const me=src;src.onended=()=>{if(src===me){on=false;at=0;src=null;ui()}};src.start(0,Math.min(p,buf.duration-.01));t0=ac.currentTime-p;on=true;ui()}
+function pause(){at=pos();halt();on=false;ui()}
+const seek=p=>on?start(p):(at=p,ui());
+const ui=()=>{$('play').textContent=on?'Pause':'Play'};
+// "drop1", "bar 40" or "1:20"
+function find(w){if(w==null)return null;w=String(w).toLowerCase().trim();let m;if(m=w.match(/^(\d+):(\d\d)$/))return m[1]*60+ +m[2];if(m=w.match(/^(?:bar)?\s*(\d+)$/))return (m[1]-1)*barS();const s=info.sections.find(s=>s.name.toLowerCase()===w)||info.sections.find(s=>s.name.toLowerCase().startsWith(w));return s?s.bar*barS():null}
+async function fetchMix(m){const b=await fetch(`/audio/${song}/${m}/mix.wav`);if(!b.ok)throw Error('no audio');return ac.decodeAudioData(await b.arrayBuffer())}
+async function load(s,v,m='main'){const j=++job;const fresh=s!==song;song=s;const i=await(await fetch(`/audio/${s}/${m}/info.json`)).json(),b=await fetchMix(m);if(j!==job)return;
+ const p=fresh?0:pos();info=i;buf=b;mode=m;alt=null;$('ab').style.display='none';if(fresh){loop=null;marks=[];if(on)pause();at=0}if(m==='main'){ver=v;mute.clear();solo.clear()}if(on)start(p);draw()}
+function draw(){if(!info)return;document.title=info.title+' · Nightingale';$('title').textContent=info.title;const s=info.seconds|0;$('meta').textContent=`${info.bpm} BPM, ${info.key}, ${s/60|0}:${String(s%60).padStart(2,'0')}, version ${ver}`;
+ const T=info.tracks,H=Math.max(26,Math.min(44,(document.querySelector('main').clientHeight-36)/T.length|0)),c=$('cv'),w=$('wrap').clientWidth,h=34+H*T.length,d=devicePixelRatio;c.width=w*d;c.height=h*d;c.style.height=h+'px';$('head').style.height=h+'px';
+ const g=c.getContext('2d');g.scale(d,d);g.font='600 13px "Avenir Next",sans-serif';info.sections.forEach((s,i)=>{const x=s.bar/info.bars*w,W=s.bars/info.bars*w;g.fillStyle=i%2?'#2b0b16':'#3a1020';g.fillRect(x,0,W,h);g.fillStyle='#ffe9e1';g.save();g.beginPath();g.rect(x,0,W-3,30);g.clip();g.fillText(s.name,x+7,21);g.restore()});
+ const col=k=>k==='vox'?'#8fd0ff':/kick|synth/.test(k)?'#ff6a4d':'#f2b8a0';
+ T.forEach((t,i)=>{const y=34+H*(i+.5),mx=Math.max(...t.peaks,.001);const off=mute.has(t.name)||(solo.size&&!solo.has(t.name));g.globalAlpha=off?.2:1;g.fillStyle=col(t.kind);const step=w/1000;t.peaks.forEach((p,k)=>{const a=Math.pow(p/mx,.8)*(H*.42);if(a>.4)g.fillRect(k*step,y-a,Math.max(1,step*.75),a*2)})});g.globalAlpha=1;
+ if(loop){g.fillStyle='#8fd0ff';g.fillRect(loop[0]/info.seconds*w,30,(loop[1]-loop[0])/info.seconds*w,3)}g.fillStyle='#8fd0ff';marks.forEach(m=>g.fillRect(m/info.seconds*w-1,0,2,h));
+ $('names').replaceChildren(...T.map(t=>{const b=document.createElement('button');b.textContent=t.name;b.style.height=H+'px';b.className=solo.has(t.name)?'solo':mute.has(t.name)||solo.size?'off':'';b.onclick=e=>{const S=e.altKey?solo:mute;S.has(t.name)?S.delete(t.name):S.add(t.name);draw();cmd({do:'mix',mute:[...mute].join(),solo:[...solo].join()})};return b}));
+ const o=$('over'),v=o.value;o.replaceChildren(new Option('nothing (free)',''),...info.sections.map(s=>new Option(s.name,s.name)));o.value=[...o.options].some(x=>x.value===v)?v:'';}
+const cmd=m=>fetch('/cmd',{method:'POST',body:JSON.stringify(m)}).then(async r=>{if(!r.ok)note((await r.json()).error)});
+const note=t=>{$('say').textContent=t};
+async function takes(){const l=await(await fetch('/takes')).json();$('takes').replaceChildren(...l.map(t=>{const b=document.createElement('button');b.textContent='▶ '+t.name;b.title=t.text||'';b.onclick=()=>{new Audio('/take/'+t.name).play()};return b}))}
+function flip(){if(!alt)return;const p=pos();alt.i^=1;buf=alt.b[alt.i];$('ab').textContent=`${'AB'[alt.i]}: version ${alt.v[alt.i]}`;ver=alt.v[alt.i];if(on)start(p)}
+// ---- recording ----
+const tap=URL.createObjectURL(new Blob([`registerProcessor('tap',class extends AudioWorkletProcessor{process(i){if(i[0][0])this.port.postMessage([currentFrame,i[0][0].slice()]);return true}})`],{type:'text/javascript'}));
+let tapReady;
+let busy=false;async function record(){if(rec)return finish();if(busy)return;busy=true;try{await arm()}finally{busy=false}}
+async function arm(){let st;note('Opening the microphone.');try{await ac.resume();tapReady??=ac.audioWorklet.addModule(tap);await tapReady;st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1}})}catch(e){return note('The microphone is blocked. Allow it in the browser and press Record again.')}
+ const sec=info.sections.find(s=>s.name===$('over').value),n=ac.createMediaStreamSource(st),w=new AudioWorkletNode(ac,'tap'),q=ac.createGain();q.gain.value=0;n.connect(w).connect(q).connect(ac.destination);
+ rec={st,n,w,c:[],bar:sec?sec.bar:0,sec:sec?sec.name:null,go:ac.currentTime};w.port.onmessage=e=>rec&&rec.c.push(e.data);
+ if(sec){loop=null;const b=barS(),lead=sec.bar>0?b:0;for(let i=0;i<4;i++){const o=ac.createOscillator(),g=ac.createGain(),t=ac.currentTime+.1+i*b/4;o.frequency.value=i?1000:1500;g.gain.setValueAtTime(.25,t);g.gain.exponentialRampToValueAtTime(.001,t+.05);o.connect(g).connect(ac.destination);o.start(t);o.stop(t+.06)}
+  halt();on=false;const wait=.1+(lead?0:b);setTimeout(()=>{if(!rec)return;start(sec.bar*b-lead);rec.go=t0+sec.bar*b},Math.max(0,wait*1000-5));rec.go=ac.currentTime+.1+b}
+ $('rec').textContent='Stop';$('rec').classList.add('on');note(sec?`Recording over ${sec.name}. Four clicks, then you're in.`:'Recording. Sing, talk or hum the idea.')}
+async function finish(){const r=rec;rec=null;r.st.getTracks().forEach(t=>t.stop());r.n.disconnect();r.w.disconnect();if(on&&r.sec)pause();$('rec').textContent='Record';$('rec').classList.remove('on');
+ // line the voice up with the beat: drop what came before the downbeat plus the round-trip delay
+ const late=r.sec?(ac.outputLatency||ac.baseLatency||0)+.012:0,from=Math.round((r.go+late)*ac.sampleRate);let N=r.c.reduce((a,x)=>Math.max(a,x[0]+x[1].length-from),0);if(N<4410)return note('That was too short to keep.');
+ const v=new DataView(new ArrayBuffer(44+N*2)),S=(o,s)=>[...s].forEach((c,i)=>v.setUint8(o+i,c.charCodeAt(0)));S(0,'RIFF');v.setUint32(4,36+N*2,true);S(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,ac.sampleRate,true);v.setUint32(28,ac.sampleRate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);S(36,'data');v.setUint32(40,N*2,true);
+ for(const[f,x]of r.c)for(let i=0;i<x.length;i++){const k=f+i-from;if(k>=0&&k<N)v.setInt16(44+k*2,Math.max(-1,Math.min(1,x[i]))*32767,true)}
+ const nm=($('name').value.trim().replace(/[^a-z0-9_-]+/gi,'-').replace(/^[-_]+/,'').slice(0,40))||'idea',a=await fetch(`/take?name=${nm}&section=${encodeURIComponent(r.sec||'')}&bar=${r.bar}`,{method:'POST',body:v.buffer}),j=await a.json();note(a.ok?`Saved as ${j.name}. Tell me what you want done with it.`:j.error)}
+// ---- wiring ----
+$('play').onclick=()=>on?pause():start(at);$('rec').onclick=record;$('ab').onclick=flip;$('wrap').onclick=e=>{const r=$('wrap').getBoundingClientRect(),b=barS();seek(Math.floor((e.clientX-r.left)/r.width*info.seconds/b)*b)};
+addEventListener('keydown',e=>{if(/INPUT|SELECT/.test(e.target.tagName)||e.metaKey||e.ctrlKey||!info)return;const k=e.key.toLowerCase();if(k===' '){e.preventDefault();$('play').onclick()}else if(k==='r')record();else if(k==='x')flip();else if(k==='m'){marks.push(pos());draw();report()}});
+addEventListener('resize',draw);
+const report=()=>{if(!info)return;const p=pos(),s=secAt(p),b=x=>Math.floor(x/barS())+1;fetch('/now',{method:'POST',body:JSON.stringify({song,version:ver,playing:on,time:`${p/60|0}:${String(Math.floor(p%60)).padStart(2,'0')}`,bar:b(p),section:s?.name,bar_in_section:s?b(p)-s.bar:null,looping:loop?loop.map(b):null,markers:marks.map(m=>({bar:b(m),section:secAt(m)?.name})),muted:[...mute],soloed:[...solo],recording:!!rec,listening_to:alt?'AB'[alt.i]:mode})}).catch(()=>{})};
+setInterval(report,1000);
+(function tick(){if(info){const p=pos();$('head').style.transform=`translateX(${p/info.seconds*$('wrap').clientWidth}px)`;const s=secAt(p);$('pos').textContent=`${p/60|0}:${String(Math.floor(p%60)).padStart(2,'0')}  bar ${Math.floor(p/barS())+1}${s?', '+s.name:''}`}requestAnimationFrame(tick)})();
+const ev=new EventSource('/events');ev.onopen=()=>{takes();fetch('/state').then(r=>r.json()).then(s=>s.song&&(s.song!==song||s.version!==ver)&&load(s.song,s.version))};
+ev.onmessage=async e=>{const m=JSON.parse(e.data);if(m.do!=='say'&&m.do!=='takes'&&!rec)note('');try{if(m.do==='load')await load(m.song,m.version);else if(m.do==='preview'){mute=new Set(m.mute.split(',').filter(Boolean));solo=new Set(m.solo.split(',').filter(Boolean));await load(m.song,ver,'preview')}
+ else if(m.do==='play'){const p=find(m.at);if(m.at!=null&&p==null)return note(`I can't find ${m.at}`);start(p??pos());if(ac.state==='suspended')note('Click Play once so the browser allows sound.')}
+ else if(m.do==='pause')pause();else if(m.do==='loop'){const p=pos();if(m.from==='off')loop=null;else{const a=find(m.from),z=m.to!=null?find(m.to):null,s=info.sections.find(s=>s.bar*barS()===a);if(a==null)return note(`I can't find ${m.from}`);loop=[a,z??(s?(s.bar+s.bars)*barS():a+8*barS())];if(loop[1]<=loop[0])loop=null}draw();on||loop?start(p):0}
+ else if(m.do==='ab'){song=m.song;const b=await Promise.all([fetchMix('a'),fetchMix('b')]);alt={i:1,b,v:[m.a,m.b]};$('ab').style.display='';flip()}
+ else if(m.do==='say')note(m.text);else if(m.do==='takes')takes()}catch(x){note(String(x.message||x))}};
+</script></body></html>
