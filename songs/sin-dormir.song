@@ -1,57 +1,43 @@
-# Scene: six in the morning, she says she's asleep. She is not staying asleep.
-# Rule: seven parts at most, and the piano is held back until she goes out.
-# Signature: a real woman saying "Ábreme" (open up), and an old upright piano answering.
+# Slot: the middle of a hype set. The floor is already full, so the kick never leaves for more than two bars.
+# Rule: the hook is a real person saying "sin dormir", and something new arrives every eight or sixteen bars.
+# Signature: "Llevo dos noches sin dormir", alone, just before the drop.
 title Sin Dormir
 key A minor
 bpm 130
 swing 53
 seed 4
 groove 0 3 1 5 0 3 1 6 0 4 1 5 0 3 2 6
-accent 0 -1.5 0 -1 0 -1.5 0.5 -1 0 -1.5 0 -1 0 -1 1 -0.5
-master loud=-9 drive=1.3
+accent 0 -1 0 -0.5 0 -1 0.5 -0.5 0 -1 0 -0.5 0 -0.5 0.5 0
+master loud=-10 drive=1.2
 
-story intro  | Lights off. She says she's asleep. Her heart isn't.
-story tease  | Somebody is knocking.
-story build1 | Eat, friends. Drink, lovers. Get drunk.
-story drop1  | Open up.
-story roll   | Open up, now.
-story break  | She gets out of bed and goes into the city.
-story build2 | Every street, every square. Embers of fire, a fierce flame.
-story drop2  | She finds the one she came for.
-story peak   | And she doesn't let go.
-story outro  | Until the day breaks and the shadows run.
-
-# ---- one real reader, no tuning, no stretching ----
-voice dormia  take=cantar-5 from=35.05 to=38.35 land=35.62 |
-voice voz     take=cantar-5 from=38.68 to=40.75 land=39.44 |
+# ---- him: tatoeba.org sentence 10104411, no licence given ----
+voice dos     take=sindormir from=0.3 to=1.78 land=1.44 |
+voice sind    take=sindormir from=1.1 to=1.76 land=1.44 |
+voice sindup  take=sindormir from=1.1 to=1.76 land=1.44 speed=1.189 |
+voice sindhi  take=sindormir from=1.1 to=1.76 land=1.44 speed=1.335 |
+voice sindlo  take=sindormir from=1.1 to=1.78 land=1.44 speed=0.841 |
+# ---- her: Song of Songs, LibriVox, public domain ----
 voice abre    take=cantar-5 from=41.14 to=41.92 land=41.2 |
-voice comed   take=cantar-5 from=29.0 to=29.95 land=29.3 |
-voice amigos  take=cantar-5 from=30.45 to=31.3 land=30.75 |
 voice bebed   take=cantar-5 from=31.55 to=32.95 land=31.85 |
 voice embri   take=cantar-5 from=32.95 to=34.95 land=33.64 |
-voice levanta take=cantar-3 from=24.65 to=27.6 land=25.6 |
-voice calles  take=cantar-3 from=27.5 to=30.35 land=28.58 |
-voice nolo    take=cantar-3 from=33.45 to=35.7 land=34.68 |
 voice brasas  take=cantar-8 from=72.5 to=74.95 land=73.66 |
 voice llama   take=cantar-8 from=75.2 to=76.75 land=75.34 |
-voice halle   take=cantar-3 from=45.45 to=47.7 land=45.54 |
-voice nodeje  take=cantar-3 from=48.72 to=50.05 land=49.44 |
-voice dia     take=cantar-2 from=153.25 to=156.3 land=154.52 |
 
-# ---- the body ----
 track kick  kit   set=nkick gain=-6.5 trigger=1 hum=0.02 vary=0.03
 track sub   synth gain=-3 wave=sine cut=600 env=0 a=0.006 d=0.4 s=0.85 r=0.04 gate=0.95 duck=0.92 rel=0.11 glide=0.04 drive=0.4 vary=0
-track bass  synth gain=-1 wave=saw uni=2 det=6 cut=240 res=0.5 env=2.6 fd=0.08 d=0.14 s=0.35 r=0.03 gate=0.7 hp=95 drive=1.1 duck=0.75 rel=0.09 glide=0.03 vary=0.3 drift=0.3
+track bass  synth gain=-1 wave=saw uni=2 det=6 cut=240 res=0.5 env=2.6 fd=0.08 d=0.14 s=0.35 r=0.03 gate=0.7 hp=85 duck=0.75 rel=0.09 glide=0.03 drift=0 vary=0.15 drive=1.4
 # ---- the hands ----
-track clap  kit   set=nclap gain=1 loose=5 push=2 rev=0.12 size=0.3
-track hat   kit   set=nhat gain=0 loose=3 vary=0.4 duck=0.25 rel=0.08
-track shake kit   set=shaker gain=-3 loose=5 pan=-0.25 vary=0.4
+track clap  kit   set=nclap gain=1 loose=5 push=2 rev=0.12 size=0.3 hum=0.04
+track hat   kit   set=nhat gain=0 loose=3 rel=0.08 duck=0 vary=0.12 hum=0.05
+track shake kit   set=shaker gain=-3 loose=5 pan=-0.25 vary=0.12 hum=0.06
+track conga kit  set=conga gain=-3 loose=6 pan=0.22 rev=0.08 size=0.3 hum=0.08 vary=0.15 hp=210
 # ---- the heart ----
-track piano keys  set=piano gain=-5.5 hp=170 r=0.12 drive=0.25 duck=0.55 rel=0.13 rev=0.14 size=0.5
-track vox   vox   gain=1.5 hp=140 rev=0.1 size=0.4 dly=0 dtime=6 dfb=0.5
+track piano keys  set=piano gain=-5.5 hp=230 r=0.12 drive=0.25 rev=0.14 size=0.5 duck=0.3 rel=0.1
+track vox   vox   gain=1.5 hp=190 rev=0.1 size=0.4 dly=0 dtime=6 dfb=0.5
 # ---- the climb ----
 track snare kit   set=nsnare gain=-3 loose=2 rev=0.25 size=0.6
 track rise  riser gain=-6 len=8 duck=0.4
+track rise2 riser gain=-7 len=4 duck=0.4
 track thud  kit   set=nfx gain=-5 rev=0.3 size=1
 
 pattern k4   kick  deep . . . deep . . . deep . . . deep . . .
@@ -67,31 +53,32 @@ pattern roll snare crack? . . . crack? . . . crack . . . crack . . . | crack . .
 pattern fill snare .*8 crack? . . crack . crack crack:2 crack!
 pattern up   rise  x............... | ................ | ................ | ................ | ................ | ................ | ................ | ................
 pattern th   thud  thud .*15
-
-# ---- piano: a slow night, then the same hands wide open ----
-pattern p0   piano A3+E4 _*7 G4 _*3 C4 _*3 | A3+C4+E4 _*11 D4 _*3 | F3+C4 _*7 A4 _*3 G4 _*3 | E4 _*7 D4 _*3 B3 _*3
 pattern p1   piano A3+C4+E4+G4! _ . A3+C4+E4+G4 _ . A3+C4+E4+G4 _ . . A3+C4+E4+G4! _ . A3+C4+E4+G4? _ .  |  .*16  |  F3+A3+C4+E4! _ . F3+A3+C4+E4 _ . F3+A3+C4+E4 _ . . G3+B3+D4! _ . G3+B3+D4? _ .  |  .*16
 pattern p2   piano F3+C4+E4+A4! _ . F3+C4+E4+A4 _ . F3+C4+E4+A4! _ . . F3+C4+E4+A4 _ . G4? _ .  |  G3+B3+D4+B4! _ . G3+B3+D4+B4 _ . G3+B3+D4+B4! _ . . G3+B3+D4+B4 _ . A4? _ .  |  A3+C4+E4+C5! _ . A3+C4+E4+C5 _ . A3+C4+E4+C5! _ . . A3+C4+E4+C5 _ . B4? _ .  |  G3+C4+E4+E5! _ . G3+C4+E4+E5 _ . G3+C4+E4+D5! _ . . G3+C4+E4+C5 _ . G3+B3+D4+B4 _ .
+pattern s3   sub   . . A1 _ . . A1 . . . A1 _ . G1 _ .  |  . . A1 _ . . C2 _ . . A1 . E1 _ G1 .  |  . . A1 _ . . A1 . . . C2 _ . A1 _ .  |  . . E1 _ _ . E1 . G1 _ _ . G1 _ A1 .
+pattern b3   bass  . . A1! . . A1? A1 . . . A1! . . G1 . A2?  |  . . A1! . . A1? C2! . . . A1 . E1! . G1 .  |  . . A1! . . A1? A1 . . . C2! . . A1 . A2?  |  . . E1! . . E1? E1 . G1! . . G1? G1 . A1! A2?
+pattern co   conga . . low? . highm . high . . low? . low highm . high high?  |  . . low? . highm . high . midm? . low low . highm? high .
+pattern roll2 snare crack . . . crack . . . crack . . . crack . . . | crack . crack? . crack . crack? . crack . crack? . crack . crack? . | crack crack? crack crack? crack crack? crack crack? crack! crack crack! crack crack! crack crack! crack | crack! crack crack! crack crack! crack crack! crack .*8
+pattern up2  rise2 x...............|................|................|................
+pattern p3   piano F3+C4+E4+A4! _ . F3+C4+E4+A4 _ . F3+C4+E4+C5! _ . . F3+C4+E4+A4 _ . G4? _ .  |  G3+B3+D4+B4! _ . G3+B3+D4+B4 _ . G3+B3+D4+D5! _ . . G3+B3+D4+B4 _ . A4? _ .  |  A3+C4+E4+C5! _ . A3+C4+E4+C5 _ . A3+C4+E4+E5! _ . . A3+C4+E4+C5 _ . B4? _ .  |  G3+C4+E4+E5! _ . G3+C4+E4+E5 _ . G3+C4+E4+G5! _ . . G3+C4+E4+E5 _ . G3+B3+D4+D5 _ .
 
-# ---- her ----
-pattern v1   vox   .*112 | dormia .*15
-pattern v2   vox   .*32 | . . . . voz .*11 | .*16 | .*48 | . . . . . . . . abre^ .*7
-pattern v3   vox   comed .*7 amigos .*7 | .*16 | bebed .*15 | .*16 | abre .*7 abre .*7 | abre . . . abre . . . abre . . . abre . . . | abre _ abre? _ abre _ abre? _ abre _ abre _ abre _ abre! _ | . . . . embri .*11
-pattern v4   vox   abre! .*15 | .*12 abre^ . . . | .*16 | .*8 abre? . . . abre! . . .
-pattern v5   vox   abre! .*15 | .*12 abre^ . . . | . . . . . . . . abre . . . abre . . . | abre? _ abre? _ abre _ abre _ abre! .*7
-pattern v6   vox   .*16 | . . . . . . . . levanta .*7 | .*16 | .*16 | .*8 calles .*7 | .*16 | .*8 nolo .*7 | .*16
-pattern v7   vox   .*32 | .*8 calles .*7 | .*48 | .*8 nolo .*7 | .*16 | abre .*15 | abre .*15 | abre .*7 abre .*7 | abre . . . abre . . . abre . . . abre . . . | .*8 brasas .*7 | .*16 | abre _ abre _ abre _ abre _ abre! _ abre! _ abre! _ abre! _ | . . . . llama! .*11
-pattern v8   vox   .*48 | .*8 halle! .*7 | .*48 | .*12 abre^ . . .
-pattern v9   vox   abre! .*15 | .*12 abre^ . . . | .*16 | .*12 nodeje! . . . | abre! .*15 | .*12 abre^ . . . | .*8 abre . . . abre . . . | abre? _ abre? _ abre _ abre _ nodeje^ .*7
-pattern v10  vox   .*48 | .*8 dia^ .*7 | .*192
+# ---- the hook ----
+pattern v1   vox   .*112 | . . . . sind .*11 | .*48 | . . . . . . . . . . . . sind^ . . . | .*48 | . . . . sind . . . . . . . sindup^ . . .
+pattern v2   vox   .*48 | . . . . sind . . . . . . . abre^ . . . | .*48 | . . . . . . . . . . . . dos^ . . .
+pattern v3   vox   . . . . bebed .*11 | .*16 | sind .*15 | . . . . . . . . sindup .*7 | sind .*7 sindup .*7 | sind .*7 sindhi .*7 | dos@8 _ dos@8? _ dos@8 _ dos@8? _ dos@8 _ dos@8 _ dos@8! _ dos@8! _ | . . . . . . . . . . . . dos! . . .
+pattern v4   vox   .*16 | . . . . sind . . . . . . . sindup . . . | .*16 | . . . . sind . . . . . . . abre^ . . . | .*16 | . . . . sind . . . . . . . sindup . . . | .*16 | . . . . sind . . . . . . . sindlo^ . . .
+pattern v5   vox   .*16 | . . . . sind . . . . . . . sindup . . . | .*16 | . . . . sind . . . . . . . abre^ . . . | .*16 | . . . . sind . . . . . . . sindhi . . . | .*16 | . . . . sind . . . . . . . dos^ . . .
+pattern v6   vox   .*16 | .*8 brasas .*7 | . . . . sind .*11 | . . . . sindup . . . . . . . sindup . . . | sind . . . . . . . sindup . . . . . . . | sindhi . . . . . . . sindhi . . . . . . . | dos@8 _ dos@8 _ dos@8 _ dos@8 _ dos@8! _ dos@8! _ dos@8! _ dos@8! _ | . . . . llama! .*11
+pattern v7   vox   sindlo .*15 | . . . . sind . . . . . . . sind . . . | sindlo .*15 | . . . . sindup . . . . . . . sindhi . . . | sind . . . . . . . sind . . . . . . . | sindup . . . . . . . sindup . . . . . . . | sindhi . . . . . sindhi . . . . . sindhi . . . | . . . . . . . . . . . . dos! . . .
+pattern v8   vox   .*48 | . . . . sind . . . . . . . sindup^ . . . | .*240
 
-section intro   16 k4[gain=-3] h1[from=5,swap=0.1,gain=-3] sh[from=9,gain=-8>0] cl[from=9,gain=-3] s1[from=13,lp=60>200,gain=-3] v1 th[on=1/16]
-section tease    8 k4[gap=8/4,gain=-2] s1[gap=8/4,gain=-2] cl h1[swap=0.1] sh v2 b1[from=5,cut=0.35>0.9,gap=8/4]
-section build1   8 k4[to=6,hp=20>260] sh[to=7] roll[gain=-14>0,hp=200>900] up b1[to=7,cut=0.3>2.2,hp=95>500] v3[dly=0>0.35]
-section drop1   16 k4[gap=16/4] s1[gap=16/4] b1[cut=1>2.2,gap=16/4,swap=0.15] cl h16[swap=0.2] sh[swap=0.1] v4 th[on=1/16] fill[on=8/8]
-section roll     8 k4[gap=8/8] s1[gap=8/8] b1[cut=1.8>3,gap=8/8,swap=0.2] cl h16[swap=0.25] sh p1[lp=250>1500,gain=-7>-3] v5
-section break    8 p0[gain=2,rev=0.3] v6 th[on=1/8]
-section build2  16 p2[lp=350>9000,gain=-7>1,to=15] cl[from=5,to=15] k4[from=5,to=13,hp=60>300] sh[from=5,to=15,gain=-9>1] v7[dly=0>0.4] roll[from=9,gain=-20>1,hp=150>900] up[from=9]
-section drop2   16 k4[gap=16/4] s2[gap=16/4] b2[cut=1.1>2,gap=16/4,swap=0.15] p2 cl h16[swap=0.2] v8 th[on=1/16] fill[on=8/8]
-section peak    16 k4[gap=8/2] s2 b2[cut=1.8>3.2,swap=0.2] p2 cl h16[swap=0.3] sh[swap=0.2] v9 th[on=1/16] fill[on=8/8]
-section outro   16 k4 s1[to=8,lp=600>80] cl[to=12] h1[swap=0.2,gain=0>-6] sh[to=12] p2[to=4,lp=6000>300,gain=-2>-9] v10 th[on=1/16]
+section intro   16 k4[gain=-1] h1 sh[from=5,gain=-6>0,to=8] sh[from=9] co[from=9] cl[from=9] s1[from=9,lp=70>400] v1 th[on=1/16] fill[on=16/16]
+section tease    8 k4[gap=8/2] s1[gap=8/4] cl h1 sh v2 b1[cut=0.4>1.1,gap=8/4]
+section build1   8 k4[to=7,hp=20>220] sh[to=7] roll[gain=-14>1,hp=200>900] up b1[to=7,cut=0.4>2.4,hp=95>500] v3[dly=0>0.3]
+section drop1   16 k4[gap=16/2] s1[gap=16/4] b1[cut=1>2,gap=16/4] cl h16 sh v4 th[on=1/16] fill[on=8/8]
+section roll    16 k4[gap=16/2] s3 b3[cut=1.3>2.4] cl h16 co p1[lp=500>9000,gain=-4>0] v5 th[on=1/16] fill[on=8/8]
+section lift     8 k4[to=6,hp=20>200] cl[to=6] sh[to=7] p2[lp=700>12000,gain=-2>1,to=7] roll[gain=-14>1,hp=200>900] up v6[dly=0>0.3]
+section drop2   16 k4[gap=16/2] s2[gap=16/4] b2[cut=1.2>2.2,gap=16/4] p2 cl h16 sh v4 th[on=1/16] fill[on=8/8]
+section switch   8 k4[gap=8/4] s3[to=7] b3[cut=0.7>2.8,to=7] cl h16[to=7] co[to=7] roll2[from=5,gain=-12>1,hp=200>800] up2[from=5] v7
+section peak    16 k4[gap=8/2] s2 b2[cut=1.8>3.2] p2[to=8] p3[from=9] cl h16 co v5 th[on=1/16] fill[on=8/8]
+section outro   16 k4 s1[to=8,lp=600>80] cl[to=12] h1 sh[to=12] co[to=8] b1[to=4,cut=1.5>0.4] v8 th[on=1/16]

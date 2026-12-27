@@ -1,4 +1,4 @@
-# Scene: where and when does this happen?
+# Slot: where in a set does this play?
 # Rule: seven parts at most, and one thing held back for the second drop.
 # Signature: the one sound people will describe to a friend. Find a real voice first: ./nightingale people
 title New House
@@ -8,18 +8,8 @@ swing 53
 seed 4
 groove 0 3 1 5 0 3 1 6 0 4 1 5 0 3 2 6
 accent 0 -1.5 0 -1 0 -1.5 0.5 -1 0 -1.5 0 -1 0 -1 1 -0.5
-master loud=-9 drive=1.3
+master loud=-10 drive=1.2
 
-story intro | (write what happens here)
-story tease | (write what happens here)
-story build1 | (write what happens here)
-story drop1 | (write what happens here)
-story roll | (write what happens here)
-story break | (write what happens here)
-story build2 | (write what happens here)
-story drop2 | (write what happens here)
-story peak | (write what happens here)
-story outro | (write what happens here)
 
 # ---- the body ----
 track kick  kit   set=nkick gain=-6.5 trigger=1 hum=0.02 vary=0.03
