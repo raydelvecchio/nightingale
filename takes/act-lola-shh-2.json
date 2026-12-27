@@ -1,0 +1,29 @@
+{
+ "words": [
+  {
+   "word": "¡Shhh!",
+   "at": 0.0,
+   "step": 0.0,
+   "sure": 0.5
+  },
+  {
+   "word": "Sin",
+   "at": 1.0,
+   "step": 8.5,
+   "sure": 0.6
+  },
+  {
+   "word": "dormir.",
+   "at": 1.26,
+   "step": 10.8,
+   "sure": 1.0
+  }
+ ],
+ "text": "¡Shhh! Sin dormir.",
+ "language": "es",
+ "seconds": 2.0,
+ "starts_at_step": 2.5,
+ "beats": 3.31,
+ "melody": ". . . . . . . . . . . . . . . . | . . . . . . . . . . . . . . . .",
+ "off_pitch_cents": 25
+}

@@ -1,0 +1,77 @@
+{
+ "words": [
+  {
+   "word": "Son",
+   "at": 0.0,
+   "step": 0.0,
+   "sure": 0.63
+  },
+  {
+   "word": "las",
+   "at": 0.54,
+   "step": 4.6,
+   "sure": 0.99
+  },
+  {
+   "word": "seis",
+   "at": 0.72,
+   "step": 6.1,
+   "sure": 0.52
+  },
+  {
+   "word": "de",
+   "at": 1.0,
+   "step": 8.5,
+   "sure": 0.99
+  },
+  {
+   "word": "la",
+   "at": 1.2,
+   "step": 10.2,
+   "sure": 1.0
+  },
+  {
+   "word": "mañana",
+   "at": 1.28,
+   "step": 10.9,
+   "sure": 1.0
+  },
+  {
+   "word": "y",
+   "at": 1.68,
+   "step": 14.3,
+   "sure": 0.77
+  },
+  {
+   "word": "nadie",
+   "at": 2.54,
+   "step": 21.7,
+   "sure": 1.0
+  },
+  {
+   "word": "se",
+   "at": 2.82,
+   "step": 24.1,
+   "sure": 1.0
+  },
+  {
+   "word": "quiere",
+   "at": 3.04,
+   "step": 25.9,
+   "sure": 1.0
+  },
+  {
+   "word": "ir.",
+   "at": 3.3,
+   "step": 28.2,
+   "sure": 1.0
+  }
+ ],
+ "text": "Son las seis de la mañana y nadie se quiere ir.",
+ "language": "es",
+ "seconds": 3.68,
+ "starts_at_step": 2.7,
+ "beats": 7.19,
+ "melody": ". . . . . . . . . . . . . . . . | . . . . . . . . . . . . . . . .",
+ "off_pitch_cents": 24
+}
