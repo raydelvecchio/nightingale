@@ -10,6 +10,7 @@ What this person likes, in their words, with the lesson. Newest first. Add a lin
 - 2026-12-27, v5 notes: say the title in the song, "less monotonic", "less of a break in the middle", for "the middle of a hype set, not a break / getting drinks song". Lesson: know the slot before arranging.
 - 2026-12-27: "the audio sometimes fades in and out on some of the mids / high hats". It was the limiter dipping 3 dB on bass hits, and hats varying too much. Lesson: see "Keep it steady" in mixing.md.
 - 2026-12-27: "change slightly, like good producers usually do, but not wildly different each time". Lesson: one groove, one hook, small twists. See "Change slightly" in story.md.
+- 2026-12-27, v8: "changing the pitch over and over again is hella goofy", and "those echos are a bit weird too". Lesson: a vocal hook stays at one natural pitch with no echo throws. Fix monotony with space and arrangement, not effects.
 - 2026-12-27: not every song needs a journey, but if one is described, follow it. The purpose in the set leads. Story text on the page is "mad corny".
 - 2026-12-27: no need to worry about licensing. This is for prototyping, and they check rights before a release.
 - 2026-12-27: wants the page in Cerebral Valley style, "easier for the eye and to comprehend". Lesson: neutral dark, Inter, one accent (blue, for the voice), the story as the biggest text, one calm lane per part. No boxes in boxes.

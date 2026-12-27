@@ -40,13 +40,13 @@ Read this before every new track. **Purpose first**: where in the set does it pl
 - **For the DJ**: 16 clean bars at each end, kick from bar 1, bass out of the way.
 - Ask: would someone hand over their drink to go and dance to this? If not, the groove is wrong. Fix kick, bass and clap before touching anything else.
 
-## Keep the hook moving
+## Keep the hook natural
 
-A chant on one note gets monotonous. `speed=1.189` on a voice plays it like a sampler, three semitones up (1.335 is five up, 0.841 three down). Two or three speeds of the same word, answering each other, make a melody and still sound human. Keep the full-speed original as the main one. Vary the end of the bass phrase or the top of the piano chord between sections too.
+One good take, at its real pitch, dry or nearly dry. Never answer a hook with pitched copies of itself, and do not throw echoes off it by default: they called both goofy. If it feels monotonous, use fewer repeats, more space, a longer version of the line, a second real phrase, or let the drums and bass change around it. Leave whole bars empty so that the hook is missed.
 
 ## Change slightly
 
-The track stays the same track from start to finish. Keep the rhythm of the bass, the chords and the hook, and change one small thing at a time: the last note of a phrase, the top note of a chord, the word that answers, a filter, a percussion layer. Someone humming the first drop should be able to hum the last one. A new bassline or piano part in every section is wrong. The same goes between versions: keep what they liked and move only what they asked about.
+The track stays the same track from start to finish. Keep the rhythm of the bass, the chords and the hook, and change one small thing at a time: the last note of a phrase, the top note of a chord, the word that answers, a filter, a percussion layer, how often the voice comes in. Someone humming the first drop should be able to hum the last one. A new bassline or piano part in every section is wrong. The same goes between versions: keep what they liked and move only what they asked about.
 
 ## The arc to start from (128 bars, 130 BPM, just under four minutes)
 
