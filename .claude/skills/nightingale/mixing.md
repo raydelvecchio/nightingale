@@ -9,7 +9,7 @@
 
 ## Reading check
 
-- `vs carnet` is our busiest section minus theirs. Within 3 dB per band is a normal difference in taste; more needs a reason.
+- `vs NAME` is our busiest section minus theirs. Within 3 dB per band is a normal difference in taste; more needs a reason.
 - `alive` lines: `same_*` near 1.0 is a photocopy. `deep`, `body`, `growl` describe the bass between kicks.
 - `speakers` shows level kept on each system. Phone much lower than the reference means the bass has no upper harmonics and the hook is buried. `mono_loss` below -1.5 means wide sounds vanish on club systems.
 - `true peak` should be -1.0 dB or lower. The master handles this, along with mono bass below 120 Hz.
@@ -17,6 +17,10 @@
 ## Keep it steady
 
 Hats and mids that fade in and out are nearly always our own doing: pushing the master too hard (above about `loud=-9.5` with a heavy sub), `duck` on hats, `vary` over 0.2, or `swap` and `?` on the main hat. Put variation in the bass, voice and percussion, and keep the main hat even.
+
+## Heavy bass music
+
+Measured on current releases: about -3 dB of the energy below 60 Hz, a dip of 10 dB at 120-500 Hz, then -7 to -9 dB at 2-8 kHz. So keep mud out of the basses (`hp=150` in the recipe, `bite` up) and let a separate sine carry the weight. `loud=-5.5 drive=2` is right for this and wrong for house. Leave the bar before a drop truly empty: a riser or reverb that runs through it costs more impact than any plugin adds.
 
 ## Fixes
 

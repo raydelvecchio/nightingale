@@ -14,11 +14,11 @@ Read the file for the job before you start:
 | Commands and song format | [GUIDE.md](../../../GUIDE.md) |
 | **Every new track**, more energy, builds, "too much going on" | [story.md](story.md), always first |
 | Notes, grooves, sections, "it's boring" | [composition.md](composition.md) |
-| Drums, bass, any new sound | [sound-design.md](sound-design.md) |
+| Drums, bass, wubs, growls, any new sound | [sound-design.md](sound-design.md) |
 | Singing, talking, recordings, casting | [vocals.md](vocals.md) |
 | Balance, loudness, speakers | [mixing.md](mixing.md) |
 | "It sounds AI", or before calling a track done | [critique.md](critique.md) |
-| What this person likes and hates | [taste.md](taste.md), every session |
+| What this person likes and hates | `taste.md` in this folder, every session. It is private and not in git; if it is missing, start one |
 | Prompts to suggest or run | [prompts.md](prompts.md) |
 
 ## The loop
@@ -29,7 +29,8 @@ Read the file for the job before you start:
 4. `render`, then `loop` or `play` the exact bars.
 5. `check` with a reference. Fix what the numbers show before they hear it twice.
 6. Tell them in a sentence what to listen for. Ask one question they can answer by feel, or give them two versions with `ab`.
-7. When they react, write it in `taste.md` in their words, commit, push.
+7. When they react, write it in `taste.md` in their words, newest first, with the lesson.
+8. When a track is finished, `./nightingale snapshot "note"` keeps all of it in `projects/`.
 
 You cannot hear. You can measure, and you can ask. Say "the numbers say" or "tell me if"; never "this sounds great".
 
@@ -48,12 +49,12 @@ Defences, one for each: bass phrases of 8 bars, patterns of 4 or more with chanc
 
 ## House rules, for every track
 
-1. **Real voices only.** The person's own, or a real reader from `./nightingale people`. Synthetic ones (`act`, `by=`) are for sketching where words go. `check` flags them.
+1. **Real voices only.** The person's own, or a real speaker from `./nightingale people`. Synthetic ones (`act`, `by=`) are for sketching where words go. `check` flags them.
 2. **Leave the voice alone.** No tuning, no stretching, no forced lengths. Cut at the breaths and use `land` to put a word on the beat.
 3. **The slot decides.** Ask or infer where in a set the track plays: warm-up, middle of a hype set, peak, closing, after hours. Write it as `# Slot:` at the top and let it settle the energy, the breaks and the length. A story is optional: when they describe one, follow it and plan it with `story` lines; when they do not, do not invent one.
 4. **Seven parts at most** at once. Adding something means asking what leaves.
 5. **Hold one thing back** for the second drop.
-6. **Real instruments for the heart**: `keys set=piano` or `set=vibes`, or something the person plays.
+6. **Real instruments for the heart**: `keys set=piano`, `set=sax` or `set=vibes`, or something the person plays.
 7. **It has to make people dance.** The groove works with three parts before a fourth exists.
 8. **This is for prototyping, so licensing never stops the work.** Use the sample that sounds best. Write where it came from beside it in the song, and the person will check rights if a track is going to be released.
 9. Every render is an AIFF. When they ask for the file, put a copy where they said.
@@ -85,6 +86,6 @@ Tools and skill change together. Whenever you add or change a command, setting, 
 
 1. Update GUIDE.md and the matching file here in the same commit.
 2. Run `./nightingale doctor`. It fails if any command or setting is undocumented.
-3. If you learned something by trial, add it to `taste.md` or the matching file, with the reason.
+3. If you learned something any producer could use, add it to the matching file here with the reason. If it is about this person, it goes in `taste.md`.
 
-Commit as you go with messages that describe the sound or the tool, in the owner's name only: no co-author or "generated with" lines. This skill belongs to this repository; do not publish it to any registry.
+Only reusable things go in git: tools, recipes, starters, docs. Songs, recordings, references and taste stay on this computer. Commit messages describe the tool or the sound.

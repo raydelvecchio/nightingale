@@ -1,6 +1,6 @@
 # Vocals
 
-Best to worst: **their own voice**, **a real reader** from the people library, then nothing at all. Synthetic voices are only for sketching. The person has rejected them twice, however good they measured.
+Best to worst: **their own voice**, **a real reader** from the people library, then nothing at all. Synthetic voices are only for sketching. People reject them, however well they measure.
 
 ## Real people
 
@@ -8,7 +8,7 @@ LibriVox volunteers read poems, plays and old books aloud and give the recording
 
     ./nightingale people search "amor noche"             books and poems (add a language: english, portuguese, french...)
     ./nightingale people get ITEM                        its chapters
-    ./nightingale people get ITEM 5 cantar-5             download chapter 5 and write down every word with its time
+    ./nightingale people get ITEM 5 poem-5               download chapter 5 and write down every word with its time
     ./nightingale people find "noche"                    every phrase with that word, as numbered pads, with a voice line to paste
     ./nightingale people fetch                           download everything listed in people/ again
 
@@ -20,7 +20,11 @@ LibriVox volunteers read poems, plays and old books aloud and give the recording
 
 In the song, cut with `from` and `to`, leaving 0.1 to 0.2 seconds of breath in front, and give `land` the time of the word that should hit the step. What comes before it plays early, the way a singer leans into a line:
 
-    voice embri take=cantar-5 from=32.95 to=34.95 land=33.64 |
+    voice line take=poem-5 from=32.95 to=34.95 land=33.64 |
+
+## Short spoken lines
+
+For a hook of two or three plain words, [Tatoeba](https://tatoeba.org) has everyday sentences read by real people in many languages. Search `https://tatoeba.org/en/api_v0/search?query="wait a minute"&from=eng&has_audio=yes&sort=words`, download `https://tatoeba.org/audio/download/AUDIO_ID` one at a time, then `./nightingale import FILE NAME` and `take NAME en` for the word times. Pick lines by one speaker so they become a character. Licences differ per speaker: note the sentence in the song.
 
 ## Their recording
 
@@ -37,17 +41,17 @@ To coach a take: give a picture, not a pitch. "Say it as if you're about to leav
 
 For trying out words before a person says them. Replace it before calling anything finished.
 
-    ./nightingale cast lola "description" ["audition line"] [spanish|english]
-    ./nightingale cast lola pick 2
+    ./nightingale cast ana "description" ["audition line"] [spanish|english]
+    ./nightingale cast ana pick 2
     ./nightingale cast me from idea-1             use a recording as the voice
-    ./nightingale act lola "Baja la luz... sube el bajo." 4 luz
-    ./nightingale hear act-lola-luz-1 act-lola-luz-3
+    ./nightingale act ana "Baja la luz... sube el bajo." 4 luz
+    ./nightingale hear act-ana-luz-1 act-ana-luz-3
     ./nightingale cast                            who is in the cast
 
 - Describe a person in a situation, not a sound: age, city, how close they are to the microphone, what kind of night it has been, what they want. Add "natural, uneven, audible breaths, not a narrator".
 - `act` records several takes and reports how many words came through, length in beats, and pitch movement. Drop takes under 90% unless the slip is charming. Under 3 semitones of movement usually sounds read aloud; very high can be comic.
 - Punctuation directs: `...` waits, `!` lifts, `¿?` curls up. Write how people talk, with half sentences and repeats.
-- Performances land in `takes/`. When a song uses one, commit it (`git add -f takes/act-...`) so the song can be rebuilt. The person's own recordings stay out of git unless they say otherwise.
+- Performances land in `takes/`. All recordings stay out of git.
 - Only copy the voice of the person asking, or of someone who has agreed. Never imitate an artist or any real person who has not.
 
 ## Words

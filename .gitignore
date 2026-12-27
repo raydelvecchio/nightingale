@@ -1,13 +1,21 @@
+# built or downloaded by setup.sh and the tools
 .venv/
 .voices/
 models/
-build/
 bin/
-takes/*
+build/
 sounds/
 __pycache__/
 .DS_Store
 *.wav
-!cast/*.wav
 *.aiff
 *.mp3
+
+# what a person makes here stays on their computer
+songs/
+projects/
+takes/
+people/
+cast/
+refs/
+.claude/skills/nightingale/taste.md

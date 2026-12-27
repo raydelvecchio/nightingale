@@ -22,10 +22,11 @@ There is no interface for most of this. The person talks; the agent runs the com
     ./nightingale takes | take [NAME] [es|en]    list recordings; words, timing and melody of one (newest by default)
     ./nightingale import FILE NAME     use an audio file as a recording
     ./nightingale export [zip]         a package for Ableton, FL Studio and others: stems, MIDI, sounds, settings
+    ./nightingale snapshot "note"      keep a finished track whole in projects/: master, stems, MIDI, sounds, voices, settings
     ./nightingale spark                random creative constraints
     ./nightingale doctor               check that tools, docs, recipes and songs agree
 
-Sounds (details in the skill's sound-design.md):
+Sounds, drums and the bass engines for wubs and growls (details in the skill's sound-design.md):
 
     ./nightingale hear SET | SET/SOUND | RECORDING ...     play sounds or recordings as pads
     ./nightingale sound list | fetch | make | vary | keep | info | all | add | chop | resample | pack
@@ -59,7 +60,7 @@ One statement per line. `#` starts a comment. A step is a 16th note; 16 steps ar
 Any track: `gain` dB, `pan`, `hp`, `lp`, `drive`, `duck` 0-1 (dips under the kick) with `rel` seconds, `rev` with `size`, `dly` with `dtime` steps and `dfb`, `crush` (old sampler rate, Hz), `wow` (tape wobble, ms).
 Feel, on any track: `loose` (random timing, ms), `push` (always late by ms, minus is early), `vary` 0-1 (each hit a little different), `hum` (loudness differences), `drift` (slow wandering, octaves).
 kit: `set=NAME` plays recordings from `sounds/NAME`, a new take each hit. `pitch`, `decay`, `back=1` reverse, `loop=1` fills held notes, `trigger=1` makes it duck the others as a kick does, `art=NAME` is the sound `x` plays.
-keys: `set=piano` or `set=vibes` plays a recorded instrument by note, like a synth track. `r` is the ring after the finger lifts, `strum` the ms between fingers.
+keys: `set=piano`, `set=sax` or `set=vibes` plays a recorded instrument by note, like a synth track. `r` is the ring after the finger lifts, `strum` the ms between fingers.
 Drums: `tune` Hz, `decay`, `open`, `tone` Hz, `punch`, `click`, `snap`, `width`, `noise`, `fm`, `ratio`. riser, down, impact: `len` bars.
 synth: `wave` saw|square|sine|tri|fm, `uni` 1-7 with `det` cents, `sub`, filter `cut` `res` `env` (octaves) `fd` (seconds), amp `a d s r`, `gate`, `glide`, `fm`, `ratio`, `lfo` (length in steps) with `lfoamt` octaves, `width`, `noise`.
 

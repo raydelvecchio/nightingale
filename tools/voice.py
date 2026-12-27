@@ -5,7 +5,7 @@ import numpy as np, soundfile as sf
 from scipy.signal import butter, resample_poly, sosfilt, sosfiltfilt
 
 warnings.filterwarnings("ignore")
-ROOT = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SR, VERSION = 44100, "5"
 _k = None
 SEM = dict(C=0, D=2, E=4, F=5, G=7, A=9, B=11)

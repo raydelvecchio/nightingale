@@ -11,7 +11,7 @@ for w in re.findall(r"what === \"(list|fetch|add|chop|resample|pack)\"|\"(make|v
 tk = " ".join(re.findall(r'"([^"]*)"', c.split("static const char *TK =")[1].split(";")[0])).split(); sec = re.search(r'known\(&u->o, "([^"]*)"\)', c)[1].split(); kinds = re.search(r'strstr\(" (kick [^"]*)"', c)[1].split()
 for w in {*tk, *sec, *kinds}: has(w, guide) or bad.append(f"song setting '{w}' is not in GUIDE.md")
 for w in re.findall(r'!strcmp\(w, "(\w+)"\)', c): has(w, guide) or bad.append(f"song statement '{w}' is not in GUIDE.md")
-vk = re.search(r"KEYS = \{([^}]*)\}", read("voice.py"))[1]
+vk = re.search(r"KEYS = \{([^}]*)\}", read("tools/voice.py"))[1]
 for w in re.findall(r'"(\w+)"', vk): has(w, docs) or bad.append(f"voice setting '{w}' is not in the docs")
 for w in {*forge.LAYER, *forge.OUT, *forge.KINDS, *forge.SHAPES, *(k for d in forge.KINDS.values() for k in d)}: has(w, sound) or bad.append(f"recipe word '{w}' is not in sound-design.md")
 for f in glob.glob("recipes/*/*.txt"):

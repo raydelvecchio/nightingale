@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // Nightingale command line: every studio action is one command. See GUIDE.md.
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, copyFileSync, statSync, openSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, copyFileSync, statSync, openSync, renameSync, rmSync, cpSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { homedir } from "node:os";
 const ROOT = import.meta.dir, URL_ = "http://127.0.0.1:4141";
@@ -11,8 +11,8 @@ const run = (c: string[]) => { const p = Bun.spawnSync(c, { stdout: "pipe", stde
 const read = (p: string) => readFileSync(p, "utf8");
 const names = () => readdirSync("songs").filter(f => f.endsWith(".song")).map(f => f.slice(0, -5));
 const clean = (s: string) => /^[a-z0-9][a-z0-9_-]{0,60}$/i.test(s) ? s : fail(`bad name '${s}': use letters, numbers and dashes`);
-mkdirSync("build", { recursive: true }); mkdirSync("takes", { recursive: true });
-const current = () => existsSync("build/current") ? read("build/current") : names()[0] ?? fail("no songs yet");
+for (const d of ["build", "songs", "takes", "people", "refs", "cast"]) mkdirSync(d, { recursive: true });
+const current = () => existsSync("build/current") ? read("build/current") : names()[0] ?? fail("no songs yet: ./nightingale new house|techno|dubstep NAME");
 const versions = (s: string) => existsSync(`build/${s}/versions`) ? readdirSync(`build/${s}/versions`).filter(f => f.endsWith(".song")).sort() : [];
 const pad = (n: number) => String(n).padStart(3, "0");
 const field = (s: string, k: string, d: string) => read(`songs/${s}.song`).match(new RegExp(`^${k}\\s+(.+)$`, "m"))?.[1].trim() ?? d;
@@ -40,7 +40,7 @@ function engine() {
 }
 function build(song: string, src: string, out: string, extra: string[] = []) {
   engine(); mkdirSync(`${out}/stems`, { recursive: true }); mkdirSync(`build/${song}/vox`, { recursive: true });
-  if (/^voice\s/m.test(read(src))) { const v = run([".venv/bin/python", "voice.py", "vox", src, `build/${song}/vox`]); if (!v.ok) fail(v.err); }
+  if (/^voice\s/m.test(read(src))) { const v = run([".venv/bin/python", "tools/voice.py", "vox", src, `build/${song}/vox`]); if (!v.ok) fail(v.err); }
   const r = run(["bin/tt", src, out, `build/${song}/vox`, ...extra]); if (!r.ok) fail(r.err); return r.out;
 }
 const LIB = resolve(homedir(), "Music/Nightingale");
@@ -58,11 +58,11 @@ async function render(song: string, note: string) {
   writeFileSync(`build/${song}/version`, String(n)); console.log(`v${n}  ${line}\n${aiff(`build/${song}/mix.wav`, master(song), song)}`); await send({ do: "load", song, version: n });
 }
 async function perform(job: any, text: string, lang: string) {
-  const p = Bun.spawnSync([".voices/bin/python", "act.py"], { stdin: Buffer.from(JSON.stringify(job)), stdout: "pipe", stderr: "pipe" }); if (p.exitCode) fail(p.stderr.toString().trim().split("\n").slice(-3).join("\n"));
-  const names = job.out.map((f: string) => basename(f, ".wav")), s = current(), r = run([".venv/bin/python", "voice.py", "judge", field(s, "key", "A minor"), field(s, "bpm", "128"), lang === "english" ? "en" : "es", text, ...names]); if (!r.ok) fail(r.err); console.log(r.out); await C.hear(...names);
+  const p = Bun.spawnSync([".voices/bin/python", "tools/act.py"], { stdin: Buffer.from(JSON.stringify(job)), stdout: "pipe", stderr: "pipe" }); if (p.exitCode) fail(p.stderr.toString().trim().split("\n").slice(-3).join("\n"));
+  const names = job.out.map((f: string) => basename(f, ".wav")), s = current(), r = run([".venv/bin/python", "tools/voice.py", "judge", field(s, "key", "A minor"), field(s, "bpm", "128"), lang === "english" ? "en" : "es", text, ...names]); if (!r.ok) fail(r.err); console.log(r.out); await C.hear(...names);
 }
 const C: Record<string, (...x: any[]) => any> = {
-  async open() { const s = current(); if (!existsSync(`build/${s}/info.json`)) await render(s, "first render"); await up(); run(["open", URL_]); console.log(`studio open at ${URL_}`); },
+  async open() { if (!names().length) { copyFileSync("starters/house.song", "songs/first.song"); } const s = current(); if (!existsSync(`build/${s}/info.json`)) await render(s, "first render"); await up(); run(["open", URL_]); console.log(`studio open at ${URL_}`); },
   stop_server() { run(["pkill", "-f", "bun server.ts"]); },
   songs() { for (const s of names()) console.log(s === current() ? "*" : " ", s, `${field(s, "bpm", "?")} BPM, ${field(s, "key", "?")}, ${versions(s).length} versions`); },
   async new() { const g = a[0], s = clean(a[1] ?? ""); if (!existsSync(`starters/${g}.song`)) fail(`starters: ${readdirSync("starters").map(f => f.slice(0, -5)).join(", ")}`); if (names().includes(s)) fail(`'${s}' already exists`); copyFileSync(`starters/${g}.song`, `songs/${s}.song`); await render(s, `new ${g} track`); },
@@ -80,10 +80,10 @@ const C: Record<string, (...x: any[]) => any> = {
   async mute() { await send({ do: "mix", mute: a.join(",") }); },
   async full() { await send({ do: "mix" }); },
   async say() { await send({ do: "say", text: a.join(" ") }); },
-  check() { const s = current(); build(s, `songs/${s}.song`, `build/${s}`, ["--stems"]); const r = run([".venv/bin/python", "listen.py", "check", s, ...a]); if (!r.ok) fail(r.err); console.log(r.out); },
-  ref() { if (!a[0]) { console.log(readdirSync("refs").join("\n")); return; } const r = run([".venv/bin/python", "listen.py", "ref", resolve(process.env.PWD ?? ".", a[0]), clean(a[1] ?? "")]); if (!r.ok) fail(r.err); console.log(r.out); },
+  check() { const s = current(); build(s, `songs/${s}.song`, `build/${s}`, ["--stems"]); const r = run([".venv/bin/python", "tools/listen.py", "check", s, ...a]); if (!r.ok) fail(r.err); console.log(r.out); },
+  ref() { if (!a[0]) { console.log(readdirSync("refs").join("\n")); return; } const r = run([".venv/bin/python", "tools/listen.py", "ref", resolve(process.env.PWD ?? ".", a[0]), clean(a[1] ?? "")]); if (!r.ok) fail(r.err); console.log(r.out); },
   takes() { for (const f of readdirSync("takes").filter(f => f.endsWith(".wav"))) { const m = `takes/${f.replace(".wav", ".json")}`; const j = existsSync(m) ? JSON.parse(read(m)) : {}; console.log(f.slice(0, -4), JSON.stringify({ song: j.song, over: j.section, from_bar: j.bar, text: j.text })); } },
-  take() { const s = current(), n = a[0] ?? readdirSync("takes").filter(f => f.endsWith(".wav")).sort((x, y) => statSync(`takes/${y}`).mtimeMs - statSync(`takes/${x}`).mtimeMs)[0]?.slice(0, -4) ?? fail("no recordings yet"); const r = run([".venv/bin/python", "voice.py", "take", n, field(s, "key", "A minor"), field(s, "bpm", "128"), ...(a[1] ? [a[1]] : [])]); if (!r.ok) fail(r.err); console.log(n, r.out); },
+  take() { const s = current(), n = a[0] ?? readdirSync("takes").filter(f => f.endsWith(".wav")).sort((x, y) => statSync(`takes/${y}`).mtimeMs - statSync(`takes/${x}`).mtimeMs)[0]?.slice(0, -4) ?? fail("no recordings yet"); const r = run([".venv/bin/python", "tools/voice.py", "take", n, field(s, "key", "A minor"), field(s, "bpm", "128"), ...(a[1] ? [a[1]] : [])]); if (!r.ok) fail(r.err); console.log(n, r.out); },
   import() { const n = clean(a[1] ?? ""); const r = run(["ffmpeg", "-v", "error", "-n", "-i", resolve(process.env.PWD ?? ".", a[0]), "-ac", "1", "-ar", "44100", `takes/${n}.wav`]); if (!r.ok) fail(r.err || "import failed"); console.log(`imported as take '${n}'`); },
   export() { // everything a DAW needs: mix, stems, MIDI and the sounds the song uses
     const s = current(), t = field(s, "title", s).replace(/[\/:]/g, "-"), out = `${LIB}/${t} project`, txt = read(`songs/${s}.song`); build(s, `songs/${s}.song`, `build/${s}`, ["--stems"]); aiff(`build/${s}/mix.wav`, master(s), s);
@@ -91,20 +91,28 @@ const C: Record<string, (...x: any[]) => any> = {
     if (existsSync(`${out}/stems`)) for (const f of readdirSync(`${out}/stems`)) if (f.startsWith(`${t} - `) && f.endsWith(".aiff")) rmSync(`${out}/stems/${f}`);
     if (existsSync(`${out}/sounds`)) for (const f of readdirSync(`${out}/sounds`)) if (existsSync(`sounds/${f}`) && existsSync(`${out}/sounds/${f}/${f}.sfz`)) rmSync(`${out}/sounds/${f}`, { recursive: true });
     for (const m of txt.matchAll(/^track\s+(\S+)/gm)) aiff(`build/${s}/stems/${m[1]}.wav`, `${out}/stems/${t} - ${m[1]}.aiff`, s, `${t} - ${m[1]}`);
-    const py = (...x: string[]) => { const r = run([".venv/bin/python", "pack.py", ...x]); if (!r.ok) fail(r.err); console.log(r.out); }; py("midi", s, `${out}/midi`); py("sheet", s, out); copyFileSync(`songs/${s}.song`, `${out}/${s}.song`); const sets = [...new Set([...txt.matchAll(/^track\s+\S+\s+(?:kit|keys)\s.*?set=(\w+)/gm)].map(m => m[1]))]; if (sets.length) py("sounds", `${out}/sounds`, ...sets); 
+    const py = (...x: string[]) => { const r = run([".venv/bin/python", "tools/pack.py", ...x]); if (!r.ok) fail(r.err); console.log(r.out); }; py("midi", s, `${out}/midi`); py("sheet", s, out); copyFileSync(`songs/${s}.song`, `${out}/${s}.song`); const sets = [...new Set([...txt.matchAll(/^track\s+\S+\s+(?:kit|keys)\s.*?set=(\w+)/gm)].map(m => m[1]))]; if (sets.length) py("sounds", `${out}/sounds`, ...sets); 
     if (a[0] === "zip") { rmSync(`${out}.zip`, { force: true }); const z = run(["ditto", "-c", "-k", "--keepParent", "--zlibCompressionLevel", "1", out, `${out}.zip`]); if (!z.ok) fail(z.err); console.log(`${out}.zip`); }
     console.log(`${master(s)}\n${out}/`);
+  },
+  snapshot() { // a finished version, kept whole in the repo: master, song, stems, MIDI, sounds, voice clips
+    const s = current(); C.export(); const t = field(s, "title", s).replace(/[\/:]/g, "-"), v = versions(s).findLast(f => read(`build/${s}/versions/${f}`) === read(`songs/${s}.song`)) ?? fail("render first"), n = parseInt(v), src = `${LIB}/${t} project`, out = `projects/${s}/v${n}`;
+    if (existsSync(out)) fail(`${out} is already saved`); mkdirSync(`${out}/stems`, { recursive: true }); mkdirSync(`${out}/voices`);
+    copyFileSync(master(s), `${out}/${t}.aiff`); for (const f of ["midi", "sounds"]) if (existsSync(`${src}/${f}`)) cpSync(`${src}/${f}`, `${out}/${f}`, { recursive: true }); for (const f of [`${s}.song`, "settings.txt", "settings.json", "START HERE.txt"]) copyFileSync(`${src}/${f}`, `${out}/${f}`);
+    for (const f of readdirSync(`${src}/stems`)) if (f.startsWith(`${t} - `)) { const r = run(["ffmpeg", "-v", "error", "-i", `${src}/stems/${f}`, "-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24", `${out}/stems/${f.replace(".aiff", ".flac")}`]); if (!r.ok) fail(r.err); }
+    for (const k of new Set([...read(`songs/${s}.song`).matchAll(/\btake=(\S+)/g)].map(m => m[1]))) for (const d of ["takes", "people"]) for (const e of ["wav", "json"]) if (existsSync(`${d}/${k}.${e}`)) copyFileSync(`${d}/${k}.${e}`, `${out}/voices/${k}.${e}`);
+    if (a.length) writeFileSync(`${out}/NOTES.md`, `# ${t}, version ${n}\n\n${a.join(" ")}\n`); console.log(`${out}/`);
   },
   // ---- sounds ----
   async sound() {
     const [what, ...r] = a, py = (f: string, ...x: string[]) => { const p = run([".venv/bin/python", f, ...x]); if (!p.ok) fail(p.err); console.log(p.out); };
-    if (what === "list" || what === "fetch") py("sounds.py", what, ...r);
-    else if (what === "add" || what === "chop") py("sounds.py", what, resolve(process.env.PWD ?? ".", r[0] ?? fail("which file?")), ...r.slice(1));
+    if (what === "list" || what === "fetch") py("tools/sounds.py", what, ...r);
+    else if (what === "add" || what === "chop") py("tools/sounds.py", what, resolve(process.env.PWD ?? ".", r[0] ?? fail("which file?")), ...r.slice(1));
     else if (what === "resample") { // sound resample TRACK SET FROM_BAR TO_BAR [PIECES]
       const s = current(), [t, set, x, y, n] = r; if (!y) fail("sound resample TRACK SET FROM_BAR TO_BAR [PIECES]"); clean(t); build(s, `songs/${s}.song`, `build/${s}`, ["--stems"]); const b = 240 / +field(s, "bpm", "128"), f = `build/${s}/bounce.wav`;
-      const c = run(["ffmpeg", "-v", "error", "-y", "-ss", String((+x - 1) * b), "-to", String(+y * b), "-i", `build/${s}/stems/${t}.wav`, f]); if (!c.ok) fail(c.err); py("sounds.py", "chop", f, set, ...(n ? [n] : []));
-    } else if (what === "pack") { for (const x of r) if (!/^\w+$/.test(x)) fail(`bad set name '${x}'`); py("pack.py", "sounds", `${LIB}/Sounds`, ...r); console.log(`${LIB}/Sounds/`);
-    } else if (["make", "vary", "keep", "info", "all"].includes(what)) { py("forge.py", what, ...r); if (what === "vary") await send({ do: "pads", play: true, list: readdirSync("sounds/lab").filter(f => /^n\d+-/.test(f)).sort((p, q) => parseInt(p.slice(1)) - parseInt(q.slice(1))).map(f => ({ name: f.slice(1).split("-")[0], files: [`lab/${f}`] })) }); if (what === "make" || what === "keep") await C.hear(r[0]); }
+      const c = run(["ffmpeg", "-v", "error", "-y", "-ss", String((+x - 1) * b), "-to", String(+y * b), "-i", `build/${s}/stems/${t}.wav`, f]); if (!c.ok) fail(c.err); py("tools/sounds.py", "chop", f, set, ...(n ? [n] : []));
+    } else if (what === "pack") { for (const x of r) if (!/^\w+$/.test(x)) fail(`bad set name '${x}'`); py("tools/pack.py", "sounds", `${LIB}/Sounds`, ...r); console.log(`${LIB}/Sounds/`);
+    } else if (["make", "vary", "keep", "info", "all"].includes(what)) { py("tools/forge.py", what, ...r); if (what === "vary") await send({ do: "pads", play: true, list: readdirSync("sounds/lab").filter(f => /^n\d+-/.test(f)).sort((p, q) => parseInt(p.slice(1)) - parseInt(q.slice(1))).map(f => ({ name: f.slice(1).split("-")[0], files: [`lab/${f}`] })) }); if (what === "make" || what === "keep") await C.hear(r[0]); }
     else fail("sound list | fetch | make | vary | keep | info | all | add | chop | resample | pack");
   },
   async hear(...n: string[]) { // hear SET, SET/SOUND or a recording
@@ -121,7 +129,7 @@ const C: Record<string, (...x: any[]) => any> = {
   async people() { // search | get | find | fetch
     const [what] = a; if (!what) { console.log(readdirSync("people").filter(f => f.endsWith(".json")).map(f => { const j = JSON.parse(read(`people/${f}`)); return `${f.slice(0, -5)}: ${j.title}, ${j.chapter}, read by ${j.reader}`; }).join("\n") || "nobody yet: ./nightingale people search WORDS"); return; }
     if (!["search", "get", "find", "fetch"].includes(what)) fail("people search | get | find | fetch");
-    const r = run([".venv/bin/python", "people.py", ...a]); if (!r.ok) fail(r.err); console.log(r.out);
+    const r = run([".venv/bin/python", "tools/people.py", ...a]); if (!r.ok) fail(r.err); console.log(r.out);
     if (what === "find") await send({ do: "pads", play: false, list: readdirSync("sounds/lab").filter(f => /^p\d+-/.test(f)).sort((p, q) => parseInt(p.slice(1)) - parseInt(q.slice(1))).map(f => ({ name: f.slice(1).split("-")[0], files: [`lab/${f}`] })) });
   },
   async cast() {
@@ -139,7 +147,7 @@ const C: Record<string, (...x: any[]) => any> = {
     await perform({ do: "act", text, ref: `cast/${n}.wav`, ref_text: c.text, lang: c.lang, seed: Date.now() % 9999, out: Array.from({ length: Math.min(8, +(count ?? 3)) }, (_, i) => `takes/act-${n}-${slug}-${k + i}.wav`) }, text, c.lang);
   },
   spark() { const l = read(".claude/skills/nightingale/sparks.txt").split("\n").filter(x => x && !x.startsWith("#")); const by: Record<string, string[]> = {}; for (const x of l) { const [k, ...v] = x.split(": "); (by[k] ??= []).push(v.join(": ")); } for (const [k, v] of Object.entries(by)) console.log(`${k}: ${v[Math.floor(Math.random() * v.length)]}`); },
-  doctor() { const r = run([".venv/bin/python", "doctor.py"]); console.log(r.out || r.err); if (!r.ok) process.exit(1); },
+  doctor() { const r = run([".venv/bin/python", "tools/doctor.py"]); console.log(r.out || r.err); if (!r.ok) process.exit(1); },
   help() { console.log(read("GUIDE.md").split("## Commands")[1]?.split("\n## ")[0].trim()); },
 };
 if (!Object.hasOwn(C, cmd)) fail(`unknown command '${cmd}'. Try ./nightingale help`);

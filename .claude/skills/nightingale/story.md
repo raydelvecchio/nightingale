@@ -6,6 +6,7 @@ Read this before every new track. **Purpose first**: where in the set does it pl
 | --- | --- |
 | Warm-up | patient, 118-126, long blends, bass by bar 17, no big drop |
 | Middle of a hype set | the kick never leaves for more than two bars, something new every 8 or 16 bars, short climbs, no quiet piano break |
+| Bass set | half-time drums, one empty bar with a spoken line before each drop, a fake drop, a last drop that plays both basslines |
 | Peak | biggest hook, one real break of 16 bars at most, the largest jump of the night |
 | Closing | melody and feeling lead, a long break is welcome |
 | After hours | hypnotic, darker, few events, small changes |
@@ -22,18 +23,18 @@ Read this before every new track. **Purpose first**: where in the set does it pl
 ## The method
 
 1. **Find the voice first.** A real person saying something with a situation in it: the person's own recording, or `./nightingale people`. The words give you the story, the title and the chant.
-2. **If there is a story, write it in chapters**, one `story SECTION | ...` line each, before any notes. Somebody wants something, goes after it, loses it or doubts, and gets it. Write what happens, not "energy rises". It is a planning note for you and `check`. Never show it to the person: they called it corny on the page.
+2. **If there is a story, write it in chapters**, one `story SECTION | ...` line each, before any notes. Somebody wants something, goes after it, loses it or doubts, and gets it. Write what happens, not "energy rises". It is a planning note for you and `check`. Keep it to yourself: read aloud, it sounds corny.
 3. **Pick one chant**: one or two words people can shout. It returns in every drop.
 4. **Pick one instrument for the heart** and hold it back. If the piano is the payoff, the first drop does without it. The second drop is bigger because something arrives, not because everything is louder.
 5. **Seven parts at most** at the busiest moment: kick, sub, bass, clap, hat, one more hand, and the lead. Voice included, one-off hits not counted. `check` prints the count.
-6. **Move the harmony once**, when the story turns. Sin Dormir stays on A minor until she finds him, then the chords climb F, G, Am, C with a rising top line.
+6. **Move the harmony once**, when the story turns. For example, stay on A minor until the last drop, then climb F, G, Am, C with a rising top line.
 7. **Cut.** Mute each part in turn. Keep only what you miss.
 
 ## Making it hype
 
 - **The jump matters more than the level.** What comes before a drop should be at least 2 dB quieter, thinner and with less bass. `check` warns when it is not.
 - **A build is four things climbing together**: a snare that doubles (quarters, eighths, sixteenths), a high-pass that removes the floor (`hp=20>260` on the kick, `hp=200>900` on the snare), a filter opening on the hook, and the chant coming faster (every 8 steps, 4, then 2).
-- **Then nothing.** The last bar is silence and one voice. The word ends just before the drop. Sin Dormir uses "y embriagaos" (and get drunk) and "fuerte llama" (a fierce flame).
+- **Then nothing.** The last bar is silence and one voice. The word ends just before the drop. A polite "am I too loud?" before the loudest drop of the night works because it is quiet.
 - **Two builds, not one.** Eight bars before the first drop, sixteen before the second.
 - **Never let a drop coast.** Change something at bar 9: the hats, the bass filter, a fill, a new answer from the voice.
 - **Bass that bounces**: leave the beat to the kick and play the gaps. An eight-bar bass phrase stays alive where a two-bar one goes stale.
@@ -42,7 +43,7 @@ Read this before every new track. **Purpose first**: where in the set does it pl
 
 ## Keep the hook natural
 
-One good take, at its real pitch, dry or nearly dry. Never answer a hook with pitched copies of itself, and do not throw echoes off it by default: they called both goofy. If it feels monotonous, use fewer repeats, more space, a longer version of the line, a second real phrase, or let the drums and bass change around it. Leave whole bars empty so that the hook is missed.
+One good take, at its real pitch, dry or nearly dry. Never answer a hook with pitched copies of itself, and do not throw echoes off it by default: both sound like a gimmick. If it feels monotonous, use fewer repeats, more space, a longer version of the line, a second real phrase, or let the drums and bass change around it. Leave whole bars empty so that the hook is missed.
 
 ## Change slightly
 
