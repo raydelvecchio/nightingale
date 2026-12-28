@@ -153,32 +153,23 @@ word-ending detector (taught on 600 timed clips of real singers, 2026-12-27 23:0
 <!-- /progress -->
 
 <!-- sweep -->
-## Render settings of the own model's current checkpoint (`judge.py sweep`, 2026-12-27 23:29)
+## Render settings of the own model's current checkpoint (`judge.py sweep`, 2026-12-28 00:05)
 
-**Against the checkpoint swept before it (step6000, 23:23), default settings: words heard 80% to 74% (about the same); word endings 2.33 of 6 to 2 of 6 (about the same); mud (harmonics over the gaps) 37 to 38 dB (about the same). Does not beat it on all three.** Best setting against its best setting (`sharp=2.5`): words heard 81% to 74% (about the same); word endings 2.67 of 6 to 2.33 of 6 (about the same); mud (harmonics over the gaps) 38 to 38 dB (about the same).
+**Against the checkpoint swept before it (step7000, 23:29), default settings: words heard 74% to 79% (about the same); word endings 2 of 6 to 4 of 6 (better); mud (harmonics over the gaps) 38 to 39 dB (better). Does not beat it on all three.** Best setting against its best setting (`sharp=1.5`): words heard 74% to 84% (better); word endings 2.33 of 6 to 4 of 6 (better); mud (harmonics over the gaps) 38 to 39 dB (about the same).
 
-Checkpoint: step 7000 of `models/own/ckpt/acoustic.pt` (a copy taken at 23:18). Line: `hook` of `scores/grid.txt`, each setting sung with 3 seeds and averaged (words heard also shows the lowest and highest seed). Each setting was moved alone away from the model's default, then the best of each were sung together. Best first: ordered by the sum of ranks on words heard, word endings and harmonics over gaps (mud).
+Checkpoint: step 15000 of `models/own/ckpt/acoustic.pt` (a copy taken at 00:02). Line: `hook` of `scores/grid.txt`, each setting sung with 3 seeds and averaged (words heard also shows the lowest and highest seed). Each setting was moved alone away from the model's default. Best first: ordered by the sum of ranks on words heard, word endings and harmonics over gaps (mud).
 
 | setting | words heard | word endings | pitch | timing | air | low-mid | harmonics over gaps | judge 1-5 | fools 0-100 | rank sum |
 |---|---|---|---|---|---|---|---|---|---|---|
-| `sharp=1.5` | 74% (60% to 90%) | 2.33 of 6 | 13 cents, 88% in tune | -56 ms, ±76 ms | -33 | 5 | 38 | 3.5 | 64 | 12.0 |
-| `life=1.5` | 74% (60% to 90%) | 2.33 of 6 | 13 cents, 91% in tune | -57 ms, ±78 ms | -33 | 5 | 38 | 3.6 | 63 | 13.0 |
-| `sharp=2.5` | 71% (60% to 90%) | 2.33 of 6 | 14 cents, 88% in tune | -55 ms, ±78 ms | -32 | 4 | 39 | 3.5 | 68 | 14.5 |
-| `depth=0.3` | 77% (61% to 90%) | 2.33 of 6 | 13 cents, 91% in tune | -56 ms, ±75 ms | -34 | 6 | 37 | 3.3 | 49 | 14.5 |
-| `depth=0` | 93% (90% to 100%) | 2 of 6 | 14 cents, 91% in tune | -54 ms, ±73 ms | -36 | 6 | 37 | 3.3 | 38 | 17.0 |
-| `steps=12` | 74% (60% to 90%) | 2 of 6 | 13 cents, 88% in tune | -58 ms, ±76 ms | -34 | 6 | 38 | 3.5 | 63 | 18.5 |
-| `default` | 74% (60% to 90%) | 2 of 6 | 13 cents, 88% in tune | -58 ms, ±76 ms | -34 | 6 | 38 | 3.5 | 63 | 19.5 |
-| `steps=48` | 74% (60% to 90%) | 2 of 6 | 13 cents, 88% in tune | -58 ms, ±76 ms | -34 | 6 | 38 | 3.5 | 63 | 20.5 |
-| `depth=0.7` | 43% (22% to 60%) | 2 of 6 | 13 cents, 88% in tune | -55 ms, ±74 ms | -33 | 5 | 39 | 3.6 | 71 | 21.0 |
-| `depth=0.3 sharp=1.5 steps=12 life=1.5` | 65% (35% to 90%) | 2.67 of 6 | 11 cents, 94% in tune | -40 ms, ±51 ms | -33 | 5 | 37 | 3.0 | 54 | 21.0 |
-| `life=0.5` | 74% (60% to 90%) | 1.67 of 6 | 13 cents, 88% in tune | -44 ms, ±63 ms | -34 | 6 | 36 | 3.4 | 64 | 28.5 |
-| `clarity=1.5` | 65% (48% to 74%) | 1.33 of 6 | 13 cents, 88% in tune | -70 ms, ±77 ms | -33 | 6 | 37 | 3.6 | 65 | 34.5 |
-| `clarity=3` | 14% (0% to 24%) | 1.33 of 6 | 13 cents, 91% in tune | -60 ms, ±64 ms | -32 | 7 | 35 | 3.5 | 59 | 38.5 |
+| `depth=0.3` | 84% (73% to 100%) | 4 of 6 | 11 cents, 97% in tune | -41 ms, ±61 ms | -33 | 6 | 39 | 3.5 | 66 | 7.0 |
+| `default` | 79% (70% to 86%) | 4 of 6 | 11 cents, 97% in tune | -40 ms, ±49 ms | -32 | 5 | 39 | 3.5 | 73 | 8.0 |
+| `depth=0.5` | 79% (70% to 86%) | 4 of 6 | 11 cents, 97% in tune | -40 ms, ±49 ms | -32 | 5 | 39 | 3.5 | 73 | 8.0 |
+| `depth=0.2` | 84% (73% to 90%) | 3.67 of 6 | 11 cents, 97% in tune | -46 ms, ±54 ms | -33 | 6 | 39 | 3.5 | 59 | 11.0 |
+| `depth=0` | 84% (73% to 90%) | 3.33 of 6 | 10 cents, 97% in tune | -44 ms, ±54 ms | -34 | 6 | 39 | 3.2 | 48 | 11.0 |
 | DiffSinger, the same line (the 4-star bar) | 100% | 4 of 6 | 10 cents, 91% in tune | -48 ms, ±64 ms | -27 | 7 | 45 | 3.7 | 85 |  |
-| the last take of the own model the person rated (early-alto-hook-12k-steps: 2 stars) | 73% | 3 of 6 | 6 cents, 100% in tune | -65 ms, ±82 ms | -35 | 7 | 37 | 2.3 | 34 |  |
+| the last take of the own model the person rated (steered-to-a-techno-track-hook-alone-with-a-click-on-eve: 2 stars) | 70% |  |  |  | -33 | 7 | 28 | 4.1 | 72 |  |
 
-Best setting: `sharp=1.5` (its best-understood render: `models/judge/sweep/step7000/hook sharp=1.5 seed3.wav`). Against the default: words heard 74% to 74% (about the same); word endings 2 of 6 to 2.33 of 6 (about the same); mud (harmonics over the gaps) 38 to 38 dB (about the same).
-Against the last take the person rated on this line: words heard 73% to 74% (about the same); word endings 3 of 6 to 2.33 of 6 (worse); mud (harmonics over the gaps) 37 to 38 dB (about the same). Does not beat it on all three: not worth their ears yet.
+Best setting: `depth=0.3` (its best-understood render: `models/judge/sweep/step15000/hook depth=0.3 seed3.wav`). Against the default: words heard 79% to 84% (about the same); word endings 4 of 6 to 4 of 6 (about the same); mud (harmonics over the gaps) 39 to 39 dB (about the same).
 
 Read it with care: 3 seeds per setting. The same checkpoint and settings give 'words heard' anywhere in the range shown, so a difference smaller than that range between two settings is chance; trust a setting only when it wins by more, or wins again on the next checkpoint. On these averages 'better' means at least 10 points more of the words, half a word ending more, 1 dB more harmonics over gaps. How the columns are measured is under the progress table.
 <!-- /sweep -->

@@ -31,6 +31,7 @@ errors; stop when TEMPORARY/web reaches 120 GB; archives are unpacked into their
 audio and text are kept; nothing downloaded is ever run.
 """
 import base64
+import bz2
 import hashlib
 import html
 import http.client
@@ -67,10 +68,10 @@ TEXT_EXT = {'txt', 'md', 'lrc', 'rtf'}
 # every host here answers slowly, so the lanes do not take speed from each other.
 LANES = [
     ('voices', 1, ['ccmixter']),
-    ('tracks', 1, ['jamendo']),
-    ('stems', 1, ['packs', 'sets', 'stems', 'archive']),
+    ('tracks', 1, ['packs', 'jamendo']),
+    ('stems', 1, ['gtsinger-more', 'sets', 'stems', 'archive']),
 ]
-MINE = ('ccmixter', 'packs', 'sets', 'stems', 'jamendo', 'archive', 'fma', 'soundcloud')   # record files this tool owns
+MINE = ('ccmixter', 'packs', 'gtsinger-more', 'speech', 'sets', 'stems', 'jamendo', 'archive', 'fma', 'soundcloud')   # record files this tool owns
 
 STOP = threading.Event()
 
@@ -444,6 +445,9 @@ class Record:
     def add(self, rec):
         rec.setdefault('source', self.source)
         rec.setdefault('fetched', now())
+        for k in ('sex', 'language', 'accent'):          # as the source states them, never guessed
+            if not rec.get(k):
+                rec[k] = 'not stated'
         with self.lock:
             with open(self.path, 'a') as f:
                 f.write(json.dumps(rec, ensure_ascii=False) + '\n')
@@ -1150,7 +1154,7 @@ class RemoteZip:
 
     def get(self, e, dest):
         """Fetch one member to dest and check it against the zip's own checksum."""
-        if e['method'] not in (0, 8):
+        if e['method'] not in (0, 8, 12):
             raise Permanent('zip member packed with method %d' % e['method'])
         head = self.read(e['offset'], 30)
         if head[:4] != b'PK\x03\x04':
@@ -1164,7 +1168,8 @@ class RemoteZip:
             if not os.path.exists(piece):
                 download(url, piece, span=(a, b))
             pieces.append(piece)
-        crc, z = 0, zlib.decompressobj(-15) if e['method'] == 8 else None
+        crc = 0
+        z = zlib.decompressobj(-15) if e['method'] == 8 else bz2.BZ2Decompressor() if e['method'] == 12 else None
         with open(dest + '.tmp', 'wb') as out:
             for piece in pieces:
                 with open(piece, 'rb') as f:
@@ -1172,7 +1177,7 @@ class RemoteZip:
                         data = z.decompress(block) if z else block
                         crc = zlib.crc32(data, crc)
                         out.write(data)
-            if z:
+            if z and e['method'] == 8:
                 data = z.flush()
                 crc = zlib.crc32(data, crc)
                 out.write(data)
@@ -1417,6 +1422,80 @@ def src_archive(args):
     return run_source('archive', archive_tasks(args), args, workers=JOB_CONNECTIONS)
 
 
+# ---------------------------------------------------------------- GTSinger: the clips the model's own downloader leaves out
+
+GTS_BASE = 'https://huggingface.co/datasets/GTSinger/GTSinger/resolve/main/'
+GTS_LANGS = {'Spanish': 'es', 'Italian': 'it', 'German': 'de', 'French': 'fr', 'Japanese': 'ja', 'Korean': 'ko',
+             'Chinese': 'zh', 'Russian': 'ru'}
+GTS_OTHER = os.path.join(ROOT, 'TEMPORARY', 'own', 'data')      # where models/own/src/dl_all.sh keeps its share (read only)
+GTS_OTHER_CAP = 500                                              # it takes the first 500 clips per singer of a seeded shuffle
+
+
+def gts_meta(lang):
+    """The dataset's own list for one language (phonemes, timings and notes of every clip are in it)."""
+    for path in (os.path.join(GTS_OTHER, 'dl', 'gts_%s_meta.json' % lang), os.path.join(CACHE, 'gtsinger', '%s.json' % lang)):
+        if os.path.exists(path) and os.path.getsize(path) > 1000:
+            with open(path, encoding='utf-8') as f:
+                return json.load(f)
+    path = os.path.join(CACHE, 'gtsinger', '%s.json' % lang)
+    download(GTS_BASE + 'processed/%s/metadata.json' % lang, path)
+    with open(path, encoding='utf-8') as f:
+        return json.load(f)
+
+
+def gts_tasks(args):
+    import random
+    rows = []
+    for lang, code in GTS_LANGS.items():
+        items = {i['wav_fn']: i for i in gts_meta(lang)}
+        fns = list(i['wav_fn'] for i in gts_meta(lang))
+        random.Random(1).shuffle(fns)                 # the same shuffle as the other downloader: the first 500 are its share
+        seen = {}
+        for fn in fns:
+            singer = fn.split('/')[1]
+            seen[singer] = seen.get(singer, 0) + 1
+            if seen[singer] <= GTS_OTHER_CAP or '..' in fn or os.path.exists(os.path.join(GTS_OTHER, 'gts', fn)):
+                continue
+            voice_type = singer.split('-')[1] if singer.count('-') >= 1 else ''
+            sex = 'female' if voice_type in ('Soprano', 'Alto', 'Mezzo') else 'male' if voice_type in ('Tenor', 'Bass', 'Baritone') else None
+            # Spanish women, Spanish men, then men of every language taking turns, then the remaining women
+            tier = (0 if sex == 'female' else 1) if code == 'es' else 2 if sex == 'male' else 3
+            rows.append(((tier, seen[singer] if tier >= 2 else 0, singer, seen[singer]), fn, items[fn], singer, sex, code))
+    rows.sort(key=lambda r: r[0])
+    per = {}
+    for r in rows:
+        k = (r[0][0], r[3])
+        per[k] = per.get(k, 0) + 1
+    log('gtsinger-more: %d clips beyond the %d per singer already taken by the model\'s downloader: %s' % (
+        len(rows), GTS_OTHER_CAP, ', '.join('%s %d' % (k[1], v) for k, v in sorted(per.items()))))
+    PROG.set(candidates={'%d %s' % k: v for k, v in sorted(per.items())})
+    for _, fn, it, singer, sex, code in rows:
+        url = GTS_BASE + fn
+        dest = os.path.join(TEMP, 'gtsinger', *fn.split('/'))
+        tech = [t[:-5] for t in ('mix_tech', 'falsetto_tech', 'breathy_tech', 'pharyngeal_tech', 'vibrato_tech', 'glissando_tech')
+                if any(it.get(t) or [])] if isinstance(it.get('mix_tech'), list) else []
+        rec = {'key': url, 'file_url': url, 'page_url': 'https://huggingface.co/datasets/GTSinger/GTSinger', 'dataset': 'GTSinger',
+               'title': it.get('item_name') or fn, 'artist': singer, 'singer': singer, 'wav_fn': fn,
+               'licence': 'not stated in the dataset card', 'language': code, 'sex': sex, 'sex_from': 'voice type in the singer id',
+               'accent': 'not stated', 'tags': ['gtsinger', 'studio', singer] + [str(it.get(k)) for k in ('singing_method', 'emotion', 'pace', 'range') if it.get(k)] + tech,
+               'bpm': None, 'has_voice': 'yes', 'kind': 'acapella', 'role': 'voice', 'voice_only': 'stated', 'group': 'gtsinger:' + singer,
+               'notes': 'phonemes, timings and notes of this clip are in the dataset\'s processed/%s/metadata.json under its item name' % [k for k, v in GTS_LANGS.items() if v == code][0]}
+        yield url, 'gtsinger %s' % fn[-60:], (lambda url=url, dest=dest, rec=rec: gts_fetch(url, dest, rec))
+
+
+def gts_fetch(url, dest, rec):
+    download(url, dest)
+    with open(dest, 'rb') as f:
+        if f.read(4) != b'RIFF':
+            os.remove(dest)
+            raise Permanent('not a WAV file')
+    return [finish_file(dest, rec)]
+
+
+def src_gtsinger(args):
+    return run_source('gtsinger-more', gts_tasks(args), args, workers=JOB_CONNECTIONS)
+
+
 # ---------------------------------------------------------------- queue and status
 
 HOUSE_WORDS = ('house', 'deephouse', 'deep_house', 'garage', 'techhouse', 'electrohouse', 'club', 'dance', 'edm',
@@ -1526,7 +1605,7 @@ def status():
     pid = job_alive()
     print('job:', 'running, pid %d' % pid if pid else 'not running')
     for name in sorted(os.listdir(REC)):
-        if not re.match(r'progress-\w+\.json$', name):
+        if not re.match(r'progress-[\w-]+\.json$', name):
             continue
         try:
             with open(os.path.join(REC, name)) as f:
@@ -1540,7 +1619,7 @@ def status():
 
 # ---------------------------------------------------------------- main
 
-SOURCES = {'ccmixter': src_ccmixter, 'jamendo': src_jamendo, 'stems': src_stems, 'packs': src_packs, 'sets': src_sets, 'archive': src_archive}
+SOURCES = {'ccmixter': src_ccmixter, 'jamendo': src_jamendo, 'stems': src_stems, 'packs': src_packs, 'sets': src_sets, 'archive': src_archive, 'gtsinger-more': src_gtsinger}
 
 
 def take_lock():

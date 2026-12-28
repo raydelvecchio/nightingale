@@ -122,7 +122,8 @@ def _load(name):
     """One separation model in memory at a time: memory is tight here."""
     if name in _sep: return _sep[name]
     import torch, gc
-    _sep.clear(); gc.collect()
+    for k in [k for k in _sep if not k.startswith("keys:")]: del _sep[k]
+    gc.collect()
     if hasattr(torch, "mps") and torch.backends.mps.is_available(): torch.mps.empty_cache()
     torch.set_num_threads(int(THREADS)); kind, fn, stem = SEPS[name]
     if kind == "demucs":
@@ -149,7 +150,7 @@ def separate(x, name):
         with torch.no_grad(): out = apply_model(m, ((w - mu) / sd)[None], device=device(), shifts=1, split=True, overlap=.25, progress=False, num_workers=0)[0]
         v = (out * sd + mu)[m.sources.index("vocals")].T.cpu().numpy() / g
     else:
-        out = m.separate_numpy(x * g, SR); key = [k for k in out if stem in k.lower()]
+        out = m.separate_numpy(x * g, SR); key = [k for k in out if stem in k.lower()]; _sep["keys:" + name] = sorted(out)
         if not key: raise ValueError(f"{name} gave {list(out)} and none of them is '{stem}'")
         v = out[key[0]] / g
     v = v[:len(x)]
@@ -532,6 +533,53 @@ def check_file(stem_path, mix_path=None):
         log("verdict: not usable")
 
 
+# ---------------------------------------------------------------- echo: can a pass dry a voice without eating it? (truth test)
+def _active(v, hop=512):
+    lv = frame_db(v, hop, 2048); top = np.percentile(lv[lv > lv.max() - 40], 80); return lv > top - 25, lv < top - 55, top
+
+
+def _lsd(a, b, act, n=2048, hop=512):
+    """How far two recordings are apart in tone: mean difference in dB over 40 bands, on the frames where the voice sounds."""
+    A, B = np.abs(spec(a, n, hop)) ** 2, np.abs(spec(b, n, hop)) ** 2; k = min(len(A), len(B), len(act)); e = np.unique(np.geomspace(3, A.shape[1], 41).astype(int))
+    La = np.stack([10 * np.log10(A[:k, i:j].sum(1) + 1e-12) for i, j in zip(e[:-1], e[1:])], 1); Lb = np.stack([10 * np.log10(B[:k, i:j].sum(1) + 1e-12) for i, j in zip(e[:-1], e[1:])], 1)
+    w = act[:k] ; d = np.abs(La - Lb)[w]; lo = np.maximum(La, Lb)[w] > np.max(La[w]) - 60; return float(d[lo].mean())
+
+
+def truth_echo(names, only=range(18)):
+    """An echo-removing pass on voices whose dry original is known. Dry voice in: how much of the voice comes back (the hard gate: level within
+    1 dB while singing, the same share of the time with a sung pitch). The same voice with a known reverb and tempo delay in: how much of what
+    stood between the phrases is gone, and whether the result is nearer the dry voice. `NAME~50` is NAME mixed half and half with its input."""
+    S = [s for s in jload(f"{T}/set.json", []) if int(s["id"]) in only]; out = f"{T}/echo"; res = jload(f"{out}/result.json", {})
+    for nm in names:
+        base, _, mixp = nm.partition("~"); r = res.setdefault(nm, {})
+        for it in S:
+            i = it["id"]; dry = read(f"{T}/dry/{i}.wav"); wet = read(f"{T}/voice/{i}.wav") if it["wet"] else None; dm = dry.mean(1).astype("f8"); act, sil, top = _active(dm)
+            for tag, x in (("dry", dry), ("wet", wet)):
+                k = f"{tag}/{i}"
+                if x is None or k in r: continue
+                f = f"{out}/{base}/{tag}-{i}.flac"
+                if not os.path.exists(f): wait_for_memory(); t = time.time(); save(f, chain(x, base), sub="PCM_24"); r.setdefault("_time", []).append([round(time.time() - t, 1), it["seconds"]])
+                y = read(f)[:len(x)]
+                if mixp: y = (float(mixp) * y + (100 - float(mixp)) * x) / 100
+                ym, xm = y.mean(1).astype("f8"), x.mean(1).astype("f8"); ly, lx = frame_db(ym), frame_db(xm); n = min(len(ly), len(act)); a = act[:n]
+                m = dict(level=round(float(10 * np.log10(np.mean(10 ** (ly[:n][a] / 10)) / np.mean(10 ** (lx[:n][a] / 10)))), 2))
+                m["pitch_in"] = round(float((pitch_of(xm.astype("f4")) > 0).mean()), 3); m["pitch_out"] = round(float((pitch_of(ym.astype("f4")) > 0).mean()), 3)
+                tm = truth_measure(y, dry, read(f"{T}/band/{i}.wav"), it["labels"]); m.update(lost=tm["lost"], cons_kept=tm.get("cons_kept"), breath_kept=tm.get("breath_kept"), tone=round(_lsd(ym, dm, act), 2), tone_in=round(_lsd(xm, dm, act), 2))
+                g = np.convolve(sil[:n], np.ones(9), "same") >= 9
+                if g.sum() >= 8: pa = np.mean(10 ** (frame_db(dm)[:n][a] / 10)); m["between_in"] = round(dB(np.mean(10 ** (lx[:n][g] / 10)) / pa), 1); m["between_out"] = round(dB(np.mean(10 ** (ly[:n][g] / 10)) / pa), 1)
+                r[k] = m; jsave(f"{out}/result.json", res)
+        if "keys:" + base in _sep: r["_stems"] = _sep["keys:" + base]; jsave(f"{out}/result.json", res)
+    log("Echo test. Dry voice in: `level` dB change while singing (0 = untouched), `pitch` share of the time a sung pitch is found before -> after, `lost` voice removed (dB under the voice), consonants and breaths kept (0 = all), `tone` distance to the dry voice in dB.")
+    log("Voice with reverb and delay in: what stands between the phrases before -> after (dB under the voice), tone distance to the dry voice before -> after. Gate: level within 1 dB and pitch share kept on dry voices.")
+    for nm in names:
+        r = res[nm]; med = lambda tag, c: (lambda v: float(np.median(v)) if v else float("nan"))([m[c] for k, m in r.items() if k.startswith(tag) and isinstance(m, dict) and m.get(c) is not None])
+        ok = abs(med("dry", "level")) <= 1 and med("dry", "pitch_out") >= med("dry", "pitch_in") - .02
+        log(f"{nm:22s} dry in: level {med('dry', 'level'):+5.1f} dB, pitch {med('dry', 'pitch_in'):.0%} -> {med('dry', 'pitch_out'):.0%}, lost {med('dry', 'lost'):5.1f}, consonants {med('dry', 'cons_kept'):5.1f}, breaths {med('dry', 'breath_kept'):5.1f}, tone {med('dry', 'tone'):.1f} dB"
+            f" | wet in: level {med('wet', 'level'):+5.1f}, between phrases {med('wet', 'between_in'):5.1f} -> {med('wet', 'between_out'):5.1f} dB, tone {med('wet', 'tone_in'):.1f} -> {med('wet', 'tone'):.1f} dB, lost {med('wet', 'lost'):5.1f}"
+            f" | stems {r.get('_stems')} | gate: {'passes' if ok else 'FAILS (takes too much of the voice)'}")
+    return res
+
+
 # ---------------------------------------------------------------- the track around the voice: tempo, beats, bars, key
 # Measured on the whole track before the voice is taken out. House and techno keep one tempo from start to end, so the grid is one tempo and
 # one starting point fitted to every kick in the track; it then also holds in the breakdowns, where the kick is silent and most singing happens.
@@ -734,6 +782,103 @@ def regions(f0, conf, sure=.5, least=4., pad=1.5, join=4., most=45.):
             w = v[int((a + most * .6) * FPS):int((a + most) * FPS)]; k = int(np.argmin(np.convolve(w, np.ones(100) / 100, "same"))) / FPS + a + most * .6; out.append((round(a, 2), round(k, 2))); a = k
         out.append((round(a, 2), round(b, 2)))
     return out
+
+
+# ---------------------------------------------------------------- what the producer did to the voice: repeats, fades, filters
+# The aim (the listener's words): "just straight up the voice". A delay's repeats, a fade and a filter sweep are found by rule, because no model
+# removes them without taking the voice with them (see the echo test in notes/data.md). What can be cut is cut; what cannot goes to the wet tier.
+def _bandpass(x, lo, hi):
+    from scipy.signal import butter, sosfiltfilt
+    return sosfiltfilt(butter(4, [lo, hi], "bandpass", fs=SR, output="sos"), x).astype("f4")
+
+
+def echoes(sm, bpm=None, thr=.5, win=.12):
+    """Delay repeats: what was just sung coming back quieter after a fixed time. A repeat is the same wave again, so it is found by laying the voice
+    over itself moved by the delay time: where the two agree wave for wave and the later one is quieter, the later one is a copy.
+    Lags tried: the tempo's sixteenth to dotted quarter when the tempo is known, plus any sharp peak in the voice's likeness to itself.
+    Returns dict: mask (per 10 ms: this moment is mostly a copy), lag (s per frame, 0 where none), drop (dB per repeat), always (lag, likeness) if the
+    whole stretch is like itself at one sharp lag (a delay that is on all the time), lags."""
+    from scipy.signal import hilbert
+    from scipy.ndimage import median_filter
+    z = _bandpass(sm, 300, 3500).astype("f8"); n = len(z); nfr = n // HOPC; out = dict(mask=np.zeros(nfr, bool), lag=np.zeros(nfr, "f4"), drop=None, always=None, lags=[])
+    if n < SR: return out
+    nf = 1 << int(np.ceil(np.log2(2 * n))); r = np.fft.irfft(np.abs(np.fft.rfft(z, nf)) ** 2)[:int(1.1 * SR)]; r = r / (r[0] + 1e-20)
+    e1 = np.abs(hilbert(r))[:len(r) // 44 * 44].reshape(-1, 44).max(1); bg = median_filter(e1, 161, mode="nearest"); ratio = e1 / (bg + .004)  # per ms: likeness, and how far it stands out from the 80 ms around it
+    lags = []
+    if bpm: lags = [60 / bpm * q for q in (.25, 1 / 3, .375, .5, 2 / 3, .75, 1., 1.5) if .07 <= 60 / bpm * q <= 1.]
+    pk = [i for i in range(70, len(e1) - 5) if e1[i] == e1[max(0, i - 8):i + 9].max() and e1[i] >= .04 and ratio[i] >= 3.]
+    for i in sorted(pk, key=lambda i: -e1[i])[:3]:
+        if all(abs(i / 1000 - L) > .008 for L in lags): lags.append(i / 1000)
+    if pk: i = max(pk, key=lambda i: e1[i]); out["always"] = (round(i / 1000, 4), round(float(e1[i]), 3)) if e1[i] >= .08 else None
+    out["lags"] = [round(L, 4) for L in lags]
+    w = int(win * SR); c2 = np.concatenate([[0.], np.cumsum(z * z)]); t0 = np.arange(nfr) * HOPC; t1 = np.minimum(t0 + w, n); E = c2[t1] - c2[t0]; floor = np.percentile(E, 95) * 10 ** (-45 / 10)
+    best = np.zeros(nfr); drops = []
+    for L in lags:
+        for d in range(-198, 199, 22):  # the delay may be a few ms off the grid: +-4.5 ms in steps of half a ms
+            K = int(round(L * SR)) + d
+            if K >= n - w: continue
+            pr = np.zeros(n); pr[K:] = z[K:] * z[:-K]; cp = np.concatenate([[0.], np.cumsum(pr)]); num = cp[t1] - cp[t0]
+            a0 = np.maximum(t0 - K, 0); a1 = np.maximum(t1 - K, 0); Eb = c2[a1] - c2[a0]; ok = (t0 >= K) & (E > floor) & (Eb > floor)
+            c = np.where(ok, num / np.sqrt(E * Eb + 1e-30), 0.); q = 10 * np.log10((E + 1e-30) / (Eb + 1e-30)); hit = (c >= thr) & (q <= -2.) & (c > best)
+            best[hit] = c[hit]; out["lag"][hit] = L; out["mask"] |= hit
+            if hit.sum() > 5: drops += list(q[hit])
+    # a copy lasts as long as a word: single frames are chance
+    m = out["mask"]
+    for a, b in _runs(m):
+        if b - a < 6: m[a:b] = False
+    out["lag"][~m] = 0; out["drop"] = round(float(np.median(drops)), 1) if drops and m.any() else None
+    return out
+
+
+def produced(stem, f0, clips, bpm=None):
+    """What the producer did to the voice in one stretch, per clip. clips: [(start, end)] in seconds of the stretch. Returns (list of dicts, gain per sample):
+    echo_s (seconds of repeats standing alone, which are cut out), echo_next (a repeat runs straight into the next sung words), echo_always,
+    ramp_db (the level over the phrase goes steadily up or down: a fade), top_hz (how high the voice's spectrum reaches), top_ref (the same for the
+    stretch's other phrases), sweep_oct (the top moves while the voice sings: a filter sweep), thin (the lowest part of the voice is missing: a high-pass)."""
+    sm = stem.mean(1) if stem.ndim > 1 else stem; ec = echoes(sm, bpm); v = (f0 > 0)[:len(ec["mask"])]; em = ec["mask"][:len(v)]; n = len(v)
+    # how high each sung moment reaches: the highest third-octave within 45 dB of the loudest one
+    S = np.abs(spec(np.pad(sm, (1024, 1024)), 2048, HOPC)[:n]) ** 2; fr = np.arange(S.shape[1]) * SR / 2048; ed = 100 * 2 ** (np.arange(0, 23) / 3.); ed = ed[ed < 17000]
+    B = np.stack([S[:, (fr >= a) & (fr < b)].sum(1) for a, b in zip(ed[:-1], ed[1:])], 1); cb_ = np.sqrt(ed[:-1] * ed[1:]); k = 15; Bs = np.stack([np.convolve(B[:, j], np.ones(k) / k, "same") for j in range(B.shape[1])], 1)
+    Ld = 10 * np.log10(Bs + 1e-14); pk = Ld.max(1); top = np.array([cb_[np.flatnonzero(Ld[i] > pk[i] - 45).max()] for i in range(len(Ld))]); lv = 10 * np.log10(Bs.sum(1) + 1e-14)
+    f0i = np.maximum(f0[:n], 1.); lowpart = np.array([Ld[i, (cb_ > .7 * f0i[i]) & (cb_ < 2.3 * f0i[i])].max() if v[i] and ((cb_ > .7 * f0i[i]) & (cb_ < 2.3 * f0i[i])).any() else pk[i] for i in range(len(Ld))]) - pk
+    out = []; tops = []
+    for a, b in clips:
+        i0, i1 = int(a * FPS), min(n, int(b * FPS)); vv = v[i0:i1] & ~em[i0:i1]; m = dict(echo_s=0., echo_next=False, echo_always=ec["always"], echo_drop=ec["drop"])
+        runs = _runs(em[i0:i1]); m["echo_s"] = round(sum(q - p_ for p_, q in runs) / FPS, 2)
+        for p_, q in runs:  # does real singing start right where a copy ends? then the copies were still going when the singer came back in
+            nx = np.flatnonzero(vv[q:q + 10])
+            if len(nx) and q < i1 - i0 - 5: m["echo_next"] = True
+        if vv.sum() >= 30:
+            idx = np.flatnonzero(vv); t = idx / FPS; l = lv[i0:i1][idx]; ch = [np.median(l[(t >= c) & (t < c + .5)]) for c in np.arange(0, t[-1], .5) if ((t >= c) & (t < c + .5)).sum() >= 8]
+            if len(ch) >= 4:
+                ch = np.array(ch); sl = np.polyfit(np.arange(len(ch)), ch, 1)[0]; fit = np.corrcoef(np.arange(len(ch)), ch)[0, 1]; m["ramp_db"] = round(float(sl * (len(ch) - 1)), 1); m["ramp_fit"] = round(float(fit), 2)
+            tp = np.log2(top[i0:i1][idx]); m["top_hz"] = int(2 ** np.median(tp)); tops.append((b - a, np.median(tp)))
+            q = [np.median(tp[(t >= c) & (t < c + .3)]) for c in np.arange(0, t[-1], .3) if ((t >= c) & (t < c + .3)).sum() >= 8]; m["sweep_oct"] = round(float(max(q) - min(q)), 2) if len(q) >= 3 else 0.
+            m["thin"] = round(float(np.median(lowpart[i0:i1][idx])), 1)
+        out.append(m)
+    ref = float(np.percentile([t for _, t in tops], 75)) if tops else None
+    for m in out:
+        if ref is not None and "top_hz" in m: m["top_ref"] = int(2 ** ref)
+    # the gain that takes the free-standing repeats out: zero on them, with 15 ms slopes
+    g = np.ones(n); g[em] = 0.; kk = 3; g = np.convolve(np.minimum.reduce([np.roll(g, j) for j in range(-1, 2)]), np.ones(kk) / kk, "same")
+    gain = np.interp(np.arange(len(sm)) / HOPC, np.arange(n), g).astype("f4") if em.any() else None
+    return out, gain
+
+
+def same_line(fa, fb, least=.7):
+    """Is one clip the same sung sample as another (a looped phrase)? Their pitch curves are laid over each other at every shift up to a second;
+    the same recording agrees within a quarter tone almost everywhere, two performances of the same line do not. Returns the best share 0-1."""
+    a = np.where(fa > 0, 12 * np.log2(np.maximum(fa, 1) / 440), np.nan); b = np.where(fb > 0, 12 * np.log2(np.maximum(fb, 1) / 440), np.nan)
+    if len(a) > len(b): a, b = b, a
+    if len(a) < 150 or len(a) < least * len(b): return 0.
+    best = 0.; va = np.isfinite(a)
+    for sh in range(-100, len(b) - len(a) + 101, 3):
+        i0 = max(0, -sh); i1 = min(len(a), len(b) - sh)
+        if i1 - i0 < .8 * len(a): continue
+        x = a[i0:i1]; y = b[i0 + sh:i1 + sh]; both = np.isfinite(x) & np.isfinite(y); either = np.isfinite(x) | np.isfinite(y)
+        if both.sum() < 100: continue
+        sc = float((np.abs(x[both] - y[both]) < .5).sum() / max(1, either.sum())); best = max(best, sc)
+    return best
 
 
 # ---------------------------------------------------------------- from a stretch of singing to labelled clips
@@ -1133,6 +1278,7 @@ def main():
             if "--only" in a: i = a.index("--only"); lo, hi = a[i + 1].split("-"); only = set(range(int(lo), int(hi) + 1)); a = a[:i] + a[i + 2:]
             truth_run(a[2:], only); truth_report()
         elif a[1:2] == ["remeasure"]: truth_remeasure(); truth_report()
+        elif a[1:2] == ["echo"]: truth_echo(a[2:])
         elif a[1:2] == ["calibrate"]: truth_calibrate(float(a[2]) if len(a) > 2 else -30.)
         else: truth_report()
     elif a[0] == "check": check_file(a[1], a[a.index("--mix") + 1] if "--mix" in a else None)

@@ -49,6 +49,7 @@ The rule for every entry: a person's ears outrank every score. Takes are lined u
 18. **Training data is temporary.** It lives only in `TEMPORARY/` and is deleted when training ends. Where it came from is recorded in [DATA.md](DATA.md).
 19. **A log of every data and training action** is kept in [LOG.md](LOG.md).
 20. **The model learns the plain voice.** Echo, delay repeats, fades and filter sweeps that a producer put on a vocal are taken off or left out before a clip teaches tone, and identical looped phrases are kept once. Effects are added afterwards in the vocal booth, where they can be chosen. The listener: "it's better if it's just straight up the voice, and we can add repeats and effects on it anyway". A first try at removing echo with a de-reverb model took the voice away with it ("thinner, and it's choppy"), so an echo step is only used if it returns a known dry voice unchanged; otherwise only phrases that are already dry teach tone.
+21. **Many different people, and accents.** The model had two women and one man with one accent. Real singers outrank altered copies for difference, so men, Spanish singers, UK and Latin vocals and accent-labelled speech are fetched first. The next version takes an accent as an input, so a score can ask for one, and named voices tie a singer and an accent to a genre. An accent is learned from people who sing or speak that way, never made by altering a recording.
 
 ## What works
 
