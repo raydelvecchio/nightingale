@@ -168,13 +168,18 @@ def minmag(a, b, n=2048, hop=512):
     return out
 
 
-def chain(x, spec_):
-    """A chain of models on stereo audio: `a+b` runs b on the result of a; `a&b` keeps what a and b agree on (both run on the same input)."""
-    y = x
+def chain(x, spec_, have=None):
+    """A chain of models on stereo audio: `a+b` runs b on the result of a; `a&b` keeps what a and b agree on (both run on the same input).
+    `have(name)` may give the path of a stem already made by a single model or a shorter chain on this same audio, so it is not computed twice."""
+    y = x; done = ""
     for stage in spec_.split("+"):
-        parts = [separate(y, p) for p in stage.split("&")]; z = parts[0]
+        parts = []
+        for p in stage.split("&"):
+            f = have(done + p) if have else None
+            parts.append(read(f)[:len(x)] if f and os.path.exists(f) else separate(y, p))
+        z = parts[0]
         for p in parts[1:]: z = minmag(z, p)
-        y = z
+        y = z; done += stage + "+"
     return y
 
 
@@ -317,7 +322,7 @@ def truth_run(names, only=None):
         out = f"{T}/stems/{nm}"; res = jload(f"{out}/result.json", {}); os.makedirs(out, exist_ok=True); pace0 = train_pace(); t_all = 0.; sec = 0.
         for it in S:
             if it["id"] in res: continue
-            wait_for_memory(); mix = read(f"{T}/mix/{it['id']}.wav"); t = time.time(); st = chain(mix, nm); dt = time.time() - t
+            wait_for_memory(); mix = read(f"{T}/mix/{it['id']}.wav"); t = time.time(); st = chain(mix, nm, lambda q: f"{T}/stems/{q}/{it['id']}.flac"); dt = time.time() - t
             save(f"{out}/{it['id']}.flac", st, sub="PCM_16")
             m = truth_measure(st, read(f"{T}/voice/{it['id']}.wav"), read(f"{T}/band/{it['id']}.wav"), it["labels"]); m["time"] = round(dt, 1); res[it["id"]] = m; jsave(f"{out}/result.json", res)
             t_all += dt; sec += it["seconds"]; log(f"  {nm} {it['id']} vbr {it['vbr']:+d} {'wet' if it['wet'] else 'dry'}: left {m['left']} gap {m['gap']} lost {m['lost']} sdr {m['sdr']}  ({dt:.0f} s)")

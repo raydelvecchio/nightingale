@@ -1236,10 +1236,12 @@ def style_rank(r):
 
 def build_queue():
     rows = []
+    seen = set()
     for name in ['%s.jsonl' % m for m in MINE]:
         for r in read_jsonl(os.path.join(REC, name)):
-            if not r.get('path') or r.get('kind') not in ('acapella', 'stems', 'track'):
+            if not r.get('path') or r.get('kind') not in ('acapella', 'stems', 'track') or r.get('key') in seen:
                 continue
+            seen.add(r.get('key'))
             kind_rank = {'acapella': 0, 'stems': 1, 'track': 2}[r['kind']]
             voice_rank = {'yes': 0, 'likely': 1, 'unknown': 2}.get(r.get('has_voice'), 2)
             sure_rank = {'stated': 0, 'named': 1}.get(r.get('voice_only'), 2) if r['kind'] == 'acapella' else 0
@@ -1293,10 +1295,11 @@ def status():
         if not os.path.exists(os.path.join(REC, name)):
             continue
         n = secs = size = disk = 0
-        kinds = {}
+        kinds, seen = {}, set()
         for r in read_jsonl(os.path.join(REC, name)):
-            if not r.get('path'):
+            if not r.get('path') or r.get('key') in seen:
                 continue
+            seen.add(r.get('key'))
             n += 1
             secs += r.get('seconds') or 0
             size += r.get('bytes') or 0
@@ -1423,8 +1426,23 @@ def main():
         return run_all(args)
     if args.what not in SOURCES:
         sys.exit('unknown source %r; known: %s' % (args.what, ' '.join(SOURCES)))
+    lock = os.path.join(REC, 'lock-%s' % args.what)       # never two processes on one source: they would share .part files
+    try:
+        with open(lock) as f:
+            other = int(f.read().split()[0])
+        os.kill(other, 0)
+        sys.exit('%s is already being fetched by pid %d' % (args.what, other))
+    except (OSError, ValueError, IndexError):
+        pass
+    if not args.dry:
+        with open(lock, 'w') as f:
+            f.write('%d %s\n' % (os.getpid(), now()))
     BUDGET.used()
-    stopped = SOURCES[args.what](args)
+    try:
+        stopped = SOURCES[args.what](args)
+    finally:
+        if not args.dry and os.path.exists(lock):
+            os.remove(lock)
     write_queue()
     # 0 went through the whole source, 3 disk limit, 4 stopped on request, 5 the source is down
     sys.exit(0 if not stopped or stopped == 'limit reached' else 3 if stopped.startswith('disk limit')
