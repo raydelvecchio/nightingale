@@ -1,5 +1,5 @@
 """The studio's own singer: a singing model trained on this computer from recordings of real singers. It reads the same scores as vocal.py.
-own.py write scores/NAME.txt [--voice V] [--stage bank|net] [--out SET] | try "words" [VOICE] [NOTE] | voices | train [acoustic|pitch|all] [--steps N] [--only house] [--as NAME] [--batch B] [--lr R] | check SET | verify [VOICE] [NOTE] | data | prep | setup
+own.py write scores/NAME.txt [--voice V] [--set key=value,...] [--stage bank|net] [--out SET] | try "words" [VOICE] [NOTE] | voices | train [acoustic|pitch|all] [--steps N] [--only house] [--as NAME] [--batch B] [--lr R] | check SET | verify [VOICE] [NOTE] | data | prep | setup
 
 What it is
   Nothing here is a hand-set formant. Three learned parts, all in models/own (never committed):
@@ -20,6 +20,7 @@ Voices
     tech     any of mix falsetto breathy pharyngeal vibrato glissando belt fry straight (joined with +)
     oct      whole octaves added to every note (a man reading a woman's line)                   steps    solver steps (quality against time, default 24)
     life     0..2    how much loudness, breath and tension move inside notes and phrases (1 = as the singers did, 0 = held still)
+    tune     0..1    how exactly each note sits on its written pitch (0 = wherever the singer landed, 1 = dead centre; slides and vibrato stay)
     clarity  -2..3   how firmly consonants are made (0 = as that singer usually does)            sharp    1..3   pushes the sound away from the average (crisper, more contrast; 1 = off)
     style    studio | house | teacher, with an optional amount (house:1.5, house:.5): which world the take is sung in, both how it is voiced and how it moves
     depth    0..1    how much of the sound the flow decoder re-imagines from the smooth first guess (0 = smooth and plain, 1 = everything; default .5)
@@ -645,7 +646,7 @@ def timeline(syl, durs, lead=.45, tail=.4):
 
 
 # ---------------------------------------------------------------- voices
-VKEYS = dict(mix="", pitch="", breath=0., tension=0., energy=0., vibrato=1., tech="", oct=0., steps=24., depth=.5, life=1., clarity=0., sharp=1., style="", like="")
+VKEYS = dict(mix="", pitch="", breath=0., tension=0., energy=0., vibrato=1., tech="", oct=0., steps=24., depth=.5, life=1., clarity=0., sharp=1., tune=.7, style="", like="")
 BUILTIN = dict(  # the names vocal.py scores already use, sung by learned singers; replaced by better ones as more singers are trained
     ana="mix=EN-Alto-1:1", leo="mix=EN-Tenor-1|IT-Bass-2|DE-Tenor-1|ES-Bass-1|EN-Alto-1:1", wisp="mix=EN-Alto-2:1 breath=1.5 tension=-1 tech=breathy", nox="mix=IT-Bass-1|ES-Bass-1|EN-Tenor-1|EN-Alto-1:1 tension=-1 energy=-.5", belt="mix=EN-Alto-2:1 tension=1.5 energy=1.5 tech=mix",
     alto1="mix=EN-Alto-1:1", alto2="mix=EN-Alto-2:1", tenor="mix=EN-Tenor-1|DE-Tenor-1|EN-Alto-1:1", duo="mix=EN-Alto-1:.5,EN-Alto-2:.5",
@@ -724,12 +725,13 @@ def sing_pitch(tl, V, seed, own=None):
     c = net.cond(torch.as_tensor(tl["ph"], device=DEV)[None], torch.as_tensor(num, device=DEV)[None], e, torch.as_tensor(tech, device=DEV)[None], _style(V, net))
     Y = net.flow.sample(c, 4, 24, gen=g)[0].cpu().numpy(); y = Y[:, 0] * PSC; C = Y[:, 1:] * (tl["note"] > 0)[:, None]
     slow = box(y, 21); y = slow + (y - slow) * V["vibrato"] * tl["vibm"]  # the vibrato control scales what moves faster than a quarter second
-    # a sung note may wander, but must be the written note: pull each note's middle back if the model drifted more than a fifth of a semitone
+    # a sung note may wander, but must be the written note: `tune` pulls the settled part of each note toward it (0 = as sampled, 1 = centred exactly;
+    # the slide into the note, the vibrato and the drift inside it stay), and nothing is allowed to sit more than a fifth of a semitone off
     b = np.flatnonzero(np.diff(nf, prepend=-1e3, append=-1e3) != 0)
     for a, z in zip(b[:-1], b[1:]):
-        if z - a >= 8 and note[a] > 0:
-            m = np.median(y[a + (z - a) // 4:z]); ex = m - np.clip(m, -.2, .2)
-            if ex: y[a:z] -= ex * np.clip(np.minimum(np.arange(z - a) / 6, 1), 0, 1)
+        if z - a >= 6 and note[a] > 0:
+            m = np.median(y[a + (z - a) // 3:z]); ex = V["tune"] * m; r = m - ex; ex += r - np.clip(r, -.2, .2)
+            if ex: y[a:z] -= ex * np.clip(np.minimum((np.arange(z - a) + 1) / 5, 1), 0, 1)
     return nf + y, C
 
 
@@ -823,7 +825,7 @@ def polish(x):
 
 
 TAKE = dict(body="ana", seed=1, gain=0, pan=0, late=0, harm=0, oct=0, loose=12)
-def write(path, force=None, stage="net", out=None):
+def write(path, force=None, stage="net", out=None, sets=None):
     bpm = 120.; key = "A minor"; cur = None; S = {}; st = out or os.path.splitext(os.path.basename(path))[0]; own = {}
     for no, l in enumerate(open(path), 1):
         l = re.sub(r"(^|\s)#.*", "", l).strip()
@@ -840,7 +842,7 @@ def write(path, force=None, stage="net", out=None):
             elif w[0] == "take":
                 d = dict(a.split("=") for a in w[1:]); ex = {k: d.pop(k) for k in list(d) if k in VKEYS and k not in TAKE}
                 if set(d) - set(TAKE): raise ValueError(f"a take has: {', '.join([*TAKE, *VKEYS])}")
-                t = dict(TAKE, **{k: v if k == "body" else float(v) for k, v in d.items()}); t["v"] = dict(voice(force or t["body"], own)); t["v"].update({k: v if isinstance(VKEYS[k], str) else float(v) for k, v in ex.items()})
+                t = dict(TAKE, **{k: v if k == "body" else float(v) for k, v in d.items()}); t["v"] = dict(voice(force or t["body"], own)); t["v"].update({k: v if isinstance(VKEYS[k], str) else float(v) for k, v in {**ex, **(sets or {})}.items()})
                 S[cur]["takes"].append(t)
             elif w[0].startswith("@"): S[cur]["lines"].append((float(w[0][1:]) * 60 / bpm, phrase(" ".join(w[1:]), bpm), " ".join(x.split(":")[0].strip("!?") for x in w[1:] if not x.startswith("_"))))
             else: raise ValueError("a line starts with @BEAT, take, sound, voice, body, bpm or key")
@@ -851,7 +853,7 @@ def write(path, force=None, stage="net", out=None):
     for nm, d in S.items():
         if not d["lines"]: raise ValueError(f"sound {nm} has no lines")
         L = max(at + s[-1]["t"] + s[-1]["d"] for at, s, _ in d["lines"]) + 1.2; y = np.zeros((int(L * SR), 2))
-        for k, t in enumerate(d["takes"] or [dict(TAKE, v=voice(force or "ana", own))]):
+        for k, t in enumerate(d["takes"] or [dict(TAKE, v=dict(voice(force or "ana", own), **{k: v if isinstance(VKEYS[k], str) else float(v) for k, v in (sets or {}).items()}))]):
             rng = np.random.default_rng(int(t["seed"]) * 77 + k)
             for j, (at, syl, _) in enumerate(d["lines"]):
                 sy = [dict(s, notes=[((degree(m, int(t["harm"]), key) if t["harm"] else m) + 12 * int(t["oct"]), dd) for m, dd in s["notes"]], t=s["t"] + (rng.normal() * t["loose"] / 1000 if k else 0)) for s in syl]
@@ -1028,7 +1030,10 @@ if __name__ == "__main__":
     try:
         a = sys.argv[1:]; c = a[0] if a else ""
         opt = lambda k, d=None: (a[a.index(k) + 1] if k in a else d)
-        if c == "write": write(a[1], opt("--voice"), opt("--stage", "net"), opt("--out"))
+        if c == "write":
+            sets = dict(x.split("=", 1) for x in opt("--set", "").split(",") if x)
+            if set(sets) - set(VKEYS): raise ValueError(f"--set takes: {', '.join(VKEYS)}")
+            write(a[1], opt("--voice"), opt("--stage", "net"), opt("--out"), sets)
         elif c == "try":
             x, syl, lead = attempt(a[1], a[2] if len(a) > 2 and not a[2].startswith("--") else "ana", a[3] if len(a) > 3 and not a[3].startswith("--") else "A3", f"{ROOT}/sounds/lab/own-v1-1.wav", opt("--stage", "net"))
             h = heard(x); pc = pitch_check(x, syl, lead); print(f"heard: {h} ({match(a[1], h):.0%}); pitch {pc[0]:.0f} cents off the note; sounds/lab/own-v1-1.wav")

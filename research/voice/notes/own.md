@@ -1,6 +1,6 @@
 # The studio's own singing model (`tools/own.py`, `models/own/`)
 
-Status file for the "own model" approach. A fresh agent can continue from this file alone. Last update: 2026-12-27 22:10.
+Status file for the "own model" approach. A fresh agent can continue from this file alone. Last update: 2026-12-27 22:55.
 
 ## What it is and why
 
@@ -121,9 +121,47 @@ Resume commands (exactly as running):
     nohup models/own/src/loop.sh > /dev/null 2>&1 &     # prep every 4 minutes, 4 workers
     BASE="https://huggingface.co/datasets/GTSinger/GTSinger/resolve/main/" nohup python3 models/own/src/dl_gts.py models/own/data/dl/gts_en_meta.json models/own/data/gts 4 > models/own/logs/dl_gts.log 2>&1 &
 
-`--steps` is "this many more"; both resume from `models/own/ckpt/{acoustic,pitch}.pt`, which are rewritten every 1000 steps; numbered copies every 5000. Speed: 0.14 s/step alone (30k frames/s), slower while both run. Data at start: 10.1 h (EN-Alto-1 3.2 h, EN-Alto-2 4.4 h, EN-Tenor-1 2.5 h and growing: 1261 of 1845 clips; the two altos are nearly complete). VocalSet download stopped at 2.1 of 2.49 GB (not needed under "house only").
+`--steps` is "this many more"; both resume from `models/own/ckpt/{acoustic,pitch}.pt`, which are rewritten every 1000 steps; numbered copies every 5000. Speed: 0.14 s/step alone (30k frames/s), slower while both run. Data at start: 10.1 h (EN-Alto-1 3.2 h, EN-Alto-2 4.4 h, EN-Tenor-1 2.5 h and growing: 1261 of 1845 clips; the two altos are nearly complete). VocalSet download resumed with 4 connections (`PAR=4 bash models/own/src/pdl.sh URL OUT SIZE 32`; 2.17 of 2.49 GB): once `models/own/data/dl/VocalSet.zip` exists, unzip it to `models/own/data/vocalset/` and `own.py prep` picks up its vowel takes by itself (`vowel_notes`: no aligner needed; singers become `VS-f1` ... `VS-m11`, techniques belt, breathy, fry, straight, vibrato, trill become `tech` flags). Its lyric excerpts are not used.
 
 Machine rules (from the coordinator): prep workers and download connections at 4 or fewer, test renders one at a time with `nice -n 10`, check `memory_pressure | tail -1` before anything large.
+
+## Versions: what each changes and what it should fix
+
+| version | state | what changed | expected to fix |
+| --- | --- | --- | --- |
+| v1 | stopped at 14k steps; `ckpt/acoustic-v1.pt`, `ckpt/pitch-v1.pt` | first model: 6.7M weights, 2 altos, rule pitch, later an early pitch model | proved the route: rated soft 3/5, hook 2/5 |
+| v2 | **training now** (`ckpt/acoustic.pt`, `ckpt/pitch.pt`), first listening milestone at 20-30k steps | wider decoder (10.7M), consonant frames weigh 2.5x, articulation input (`clarity`), guidance (`sharp`), style and language inputs, performance model (pitch + loudness/breath/tension movement together), tempo-aware consonant lengths and protected word endings, a real tenor, per-word controls | "doesn't finish the consonants", "too soft", "muddier", monotone held notes, "sounds sped up" |
+| v3 | **being built** while v2 trains; the long overnight run | (1) singer given as a speaker embedding computed from audio (CAM++, `models/cast/spk/campplus.onnx`) beside the singer table, so any dry recording becomes a voice without retraining and voices can be mixed; (2) many more singers: every GTSinger language (about 20 singers, non-English sounds as their own phoneme tokens, shared consonants and cardinal vowels mapped to ours), VocalSet's 20 singers, teacher clips (`T-*`), house clips; (3) pitch-shift augmentation with the shift as an input, which widens every voice's range and gives a formant ("size/gender") dial; (4) house drawn 3x | men and women in many voices, voices from a reference, range, house flavour; with more data and steps, less mud |
+
+## Render settings for sweeps (for the evaluation agent)
+
+Every key below can be set for a whole render without touching the score: `python tools/own.py write scores/grid.txt --out SET --set depth=.7,sharp=1.5,steps=32` (use a distinct `--out` per setting; one render at a time, `nice -n 10`). `python tools/own.py check SET` then prints words, pitch, tone against real singers and weak consonants per sound; `sounds/SET/{words,notes,phones}.json` hold the truth to measure against.
+
+| key | range (default) | what it does |
+| --- | --- | --- |
+| `depth` | 0..1 (.5) | how much the flow decoder re-imagines of the smooth first guess: 0 = smooth and plain (most intelligible early in training, most muddy), 1 = everything from noise (most detail, least stable early) |
+| `sharp` | 1..3 (1) | guidance: pushes the sound away from the average; costs 2x time; only v2+ |
+| `steps` | 8..64 (24) | solver steps |
+| `life` | 0..2 (1) | loudness, breath and tension movement inside notes and phrases |
+| `vibrato` | 0..2 (1) | scale on the fast pitch movement |
+| `tune` | 0..1 (.7) | how exactly notes are centred on the written pitch |
+| `clarity` | -2..3 (0) | consonant firmness; only v2+ |
+| `energy`, `breath`, `tension` | -3..3 (0) | expression, in that singer's standard deviations |
+| `style` | studio, house, house:1.5 ... (studio) | which world it is sung in (needs house data to mean anything) |
+| `tech` | names joined by + | mix falsetto breathy pharyngeal vibrato glissando (belt fry straight trill once VocalSet is in) |
+| `mix` | SINGER:W,... | singer blend; `--voice NAME` picks a named voice instead |
+
+The same keys work per take in a score and (energy, breath, tension, clarity, vibrato, tech) per word. Seeds: `take seed=N` gives a different performance of the same line.
+
+## How a render is measured (`own.py check SET`, `own.py snap TAG`, `own.py verify VOICE`)
+
+- **words**: share of the written words speech-to-text (faster-whisper small) gets back.
+- **pitch**: median cents between the sung pitch (30-90% of each note) and the written note, and the share of notes within 50 cents.
+- **tone against the real recordings of the same singer**, in that singer's standard deviations (`tone()`, `realstats()`, cached in `models/own/realstats.json`): contrast (spectral peaks against valleys, 300-3000 Hz), air (6-12 kHz against 300-3000 Hz), definition (how sharply neighbouring bands differ under 2.5 kHz: clear harmonics against a smear), movement (frame-to-frame change). "Muddy" reads as contrast and definition far below 0.
+- **consonants**: each consonant's loudness against the vowel beside it, compared with how people make that consonant (`conlev()`); the mean over the line in sd, and a list of weak ones (below -1.5 sd), marked when they end a word before a silence. This is the check for "doesn't finish the consonants at the end of words".
+- **verify**: one line sung with each control low / neutral / high on the same seed, and the thing the control should change is measured (energy: loudness; breath: noise between harmonics; tension: spectral tilt; clarity: consonant level; vibrato: cents on the held note; life: loudness movement in the held note; sharp: vowel contrast; oct: the note). Appends to `models/own/logs/verify.log`.
+
+First numbers of v2 at 1000 steps (so the trend can be read later): first line words 100%, grid hook 53%, man (now a real tenor) 70%; tone contrast -4.3 sd, definition -5.2 sd (very muddy, as expected this early); consonants +0.1 sd. On v1 (12k) `verify` showed breath, tension, vibrato, life and oct working, energy uneven, clarity and sharp without effect (v1 has no such inputs).
 
 ## House flavour (plan; the person: "studio singers is totally fine, house is for extra flavour, double up or introduce more house into the training set")
 

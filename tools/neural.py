@@ -631,9 +631,6 @@ def voices():
         lg = sorted(b.tokens(b.cfg)[1]) or sorted({m[1] for d in (b.path, f"{b.path}/dsdur") if os.path.isdir(d) for f in os.listdir(d) for m in [re.fullmatch(r"dsdict-(\w+?)(-.*)?\.yaml", f)] if m}) or ["en"]
         en += f" ({ACCENT[nm]})" if nm in ACCENT else ""; en += f"; languages: {' '.join(lg)}"
         r = span(nm); print(f"{nm}: {en}; " + (f"comfortable {NOTE(r[0])} to {NOTE(r[1])}; " if r else "range not measured (neural.py range " + nm + "); ") + f"colours: {', '.join(b.colours) or 'one'}; models: {', '.join(has)}; controls: gender{', ' if ctl else ''}{', '.join(ctl)}")
-    refs = sorted(os.path.splitext(f)[0] for f in os.listdir(f"{ROOT}/singers") if re.fullmatch(r"[fm]\d+\.wav", f)) if os.path.isdir(f"{ROOT}/singers") else []
-    cs = sorted({os.path.splitext(f)[0] for f in os.listdir(f"{ROOT}/cast") if f.endswith(".wav") or os.path.exists(f"{ROOT}/cast/{f}/ref.wav")}) if os.path.isdir(f"{ROOT}/cast") else []
-    if os.path.exists(f"{SOULX}/render.py"): print(f"SoulX-Singer sings in the voice of any dry recording: singers {' '.join(refs)}; cast {' '.join(cs) or 'none'}; or a .wav path. Controls: steps, cfg, pitch, push, tight")
     print("bodies: " + ", ".join(f"{k} -> {cast(k)[0]}" for k in BODIES))
 
 
