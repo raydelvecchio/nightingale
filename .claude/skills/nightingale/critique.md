@@ -32,13 +32,47 @@ The numbers find photocopies and holes. They cannot find boring. That is what th
 | They say | Usually |
 | --- | --- |
 | sounds AI, soulless | loop repeats, tuned voice, generic words. Fix in that order |
-| robotic voice | tuning, `beats` stretching, or the sketch voice. Perform it again |
+| robotic voice, autotuned | run the gate on the line (see "The voice" below). Autotuned means the singer's pitch was flattened: take `expr` off the line and write a line that moves. Otherwise it is who sang: use a voice they rated 4 or more |
 | too much going on | more than seven parts, or two things leading at once. Cut to three, add back what you miss |
 | not hype, can't dance to it | no jump into the drop, bass sitting on the beat, a build where only one thing climbs |
 | busy but empty | no hook. Mute until one thing leads |
 | doesn't hit | the bar before is too full, or kick and sub overlap |
 | amateur | too bright, too many effects, every part the same loudness |
 | been done | the scene is missing. Rewrite the three lines at the top |
+
+## The voice
+
+Every fault the person has ever named in a voice is a check, and every line the studio sings or speaks goes through all of them before it plays: `./nightingale sing` and every render run them after the singing, after a re-recording and after the vocal chain. The checks live in one table in `tools/ear.py`, and each one's limit comes from the takes the person rated, not from taste. To run them on any file:
+
+    .venv/bin/python tools/ear.py gate FILE.wav --song songs/NAME.song --line LINE     (add --kind spoken for a spoken line, --json for a program)
+
+It prints one `!` line for each fault, with the number and the limit, a `try:` line under it, and a last line with what passed. It ends with status 1 when a proven check failed. About a second for a four-bar line, and nothing for a file it has already heard (the answer is kept beside the file). Without `--song` and `--line` it judges the sound alone: the notes against the track and who sings are not checked.
+
+What each `!` means, and what to do. Fix every one before the person hears the line.
+
+| `!` | What was found | Do this |
+| --- | --- | --- |
+| wrong key | a sung note is a semitone or a tritone from the bass or chord under it, or a held note sits on a note the key does not lean on | change the notes: `.venv/bin/python tools/steer.py check songs/NAME.song --fix`. Singing the same notes again changes nothing |
+| autotuned or pitch too flat | more than 47% of the singing stays inside a fifth of a semitone, as a hard pitch correction does | take `expr` off the line so the singer uses its own pitch style, and give the line a contour: fewer repeats of one note |
+| choppy | inside words the level drops 6 dB and comes back more than 1.2 times a second | another performance (`seed=`). If it came with `as=`, leave the re-recording out |
+| spoken, not sung | less than 40% of the voice holds a note | have `sing` sing it: a spoken voice cannot stand in for a sung line |
+| too soft, word endings missing | 99% of the sound lies under 2700 Hz, so t, s and k are not there | leave the vocal chain on; another voice. Never the studio's own model |
+| music or another voice in the file | sound under 60 Hz below the voice, or left and right differ in a file that should be one dry voice | use the voice alone: a line the studio sang, or a cleaner separation |
+| robotic (the guard) | the line names a voice or an `as=` singer the person has not rated 4 or more | use one they have, or line this one up on the auditions page first. Singing it again cannot fix it |
+
+A `!` that ends in "a warning" was seen too few times to stop a line, so it does not set status 1. Treat it as a fault all the same: cracking (a re-recording outside the notes its real singer sings in the clip, or the pitch breaking inside a note: write the line lower, or leave `as=` out), spiky and jumpy (another `seed=`), flat held notes (`life` and `vib` up, shorter held notes).
+
+A line that starts with `note` is a number with no proof behind it yet: static, shaky, echoey, peaking, skipping, duller than the track, off its written notes, words lost (`--words` runs the speech recogniser, a few seconds, kept). It never stops a line. Read it, and trust the person's ear over it.
+
+No check hears these, so only the person can judge them: robotic beyond a flattened pitch, an accent, a nasal tone, whether a line sits on the beat, two voices that sound the same. Line the take up on the auditions page and ask.
+
+When the person names a fault in a voice:
+
+1. Fix the take they heard.
+2. `.venv/bin/python tools/ear.py uncovered` lists every note of theirs that no check answers. It must list none. If the new note is there, add its words to a row of `FAULTS` in `tools/ear.py`, or add a row with a number that catches it.
+3. `.venv/bin/python tools/ear.py prove` runs every check over every take they rated and prints, for each, how many of the named takes it catches, how many of their 4s and 5s it flags, and a verdict. `prove CHECK` lists each take's number: set the limit from those, never from taste. Write the verdict it prints into the row (`proof=`); only a proven check stops a line.
+4. A take rated inside a track cannot be measured as it is. Give `prove` the voice alone and the song: one line in `build/gate/evidence.json`, as the top of `takes` in `tools/ear.py` describes.
+5. Write what was found in `research/voice/notes/gate.md`.
 
 ## A fresh ear
 

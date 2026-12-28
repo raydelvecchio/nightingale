@@ -575,6 +575,11 @@ static volatile float nought = -0.f; // the compiler cannot know that it is noth
 typedef struct { pthread_mutex_t m; pthread_cond_t c; int turn; } Gate;
 typedef struct { void (*f)(void *, int); void *x; int n; atomic_int next; } Job;
 static int ncore = 1, npiece; static float *wk[6]; // work space, each as long as the song
+// The band without its voice goes through the same master, so that its balance can be measured. Where the voice is silent that
+// is the full mix over again, so a piece is worked out only when the voice sounds in it or something before it still differs:
+// hush marks the pieces with no voice in them, same the pieces whose tone controls (0) and whose glued result (1) are the full
+// mix's to the last bit. Nothing is assumed to have settled: every store that carries over is compared, and must be equal.
+static char *hush, *same[2];
 static void *crew(void *p) { Job *j = p; for (int c; (c = atomic_fetch_add(&j->next, 1)) < j->n;) j->f(j->x, c); return 0; }
 static void each(void (*f)(void *, int), void *x, int n) { // f(x, 0) to f(x, n - 1), on every core
     Job j = {f, x, n, 0}; pthread_t th[64]; int k = 0; while (k < ncore - 1 && k < n - 1 && !pthread_create(&th[k], 0, crew, &j)) k++;
@@ -583,6 +588,7 @@ static void each(void (*f)(void *, int), void *x, int n) { // f(x, 0) to f(x, n 
 static void enter(Gate *g, int p) { pthread_mutex_lock(&g->m); while (g->turn != p) pthread_cond_wait(&g->c, &g->m); pthread_mutex_unlock(&g->m); }
 static void leave(Gate *g) { pthread_mutex_lock(&g->m); g->turn++; pthread_cond_broadcast(&g->c); pthread_mutex_unlock(&g->m); }
 static int span(int p, int *lo, int *hi) { *lo = p * PIECE; *hi = *lo + PIECE < N ? *lo + PIECE : N; return *lo > WARM ? *lo - WARM : 0; } // a piece, and where its filters start
+static void silent(void *arg, int p) { int lo, hi; span(p, &lo, &hi); (void)arg; hush[p] = 1; for (int i = lo; i < hi && hush[p]; i++) hush[p] = leadL[i] == 0 && leadR[i] == 0; }
 
 // integrated loudness, ITU-R BS.1770 with gating
 typedef struct { const float *L, *R; double *e; } Meter;
@@ -611,16 +617,17 @@ static inline float tick(Svf *s, const Cf *c, float v3, float nz, int deep, floa
 }
 // soft clip in two bands, then 2 ms look-ahead limiter
 enum { W = 88 };
-typedef struct { const float *iL, *iR; float *L, *R, *gr, *mn, gain, r, *st, *tail; int *at; } Lim;
+typedef struct { const float *iL, *iR; float *L, *R, *gr, *mn, gain, r, *st, *tail; int *at; char *todo; } Lim; // todo, for each piece: 1 clip it, 2 work out its gains, 4 its result differs
+static Lim full; // the last round on the full mix: the band without its voice takes from it every piece where nothing differs
 static void clip(void *arg, int p) {
 #pragma clang fp reassociate(off)
-    Lim *s = arg; const float *iL = s->iL, *iR = s->iR, gain = s->gain, lc = .42f, nz = nought; float *L = s->L, *R = s->R; int lo, hi, i = span(p, &lo, &hi); // the bass is rounded off by itself, so the limiter rarely has to turn everything down
+    Lim *s = arg; const float *iL = s->iL, *iR = s->iR, gain = s->gain, lc = .42f, nz = nought; float *L = s->L, *R = s->R; int lo, hi, i = span(p, &lo, &hi); if (!(s->todo[p] & 1)) return; // the bass is rounded off by itself, so the limiter rarely has to turn everything down
     Svf zl = {0}, zr = {0}; Cf xc = cf(320, .5f); for (; i < lo; i++) { float a = fmaf(iL[i], gain, nz), c = fmaf(iR[i], gain, nz); tick(&zl, &xc, a - zl.b, nz, 1, 0); tick(&zr, &xc, c - zr.b, nz, 1, 0); }
     for (; i < hi; i++) { float a = fmaf(iL[i], gain, nz), c = fmaf(iR[i], gain, nz), la = tick(&zl, &xc, a - zl.b, nz, 1, 0), lb = tick(&zr, &xc, c - zr.b, nz, 1, 0);
         a = fmaf(tanhf((a - la) * (1 / .9f)), .9f, fmaf(lc, tanhf(la * (1 / lc)), nz)); c = fmaf(tanhf((c - lb) * (1 / .9f)), .9f, fmaf(lc, tanhf(lb * (1 / lc)), nz)); L[i] = 1.25f * tanhf(a * (1 / 1.25f)); R[i] = 1.25f * tanhf(c * (1 / 1.25f)); }
 }
 static void duck(void *arg, int p) { // how far each sample must come down for the peaks between the samples to stay under the ceiling
-    Lim *s = arg; float *gr = s->gr; const float ceil = .86f; int lo, hi; span(p, &lo, &hi);
+    Lim *s = arg; float *gr = s->gr; const float ceil = .86f; int lo, hi; span(p, &lo, &hi); if (!(s->todo[p] & 2)) return;
     for (int i = lo; i <= hi && i < N; i++) { float q = fmaxf(truepeak(s->L, i), truepeak(s->R, i)), x = q > ceil ? ceil / q : 1; if (i < hi) gr[i] = x; if (i > lo && x < gr[i - 1]) gr[i - 1] = x; }
 }
 // The gain falls at once and comes back slowly, and where it rests depends on everything before. So each piece first works out
@@ -631,7 +638,7 @@ static inline float ease(float env, float m, float r) {
     return m < env ? m : fmaf(r, m - env, env);
 }
 static void lows(void *arg, int p) {
-    Lim *s = arg; const float *gr = s->gr, r = s->r; float *mn = s->mn, e0 = 0, e1 = 1, *tail = s->tail + p * W; int lo, hi; span(p, &lo, &hi); int i0 = lo > W - 1 ? lo - W + 1 : 0, *dq = malloc(sizeof(int) * (size_t)(hi - i0)), h = 0, tl = 0; s->at[p] = hi;
+    Lim *s = arg; if (!(s->todo[p] & 2)) return; const float *gr = s->gr, r = s->r; float *mn = s->mn, e0 = 0, e1 = 1, *tail = s->tail + p * W; int lo, hi; span(p, &lo, &hi); int i0 = lo > W - 1 ? lo - W + 1 : 0, *dq = malloc(sizeof(int) * (size_t)(hi - i0)), h = 0, tl = 0; s->at[p] = hi;
     for (int i = i0; i < hi; i++) { float x = gr[i]; while (tl > h && gr[dq[tl - 1]] >= x) tl--; dq[tl++] = i; while (dq[h] <= i - W) h++; if (i < lo) continue;
         float m = mn[i] = gr[dq[h]]; e0 = ease(e0, m, r); e1 = ease(e1, m, r); if (e0 == e1 && s->at[p] == hi) s->at[p] = i; if (i >= hi - W) tail[i - (hi - W)] = e0; }
     free(dq);
@@ -639,6 +646,8 @@ static void lows(void *arg, int p) {
 static void ride(void *arg, int p) { // release, then a box average so gain never steps
 #pragma clang fp reassociate(off)
     Lim *s = arg; const float *gr = s->gr, *mn = s->mn, ceil = .86f, r = s->r; float *L = s->L, *R = s->R, env = s->st[p], box[W], sum = 0; int lo, hi; span(p, &lo, &hi);
+    if (!(s->todo[p] & 4)) { memcpy(L + lo, full.L + lo, 4 * (size_t)(hi - lo)); memcpy(R + lo, full.R + lo, 4 * (size_t)(hi - lo)); return; } // the full mix's piece
+    if (!(s->todo[p] & 1)) { s->todo[p] |= 1; clip(arg, p); }
     for (int k = 0; k < W; k++) box[(lo + k) % W] = p ? s->tail[(p - 1) * W + k] : 1; // the 2 ms before the piece
     for (int i = lo; i < hi + W - 1; i++) {
         float m = 1; if (i < N) m = mn[i]; else for (int j = i - W + 1; j < N; j++) m = fminf(m, gr[j]);
@@ -647,11 +656,18 @@ static void ride(void *arg, int p) { // release, then a box average so gain neve
     }
 }
 static void limit(const float *iL, const float *iR, float *L, float *R, float gain) {
-    Lim s = {iL, iR, L, R, wk[0], wk[1], gain, 1 - expf(-1.f / (.06f * SR)), malloc(4 * (size_t)npiece), malloc(4 * (size_t)npiece * W), malloc(sizeof(int) * (size_t)npiece)};
+    Lim s = {iL, iR, L, R, wk[2], wk[3], gain, 1 - expf(-1.f / (.06f * SR)), malloc(4 * (size_t)npiece), malloc(4 * (size_t)npiece * W), malloc(sizeof(int) * (size_t)npiece), malloc((size_t)npiece)};
+    int part = backing && gain == full.gain; // the band without its voice, straight after a round on the full mix at this same gain
+    for (int p = 0; p < npiece; p++) { int near = !part, far = !part; // a glued piece that differs reaches two pieces either way in the gains, and its clipped edge one more
+        for (int k = p - 3; part && k <= p + 3; k++) if (k >= 0 && k < npiece && !same[1][k]) { far = 1; if (k >= p - 2 && k <= p + 2) near = 1; } s.todo[p] = (char)(far + near * 6); }
     each(clip, &s, npiece); each(duck, &s, npiece); each(lows, &s, npiece);
     float env = 1; for (int p = 0, lo, hi; p < npiece; p++) { float *tail = s.tail + p * W; s.st[p] = env; span(p, &lo, &hi); // where each piece starts: known when both ways met, worked through when they did not
+        if (!(s.todo[p] & 2)) { // its gains are the full mix's. So is its result if it starts as that did, and so is its end if that had settled or started the same
+            if (env != full.st[p] || (p && memcmp(tail - W, full.tail + (p - 1) * W, 4 * W))) s.todo[p] |= 4;
+            s.at[p] = hi; if (full.at[p] <= hi - W || env == full.st[p]) { memcpy(tail, full.tail + p * W, 4 * W); s.at[p] = lo; } }
         if (s.at[p] <= hi - W) env = tail[W - 1]; else for (int i = lo; i < hi; i++) { env = ease(env, s.mn[i], s.r); if (i >= hi - W) tail[i - (hi - W)] = env; } }
-    each(ride, &s, npiece); free(s.st); free(s.tail); free(s.at);
+    each(ride, &s, npiece); free(s.todo);
+    if (backing) { free(s.st); free(s.tail); free(s.at); } else { free(full.st); free(full.tail); free(full.at); full = s; }
 }
 static void jstr(FILE *f, const char *s) { fputc('"', f); for (; *s; s++) { if (*s == '"' || *s == '\\') fputc('\\', f); if ((unsigned char)*s >= 32) fputc(*s, f); } fputc('"', f); }
 
@@ -685,16 +701,21 @@ static inline float bq(Bq *z, float x, float nz) {
     float y = (fmaf(z->b0, x, fmaf(z->b1, z->x1, nz)) + fmaf(z->b2, z->x2, nz)) - (fmaf(z->a1, z->y1, nz) + fmaf(z->a2, z->y2, nz)); z->x2 = z->x1; z->x1 = x; z->y2 = z->y1; z->y1 = y; return y;
 }
 #define TONE(k) l = bq(&ql[k], l, nz), r = bq(&qr[k], r, nz)
-typedef struct { float *a, *b; int tone; Svf z[2]; Bq ql[6], qr[6]; Gate g[2]; } Glue;
+typedef struct { Svf z[2]; Bq ql[6], qr[6]; } Tone; // all that the rumble filter and the tone controls remember
+typedef struct { float *a, *b; int tone; Tone t; Gate g[2]; } Glue;
+static Tone *kept; static float *whole[2]; // from the full mix: where those filters stood at the start of each piece, and the glued result
 static void gluepiece(void *arg, int pc) {
 #pragma clang fp reassociate(off)
-    enum { BACK = SR * 6 }; Glue *s = arg; float *a = s->a, *b = s->b, *el = wk[0], *er = wk[1], *hl = wk[2], *hr = wk[3], *pw = wk[4], *qw = wk[5], v1; const float nz = nought, dr = mdrive; int lo, hi, w = span(pc, &lo, &hi), i, back = backing;
+    enum { BACK = SR * 6 }; Glue *s = arg; float *a = s->a, *b = s->b, *el = wk[0], *er = wk[1], *hl = wk[2], *hr = wk[3], *pw = wk[4], *qw = wk[5], v1; const float nz = nought, dr = mdrive; int lo, hi, w = span(pc, &lo, &hi), i, back = backing, skip = back;
     enter(&s->g[0], pc); // rumble out, then the tone controls
-    { Svf z0 = s->z[0], z1 = s->z[1]; Cf hc = cf(24, .7f); Bq ql[6], qr[6]; memcpy(ql, s->ql, sizeof ql); memcpy(qr, s->qr, sizeof qr);
+    if (back && hush[pc] && !memcmp(&s->t, &kept[pc], sizeof s->t)) { s->t = kept[pc + 1]; same[0][pc] = 1; } // no voice here, and the filters stand where the full mix had them: its piece is this one
+    else { Svf z0 = s->t.z[0], z1 = s->t.z[1]; Cf hc = cf(24, .7f); Bq ql[6], qr[6]; memcpy(ql, s->t.ql, sizeof ql); memcpy(qr, s->t.qr, sizeof qr); if (back) same[0][pc] = 0;
         for (i = lo; i < hi; i++) { float l = (float)(back ? mixL[i] - leadL[i] : mixL[i]), r = (float)(back ? mixR[i] - leadR[i] : mixR[i]), v2 = tick(&z0, &hc, l - z0.b, nz, 0, &v1); l = fmaf(-hc.k, v1, l - v2); v2 = tick(&z1, &hc, r - z1.b, nz, 0, &v1); r = fmaf(-hc.k, v1, r - v2);
             if (s->tone) { TONE(0); TONE(1); TONE(2); TONE(3); TONE(4); TONE(5); } el[i] = l; er[i] = r; }
-        s->z[0] = z0; s->z[1] = z1; memcpy(s->ql, ql, sizeof ql); memcpy(s->qr, qr, sizeof qr); }
+        s->t.z[0] = z0; s->t.z[1] = z1; memcpy(s->t.ql, ql, sizeof ql); memcpy(s->t.qr, qr, sizeof qr); if (!back) kept[pc + 1] = s->t; }
+    for (int k = pc > 4 ? pc - 4 : 0; skip && k <= pc; k++) skip = same[0][k]; if (back) same[1][pc] = (char)skip; // the levels look six seconds back, which is into the fourth piece before
     leave(&s->g[0]);
+    if (skip) { memcpy(a + lo, whole[0] + lo, 4 * (size_t)(hi - lo)); memcpy(b + lo, whole[1] + lo, 4 * (size_t)(hi - lo)); enter(&s->g[1], pc); leave(&s->g[1]); return; } // the full mix's glued piece
     Svf z2 = {0}, zt[2] = {{0}}, xl = {0}, xr = {0}; Cf sc = cf(120, .7f), tc = cf(18800, .75f), xc = cf(170, .5f); // the lows made narrow, the very top taken off, then two bands and the power in each
     for (i = w; i < hi; i++) { float l = el[i], r = er[i], side = fmaf(l - r, .5f, nz), mid = fmaf(l + r, .5f, nz), v2 = tick(&z2, &sc, side - z2.b, nz, 0, &v1); side = fmaf(-sc.k, v1, side - v2);
         l = tick(&zt[0], &tc, (mid - zt[0].b) + side, nz, 0, 0); r = tick(&zt[1], &tc, mid - (zt[1].b + side), nz, 0, 0);
@@ -706,8 +727,9 @@ static void gluepiece(void *arg, int pc) {
         a[i] = fmaf(tl, 1 / .6f, th + th); b[i] = fmaf(tr, 1 / .6f, tk + tk); }
 }
 static void glue(float *a, float *b, const float *eq) {
-    static const float ef[6] = {36, 86, 245, 1000, 4000, 11500}, eqq[6] = {.8f, 1.2f, .7f, .7f, .7f, .9f}; static const Bq thru = {1, 0, 0, 0, 0, 0, 0, 0, 0}; Glue s = {a, b, 0, {{0}}, {{0}}, {{0}}, {{PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0}, {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0}}};
-    for (int k = 0; k < 6; k++) { s.ql[k] = s.qr[k] = eq[k] != 0 ? bell(ef[k], eqq[k], eq[k]) : thru; if (eq[k] != 0) s.tone = 1; }
+    static const float ef[6] = {36, 86, 245, 1000, 4000, 11500}, eqq[6] = {.8f, 1.2f, .7f, .7f, .7f, .9f}; static const Bq thru = {1, 0, 0, 0, 0, 0, 0, 0, 0}; Glue s = {a, b, 0, {{{0}}}, {{PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0}, {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0}}};
+    for (int k = 0; k < 6; k++) { s.t.ql[k] = s.t.qr[k] = eq[k] != 0 ? bell(ef[k], eqq[k], eq[k]) : thru; if (eq[k] != 0) s.tone = 1; }
+    if (!backing) { kept[0] = s.t; whole[0] = a; whole[1] = b; }
     each(gluepiece, &s, npiece);
 }
 static void peak(void *arg, int p) { float **x = arg, m = 0; int lo, hi; span(p, &lo, &hi); for (int i = lo; i < hi; i++) m = fmaxf(m, fmaxf(truepeak(x[0], i), truepeak(x[1], i))); x[2][p] = m; }
@@ -741,6 +763,7 @@ int main(int c, char **v) {
         for (int k = 0; k < 3; k++) lb[k] = P[1][k] > 1e-12 && P[0][k] > 1e-12 ? (float)(10 * log10(P[0][k] / P[1][k])) : 0; if (P[1][0] <= 1e-9) lbon = 0; free(en);
     }
     float *a = malloc(4 * (size_t)N), *b = malloc(4 * (size_t)N), *L = malloc(4 * (size_t)N), *R = malloc(4 * (size_t)N), eq[6] = {0}, got6[6] = {0}; for (int k = 0; k < 6; k++) wk[k] = malloc(4 * (size_t)N);
+    kept = malloc(sizeof(Tone) * (size_t)(npiece + 1)); hush = calloc(3, (size_t)npiece); same[0] = hush + npiece; same[1] = same[0] + npiece; if (nlead) each(silent, 0, npiece);
     for (int k = 0; k < 3; k++) for (int j = 0; j < 24; j++) { double d = j - 11 - (k + 1) * .25, w = .5 + .5 * cos(PI2 / 2 * d / 12.5); tp[k][j] = (float)(sin(PI2 / 2 * d) / (PI2 / 2 * d) * w); }
     double g = 1, m = -99;
     for (int pass = 0; pass < (tone >= 0 ? 3 : 1); pass++) { // master, measure the balance, correct it, and again
@@ -748,7 +771,7 @@ int main(int c, char **v) {
         if (pass) for (int k = 0; k < 6; k++) { eq[k] += .8f * (TONES[tone].b[k] - got6[k]); eq[k] = fmaxf(-7, fminf(7, eq[k])); }
         glue(a, b, eq); m = lufs(a, b); if (m <= -80) { memset(L, 0, 4 * (size_t)N); memset(R, 0, 4 * (size_t)N); break; }
         for (int k = 0; k < 4; k++) { if (k == 0) g = pow(10, (loud - m) / 20); limit(a, b, L, R, (float)g); double got = lufs(L, R); if (fabs(got - loud) < .15 || k == 3) { m = got; break; } g *= pow(10, (loud - got) / 20 * 1.2); if (g > 40) g = 40; }
-        if (nlead && tone >= 0) { float *q[4]; for (int k = 0; k < 4; k++) q[k] = malloc(4 * (size_t)N); backing = 1; glue(q[0], q[1], eq); backing = 0; limit(q[0], q[1], q[2], q[3], (float)g); balance(q[2], q[3], got6); for (int k = 0; k < 4; k++) free(q[k]); } // the band without its lead, through the same master
+        if (nlead && tone >= 0) { float *q[4]; for (int k = 0; k < 4; k++) q[k] = malloc(4 * (size_t)N); backing = 1; glue(q[0], q[1], eq); limit(q[0], q[1], q[2], q[3], (float)g); backing = 0; balance(q[2], q[3], got6); for (int k = 0; k < 4; k++) free(q[k]); } // the band without its lead, through the same master
         else balance(L, R, got6);
     }
     float tpk = 0, *px[3] = {L, R, wk[0]}; each(peak, px, npiece); for (int i = 0; i < npiece; i++) tpk = fmaxf(tpk, wk[0][i]);

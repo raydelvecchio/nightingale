@@ -375,18 +375,22 @@ def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
     L = alive(pit, list(zip(nmidi, nd, nrest)), hop, float(C["life"]), float(C["rate"]), int(seed)) if C["life"] > 0 else None
     if L: pit = L["pitch"]
     # ---- vowels on their notes (near): the ear takes a syllable's pitch from the steady part of its vowel, the calmest half of it. Where the middle of that sits further than `near` cents
-    # from the written note, the note's whole curve is moved by the difference and joined smoothly to its neighbours; every other note stays as it was drawn
-    isv = np.zeros(N, bool); i = 0; a = 0; base = np.zeros(N); moved = []
+    # from the written note, the note's whole curve is moved by the difference and joined smoothly to its neighbours; every other note stays as it was drawn. Looked at three times at most,
+    # because a large move reaches a little into the notes beside it
+    isv = np.zeros(N, bool); i = 0; moved = {}
     for g, k, e_ in zip(G, wdiv, edge):
         if not g.get("rest"): isv[e_:e_ + dur[i]] = True  # a group that is sung starts with its vowel
         i += k
-    for m, d, r in zip(nmidi, nd, nrest) if C["near"] > 0 else ():
-        s = a; a += d; w = isv[s:s + d]; v0 = int(np.argmax(w)) if d else 0; nv = (int(np.argmin(w[v0:])) or d - v0) if d and w[v0] else 0  # the vowel's frames inside this note
-        if r or nv < 3: continue
-        x = pit[s + v0:s + v0 + nv]; k = max(3, (nv + 1) // 2); q = min(range(nv - k + 1), key=lambda q: x[q:q + k].max() - x[q:q + k].min()); off = float(np.median(x[q:q + k])) - m
-        if abs(off) * 100 > C["near"]: base[s:s + d] = off; moved.append((float(m), off * 100))
-    if moved: pit = pit - gaussian_filter1d(base, .03 / hop)
-    perform.moved = moved  # (note, cents it sat off) for every note that was moved
+    for _ in range(3 if C["near"] > 0 else 0):
+        a = 0; base = np.zeros(N); n_ = len(moved)
+        for j, (m, d, r) in enumerate(zip(nmidi, nd, nrest)):
+            s = a; a += d; w = isv[s:s + d]; v0 = int(np.argmax(w)) if d else 0; nv = (int(np.argmin(w[v0:])) or d - v0) if d and w[v0] else 0  # the vowel's frames inside this note
+            if r or nv < 3: continue
+            x = pit[s + v0:s + v0 + nv]; k = max(3, (nv + 1) // 2); q = min(range(nv - k + 1), key=lambda q: x[q:q + k].max() - x[q:q + k].min()); off = float(np.median(x[q:q + k])) - m
+            if abs(off) * 100 > C["near"]: base[s:s + d] = off; moved[j] = moved.get(j, 0.) + off * 100
+        if not base.any(): break
+        pit = pit - gaussian_filter1d(base, .03 / hop)
+    perform.moved = [(float(nmidi[j]), c) for j, c in sorted(moved.items())]  # (note, cents it sat off) for every note that was moved
     f0 = 440 * 2 ** ((pit - 69) / 12)
     if sketch: perform.last = dict(names=names, dur=dur, hop=hop, pitch=pit, notes=list(zip(nmidi, nd, nrest)), vowel=isv); return pit, hop, sung  # only the pitch was wanted
     # ---- breath, effort and tone, frame by frame
