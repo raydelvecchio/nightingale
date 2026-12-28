@@ -149,7 +149,7 @@ def lattice(phs, flex=True):
 SWAP = {**{v: VOWS[(i + 5) % len(VOWS)] for i, v in enumerate(VOWS)}, **{c_: CONS[(i + 9) % len(CONS)] for i, c_ in enumerate(CONS)}}
 
 
-PAD = float(os.environ.get("ALIGN_PAD", ".3"))   # how far (s) a word's sounds may lie from where speech-to-text heard the word
+PAD = float(os.environ.get("ALIGN_PAD", ".5"))   # how far (s) a word's sounds may lie from where speech-to-text heard the word
 MIND = (int(os.environ.get("ALIGN_MINV", "4")), int(os.environ.get("ALIGN_MINC", "2")))   # the least frames (11.6 ms each) a vowel and a consonant last
 
 

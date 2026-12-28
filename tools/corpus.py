@@ -1813,6 +1813,8 @@ def _web_take(got, how, who_):
         k = got["kind"]; most = None if how in ("b", "rest") else BEST if k == "track" else 2 * BEST
         o = take(got, src="web", kind=k, origin="web", most=most, meta=got.get("meta"), stage=how if how in ("a", "b") else None)
         if o: _line("web", got, o, who_)
+        if k == "track" and got["status"] == "done" and os.path.realpath(got["path"]).startswith(os.path.realpath(f"{ROOT}/TEMPORARY/web") + os.sep):
+            os.remove(got["path"]); got["copy"] = "deleted after its voice was taken"   # the rule in research/voice/DATA.md: a full track from the web goes as soon as its voice is out
         else: log(f"web track {got['key']}: voice pulled out of {len(got.get('stems', []))} stretches in {got['took_a']['separation']:.0f} s")
     except Exception as e: got["status"] = f"failed: {type(e).__name__}: {str(e)[:120]}"; log(f"! a web file failed and was set aside: {type(e).__name__}: {str(e)[:120]}")
 
@@ -1941,6 +1943,7 @@ def main():
     elif a[0] == "mlxworker": mlx_worker(a[1], a[2])
     elif a[0] == "check": check_file(a[1], a[a.index("--mix") + 1] if "--mix" in a else None)
     elif a[0] == "scan": scan()
+    elif a[0] == "handover": _hand_over(a[1] if len(a) > 1 else "library", 0, "by hand, everything staged so far")
     elif a[0] == "start": start(a[1] if len(a) > 1 else 2)
     elif a[0] == "stop": stop()
     elif a[0] == "room": room_fill(next((q for q in a[1:] if not q.startswith("--")), "library"), "--again" in a)
