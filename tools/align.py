@@ -6,6 +6,7 @@ align.py train [--hold SINGER] [--steps N]   teach the listener from the hand-al
 align.py test [--hold]                  boundary error in ms on clips it never saw: clean, and after a real separation (the truth test of corpus.py)
 align.py read                           the labels of read speech against timings made by hand (the read takes of NUS-48E), as the speech sets are labelled
 align.py said                           does hearing the sounds as said bring the labels nearer to sounds written down by hand
+align.py es                             Spanish sounds by spelling rules and the English listeners, against the Spanish studio singers' hand timings
 
 How it works
   1. words: faster-whisper, with a time for each word (or the words you give).
@@ -716,6 +717,99 @@ def said_test():
     json.dump(rows, open(f"{C}/align-said.json", "w"), indent=1); return rows
 
 
+# ---------------------------------------------------------------- Spanish (measured 12-28 04:20; not yet used for clips)
+# Spanish spelling is close to its sounds, so the words become sounds by rule (Latin American: c and z as S, ll as Y), in the own model's sound names
+# (its Spanish singers' e, o, the tap and the trill are tokens of their own; the rest are the English names). There is no listener that has heard
+# Spanish, so the English ones hear each Spanish sound as its nearest English ones. On the two Spanish studio singers (60 clips, hand timings): 93% of
+# the hand-written sounds are in the rule's, middle error 25 ms, 63% within 50 ms, 90% within 436 ms: labels of the "best available" kind only.
+NEAR_ES = {"e": ("EH", "EY"), "o": ("OW", "AO"), "ɾ": ("R", "D", "T"), "r": ("R",), "V": ("V", "B"), "DH": ("DH", "D"), "HH": ("HH", "K"), "JH": ("JH", "Y"), "Y": ("Y", "IY", "JH"), "W": ("W", "UW"), "AA": ("AA", "AH", "AE"), "IY": ("IY", "IH"), "UW": ("UW", "UH")}
+
+
+def es_sounds(word):
+    """A Spanish word -> its sounds, in the own model's names."""
+    import unicodedata
+    L = [ch for ch in unicodedata.normalize("NFC", word.lower()) if ch.isalpha()]; n = len(L); out = []; i = 0; V = "aeiouáéíóúü"
+    while i < n:
+        ch = L[i]; nx = L[i + 1] if i + 1 < n else ""; n2 = L[i + 2] if i + 2 < n else ""; pv = L[i - 1] if i else ""; k = 1; t = None
+        if ch == "c" and nx == "h": t, k = "CH", 2
+        elif ch == "l" and nx == "l": t, k = ("JH" if i == 0 else "Y"), 2
+        elif ch == "r" and nx == "r": t, k = "r", 2
+        elif ch == "q": t, k = "K", (2 if nx == "u" else 1)
+        elif ch == "g" and nx == "u" and n2 and n2 in "eiéí": t, k = "G", 2
+        elif ch == "g": t = "HH" if nx and nx in "eiéí" else "G"
+        elif ch == "c": t = "S" if nx and nx in "eiéí" else "K"
+        elif ch == "z": t = "S"
+        elif ch == "j": t = "HH"
+        elif ch == "ñ": t = "N"
+        elif ch in "bv": t = "B" if i == 0 or pv in "mn" else "V"
+        elif ch == "d": t = "D" if i == 0 or pv in "nl" else "DH"
+        elif ch == "r": t = "r" if i == 0 or pv in "nls" else "ɾ"
+        elif ch == "x": out.append("K"); t = "S"
+        elif ch == "y": t = "IY" if n == 1 or not (nx and nx in V) and not (pv and pv in V) else ("JH" if i == 0 or pv in "nl" else "Y")
+        elif ch == "w": t = "W"
+        elif ch == "n": t = "NG" if nx and (nx in "gkjq" or (nx == "c" and not (n2 and n2 in "eiéí"))) else "N"
+        elif ch in "aá": t = "AA"
+        elif ch in "eé": t = "e"
+        elif ch in "oó": t = "o"
+        elif ch == "í": t = "IY"
+        elif ch == "ú": t = "UW"
+        elif ch == "ü": t = "W"
+        elif ch == "i": t = "Y" if (nx and nx in V and nx not in "ií") or (pv and pv in "aeoáéó") else "IY"
+        elif ch == "u": t = "W" if (nx and nx in V and nx not in "uú") or (pv and pv in "aeoáéó") else "UW"
+        elif ch in "klmpstf": t = ch.upper()
+        if t: out.append(t)   # h is silent; a letter Spanish does not have is left out
+        i += k
+    return out
+
+
+def align_es(y, words, lp=None, pad=None):
+    """Spanish words [(word, start s or None, end s or None)] -> the same answer as align(), with Spanish sounds. Best available only (see above)."""
+    lp = posteriors(y) if lp is None else lp; pad = PAD if pad is None else pad; sq = [(PID["SP"], PID["AP"])]; op = [True]; win = [None]; tok = [None]; wi = [-1]
+    for i, (w, a, b) in enumerate(words):
+        snd = es_sounds(w)
+        if not snd: continue
+        for t in snd: sq.append(tuple(PID[x] for x in NEAR_ES.get(t, (t,)))); op.append(False); tok.append(t); wi.append(i); win.append(None if a is None else (int((a - pad) * FPS), int((b + pad) * FPS)))
+        sq.append((PID["SP"], PID["AP"])); op.append(True); win.append(None); tok.append(None); wi.append(-1)
+    if len(sq) < 3 or len(lp) < len(sq): return None
+    st, score = viterbi(lp, sq, op, win if any(win) else None); ph = []; S = []; E = []; W = []; ps = []
+    for (a, b), cl, t, w in zip(st, sq, tok, wi):
+        if b <= a: continue
+        if t: nm = t; ps.append(np.exp(np.logaddexp.reduce(lp[a:b, list(cl)], axis=1)).mean())
+        else: nm = "AP" if lp[a:b, PID["AP"]].mean() > lp[a:b, PID["SP"]].mean() and b - a >= 8 else "SP"
+        if ph and ph[-1] == nm and nm in ("SP", "AP") and W[-1] == -1: E[-1] = b / FPS; continue
+        ph.append(nm); S.append(a / FPS); E.append(b / FPS); W.append(w)
+    return dict(ph=ph, starts=[round(float(x), 4) for x in S], ends=[round(float(x), 4) for x in E], word=W, sure=round(float(np.mean(ps)) if ps else 0., 3), unknown=[], heard=[], guessed=[])
+
+
+def es_test(n=60):
+    """align.py es: Spanish sounds by spelling rules and the English listeners, against the two Spanish studio singers' hand timings."""
+    import difflib, random, unicodedata, soundfile as sf
+    from scipy.signal import resample_poly
+    GT = {"a": "AA", "e": "e", "i": "IY", "o": "o", "u": "UW", "s": "S", "n": "N", "ɾ": "ɾ", "t̪": "T", "m": "M", "l": "L", "k": "K", "d̪": "D", "p": "P", "ð": "DH", "c": "K", "j": "Y", "b": "B", "r": "r", "w": "W", "β": "V", "f": "F",
+          "θ": "TH", "ɟʝ": "JH", "ɣ": "G", "x": "HH", "ʝ": "Y", "ɲ": "N", "ɡ": "G", "ŋ": "NG", "tʃ": "CH", "ç": "HH", "ʎ": "L", "ɟ": "G"}   # as tools/own.py reads GTSinger's Spanish
+    same = lambda q: {"TH": "S", "JH": "Y", "V": "B", "DH": "D", "NG": "N"}.get(q, q)   # one letter's variants (c and z by region, ll, b and v, d, n before k) count as found
+    mf = f"{ROOT}/TEMPORARY/own/data/dl/gts_Spanish_meta.json"
+    if not os.path.exists(mf): return log("! the Spanish studio singers are not on disk (TEMPORARY/own/data/dl/gts_Spanish_meta.json)")
+    rng = random.Random(7); by = {}; E = []; nt = 0
+    for it in json.load(open(mf)):
+        w = f"{ROOT}/TEMPORARY/own/data/gts/{it['wav_fn']}"
+        if os.path.exists(w) and 4 <= sum(it["ph_durs"]) <= 16: by.setdefault(it["singer"], []).append((it, w))
+    items = []
+    for sg in sorted(by): rng.shuffle(by[sg]); items += by[sg][:n // len(by)]
+    for it, w in items:
+        y, sr = sf.read(w, dtype="float32", always_2d=True); y = y.mean(1)
+        if sr != SR: g_ = math.gcd(sr, SR); y = resample_poly(y, SR // g_, sr // g_).astype("f4")
+        words = [(re.sub(r"[^a-záéíóúüñ]", "", t.lower()), None, None) for t in it["txt"] if t not in ("<SP>", "<AP>")]; al = align_es(y, [q for q in words if q[0]]); true = []; t = 0.
+        for q, d in zip(it["ph"], it["ph_durs"]):
+            if q not in ("<SP>", "<AP>"): true.append((GT.get(unicodedata.normalize("NFC", q[:-3]), q[:-3]), t))
+            t += d
+        nt += len(true)
+        if not al: continue
+        pred = [(q, t_) for q, t_ in zip(al["ph"], al["starts"]) if q not in ("SP", "AP")]
+        for blk in difflib.SequenceMatcher(a=[same(q) for q, _ in pred], b=[same(q) for q, _ in true], autojunk=False).get_matching_blocks(): E += [(pred[blk.a + j][1] - true[blk.b + j][1]) * 1000 for j in range(blk.size)]
+    e = np.abs(E); log(f"Spanish, {len(items)} clips of {len(by)} studio singers: hand-written sounds found {len(e) / max(1, nt):.0%}, middle error {np.median(e):.1f} ms, 90% within {np.percentile(e, 90):.0f} ms, within 20 ms {np.mean(e <= 20):.0%}, within 50 ms {np.mean(e <= 50):.0%}")
+
+
 def read_test(per=4):
     """align.py read: how well are spoken sentences labelled? The read takes of NUS-48E (twelve people reading song words aloud, every sound named
     and timed by hand), cut at their pauses into clips of 3 to 12 s as `corpus.py spoken` cuts the speech sets; the words given, no word times,
@@ -794,6 +888,9 @@ def main():
     elif a[0] == "said":
         import corpus
         corpus.guard("sounds as said", room=1.5); said_test()
+    elif a[0] == "es":
+        import corpus
+        corpus.guard("Spanish sounds against hand timings", room=1.5); es_test()
     elif a[0] == "read":
         import corpus
         corpus.guard("labels of read speech against hand timings", room=1.5); read_test(int(opt("--per", 4)))

@@ -1,6 +1,6 @@
 # The studio's own singing model (`tools/own.py`, `models/own/`)
 
-Status file for the "own model" approach. A fresh agent can continue from this file alone. Last update: 2026-12-28 04:27. Every data and training action is also one line in `research/voice/LOG.md` (training itself appends there); where the data came from is in `research/voice/DATA.md` and `data-record/`.
+Status file for the "own model" approach. A fresh agent can continue from this file alone. Last update: 2026-12-28 04:34. Every data and training action is also one line in `research/voice/LOG.md` (training itself appends there); where the data came from is in `research/voice/DATA.md` and `data-record/`.
 
 ## What it is and why
 
@@ -403,7 +403,7 @@ Shelves (`_cat`): `lib` = vocals from the listener's own house records, `house` 
 | house | 20% | 2 h | 30% | 1 h |
 | world | 40% (20% until 00:33) | 4 h | 35% (was 15%) | 4 h |
 | vow | 12% (was 6%) | 1 h | never (no written notes) | |
-| teach | 15% | 1.5 h | never | |
+| teach | 15%; inside it, teacher lines written from the records' own lines and lines with runs of sixteenths (`teacher.kind` house, runs in the sidecar; `AHEAD`) are a group of their own per teacher voice and drawn ahead of the ordinary ones (twice their square-root chance once there are 400, less while there are few; `OWN_AHEAD`): since 32,000 | 1.5 h | never | |
 | spoken | 10% | 2 h | never | |
 | song | 10% | 3 h | 5% | 3 h |
 | studio | what is left, never under 15% of the batch (`FLOOR`) | | what is left, never under 10% | |
@@ -562,7 +562,7 @@ Its ruler (576 vowel starts): no overall lean (+3 ms at 128 BPM, 0 at 140; mean 
 
 ## Known problems and next steps (in order)
 
-1. **Tonight**: follow the plan at the top of this file. Running: the main acoustic run (restarted 02:48 from 26,000 with the room input, the tone shelf and the cut fast lines; `OWN_NOPREP=1 OWN_ROOMS=.12 nohup caffeinate -i -s models/own/.venv/bin/python tools/own.py train acoustic --steps N --batch 24 >> models/own/logs/run-acoustic.out 2>&1 &` resumes it, without `--grow` now); the performance run (from 35,000 to 43,000 with the house clips: `... train pitch --steps N --share lib=.2`); the prep loop. At 28,000 judge the tone shelf (see "The room").
+1. **Tonight**: follow the plan at the top of this file. Running: the main acoustic run (restarted 04:18 from 32,000; it resumes with `MallocLargeCache=0 OWN_NOPREP=1 OWN_ROOMS=.12 OWN_FLOWT=.2 nohup caffeinate -i -s models/own/.venv/bin/python tools/own.py train acoustic --steps N --batch 24 >> models/own/logs/run-acoustic.out 2>&1 &`, no `--grow`; `models/own/src/restart_at.sh STEP N ENV...` does a restart right after a save and logs it); the prep loop. **Paused: the performance run, at 38,000** (to free the chip; `OWN_NOPREP=1 nohup caffeinate -i -s models/own/.venv/bin/python tools/own.py train pitch --steps 5000 --share lib=.2 >> models/own/logs/run-pitch.out 2>&1 &` resumes it). The performance saves after 20,000 did not measure better on words (20,000: 90 to 93%; 30,000: 85 to 92%; 35,000: 87%, see the pin table), so it is not urgent. The tone shelf is off (`OWN_TONE`).
 2. **At every 5,000 steps** (the snapshot logs itself): `python tools/judge.py progress` (three seeds), `OWN_ACOUSTIC=acoustic OWN_PITCH=pitch python tools/own.py cast`, `ending_test.py`, `shake3_test.py`. Move the pin (`own.py use newest`, or a numbered pair) when version 3 beats the pinned pair on words, word endings and mud. Watch words as the shares move (rule under "What each batch is made of"); next step up for `world` is 50%.
 3. **The retest** (called by the coordinator after the house material is trained in): the cast on the same lines (`own.py cast --downloads`), the hook neutral against `style=house`, the temp A/B, round 3 of the invented people. Nothing goes to `~/Downloads` before that.
 4. **Round 3's verdict**: if the two invented men are heard as the tenor, cut same-sex copies back to range-teaching only; if the changes of sex are rated 4 or more, let `cross()` copies into training as voices of their own (they are out now).
