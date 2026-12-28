@@ -49,7 +49,7 @@ Defences, one for each: bass phrases of 8 bars, patterns of 4 or more with chanc
 
 ## House rules, for every track
 
-1. **STRICT: no voice may sound like AI.** Real people only: the person's own voice, real singers through `./nightingale sing`, or a real speaker from `./nightingale people`. Never generate, clone, tune, stretch or shift one. The tools refuse it, and there is no exception for sketches. No voice beats a doubtful one.
+1. **STRICT: no voice may sound like AI.** A voice is a recording of a real person: the person's own voice, or a real speaker from `./nightingale people`. The one other voice is a line sung by `./nightingale sing`, the singing engine the person rated 4 or more. That is a guide vocal, something to judge an idea by, so say so when you play it. Never tune, stretch or shift a recording, and never add another voice generator. The hand-built voice was rated 1 to 2 and is ended: it is in `research/voice/tools/`, and it is not to be used. There is no exception for sketches. No voice beats a doubtful one.
 2. **Fit the song to the voice.** Take the key and tempo from the recording. Cut at the breaths and use `land` to put a word on the beat.
 3. **The slot decides.** Ask or infer where in a set the track plays: warm-up, middle of a hype set, peak, closing, after hours. Write it as `# Slot:` at the top and let it settle the energy, the breaks and the length. A story is optional: when they describe one, follow it and plan it with `story` lines; when they do not, do not invent one.
 4. **Seven parts at most** at once. Adding something means asking what leaves.

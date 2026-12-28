@@ -4,6 +4,8 @@ The goal: sung vocals that sound like a person, for men and women and many diffe
 
 The rule for every entry: a person's ears outrank every score. Takes are lined up on the auditions page (`./nightingale audition`) and rated from 1, a robot, to 5, a person.
 
+**Where the tools are.** On 2026-12-28 the research tools moved out of `tools/` into `research/voice/tools/` ([one line each](tools/README.md)). So in the older text of this report, in `notes/` and in `LOG.md`, `tools/NAME.py` means `research/voice/tools/NAME.py` for own, corpus, gather, teach, align, cast, chant, sampler, judge, listener, muse, mimic, throat and voicebox. The hand-built singer that was in `tools/vocal.py` is `research/voice/tools/built.py`. The studio's tools stayed in `tools/`: steer, neural, skin, vocal (the score format), phones, ear, booth and sing.
+
 ## Where this ended (2026-12-28)
 
 The research stopped here by the listener's decision: vocals in the studio are guide vocals, "something to lay over the track so we can edit the vocals on top of it and see the general vision of the track", made by the one chain he had already rated 4 and 5. Everything else is kept as research (decisions 27 to 29).
@@ -224,22 +226,22 @@ A whole line can also be written for a song instead of by hand: `python tools/st
 | # | Approach | Tool | State |
 | --- | --- | --- | --- |
 | 1 | Words cut from recordings of real singers | `tools/sing.py` | works, but only the words and notes those singers sang. "Too choir-like" |
-| 2 | Hand-built larynx and mouth | `tools/throat.py`, `tools/vocal.py` | ended (decision 2) |
+| 2 | Hand-built larynx and mouth | `research/voice/tools/throat.py`, `research/voice/tools/built.py` | ended (decision 2) |
 | 3 | Defect detectors | `tools/ear.py` | catches scratches, clicks and frozen notes. Not a measure of humanness |
 | 4 | Vocal chain: de-ess, level, tone, doubles, space, ad-lib effects | `tools/booth.py` | measured, first take in front of the listener |
-| 5 | A judge trained to tell real from built | `tools/judge.py` | does not predict the listener yet. Now also the scoreboard for our own model |
-| 6 | Mouth shapes measured from real singers | `tools/voicebox.py`, `tools/mimic.py` | ended with the hand-built voice |
+| 5 | A judge trained to tell real from built | `research/voice/tools/judge.py` | does not predict the listener yet. Now also the scoreboard for our own model |
+| 6 | Mouth shapes measured from real singers | `research/voice/tools/voicebox.py`, `research/voice/tools/mimic.py` | ended with the hand-built voice |
 | 7 | Neural singer from our score: DiffSinger voices | `tools/neural.py` | the bar at 4 of 5, and the teacher. SoulX-Singer ended |
 | 8 | Change the singer of a finished take: Seed-VC | `tools/skin.py` | in use as `as=SINGER` on a sung line of a song. Re-recorded into a real singer's sung clip with `--method seed-big` it was rated 5, 5, 4 and 4 on 27 Dec; one of those same files got 2 the next morning. Into speech or invented voices: 2 to 3. Notes: [notes/revoice.md](notes/revoice.md) |
-| 9 | Song model: ACE-Step | `tools/muse.py` | ended (decision 3) |
-| 10 | Our own singing model | `tools/own.py` | stopped at step 46,000 on 12-28 (decision 27): "converges on the same style". Saves kept; its performance part feeds route A |
-| 11 | Voices from a description, and an index of real singers | `tools/cast.py` | speaking voices liked. Now indexing the real singers our model learns from |
-| 12 | A model that listens and says what is wrong | `tools/listener.py` | paused (decision 5) |
+| 9 | Song model: ACE-Step | `research/voice/tools/muse.py` | ended (decision 3) |
+| 10 | Our own singing model | `research/voice/tools/own.py` | stopped at step 46,000 on 12-28 (decision 27): "converges on the same style". Saves kept; its performance part feeds route A |
+| 11 | Voices from a description, and an index of real singers | `research/voice/tools/cast.py` | speaking voices liked. Now indexing the real singers our model learns from |
+| 12 | A model that listens and says what is wrong | `research/voice/tools/listener.py` | paused (decision 5) |
 | 13 | Auditions page | `./nightingale audition` | in daily use |
-| 14 | House vocals as training data, and an aligner | `tools/corpus.py`, `tools/align.py`, `tools/gather.py` | truth test built (36 mixes with known voices); separators being compared; the web collector is fetching |
+| 14 | House vocals as training data, and an aligner | `research/voice/tools/corpus.py`, `research/voice/tools/align.py`, `research/voice/tools/gather.py` | truth test built (36 mixes with known voices); separators being compared; the web collector is fetching |
 | 15 | Steering and matching a track | `tools/steer.py` | working on our own model: a score is re-fitted to a track's tempo, key and swing, gets harmony and a double, and is locked to the beat. Lead vowels land within 6 to 7 ms of the beat on average, measured with a timing ruler that is itself right to 6.5 ms on real singers. Reading a track's key and bar line was right on 2 of 3 songs. Two takes sent, not rated. Since 28 Dec the neural singer is its default performer and it binds sung lines into songs: `./nightingale sing "WORDS"` and the `sing` statement, sung again only when their text changes ([notes/revoice.md](notes/revoice.md)) |
-| 16 | Spoken and chanted hooks from a described voice, on the beat and on the song's notes | `tools/chant.py` | rated 1 to 3 by the listener ("the ai generated tiktok voice, not sang, just spoken"; pitch as spoken was a "key mismatch"): a guide vocal only, never a finished one. One command (`chant.py hook`) takes words, a described voice and a song to a hook placed in the drop: a speech model says the line, the reading most like a chant is put on the 16ths (pauses moved only at silences, vowels stretched at most 1.3 times, consonants untouched) and on the key's first note and fifth (77 to 84% of voiced moments within 30 cents of the key). Also measures whether a speech model's accent is real: Qwen3-TTS VoiceDesign's is not, OmniVoice's British is. Notes: `notes/chant.md` |
-| 17 | A singer assembled from pieces of real singers' recordings, every control a number | `tools/sampler.py` | research, not in use. First take rated 2 ("super choppy / fading in and out"); two fixed takes on the page, not rated. A measure of whether a line holds together now puts the hook inside the range of real phrases for one woman and one man; the listener's fast sentence does not come out (67% of words). Needs the singers' analysed recordings kept on disk. Notes: [sampler.md](notes/sampler.md) |
+| 16 | Spoken and chanted hooks from a described voice, on the beat and on the song's notes | `research/voice/tools/chant.py` | rated 1 to 3 by the listener ("the ai generated tiktok voice, not sang, just spoken"; pitch as spoken was a "key mismatch"): a guide vocal only, never a finished one. One command (`chant.py hook`) takes words, a described voice and a song to a hook placed in the drop: a speech model says the line, the reading most like a chant is put on the 16ths (pauses moved only at silences, vowels stretched at most 1.3 times, consonants untouched) and on the key's first note and fifth (77 to 84% of voiced moments within 30 cents of the key). Also measures whether a speech model's accent is real: Qwen3-TTS VoiceDesign's is not, OmniVoice's British is. Notes: `notes/chant.md` |
+| 17 | A singer assembled from pieces of real singers' recordings, every control a number | `research/voice/tools/sampler.py` | research, not in use. First take rated 2 ("super choppy / fading in and out"); two fixed takes on the page, not rated. A measure of whether a line holds together now puts the hook inside the range of real phrases for one woman and one man; the listener's fast sentence does not come out (67% of words). Needs the singers' analysed recordings kept on disk. Notes: [sampler.md](notes/sampler.md) |
 
 ## How a test is judged
 

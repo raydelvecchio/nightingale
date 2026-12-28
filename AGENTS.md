@@ -11,7 +11,7 @@ Nightingale is a toolkit you operate to produce electronic music with a person l
 
 ## Strict rules
 
-1. **NO VOICE MAY SOUND LIKE AI.** A voice is a recording of a real person, or a sung take from an engine the person has rated 4 or more on the auditions page. Their ears outrank every score: line takes up with `./nightingale audition add`, let them rate, and read what they said with `./nightingale audition ratings`. The hand-built voice (`./nightingale vocal`) was rated 1 to 2 and is ended: do not use it or work on it. Where each engine stands is in [the voice research report](research/voice/README.md). If nothing passes, the track has no voice.
+1. **NO VOICE MAY SOUND LIKE AI.** A voice is a recording of a real person, or a sung take from an engine the person has rated 4 or more on the auditions page. Their ears outrank every score: line takes up with `./nightingale audition add`, let them rate, and read what they said with `./nightingale audition ratings`. The hand-built voice was rated 1 to 2 and is ended. It lives in `research/voice/tools/` with the other ended experiments, and no command runs it: do not use it or work on it. Where each engine stands is in [the voice research report](research/voice/README.md). If nothing passes, the track has no voice.
 2. **Nothing may sound small, thin or fizzy.** Set `tone=` on the master and `level=` on every track, and fix every line that starts with `!` before the person hears it.
 3. **Everything is fast.** The person is talking to you while you work: a change they ask for is heard in seconds, not minutes. Build every tool so it is quick to run and quick to change: keep what is already made and redo only what changed, keep slow things loaded, and print how long each step took. If a step must be slow, play a quick draft first and say how long the full one takes.
 
@@ -42,13 +42,12 @@ Nightingale is a toolkit you operate to produce electronic music with a person l
 | `tools/sounds.py` | free recorded sounds and instruments, chopping, adding files |
 | `tools/voice.py`, `tools/people.py` | recordings: words, timing, cutting; finding real speakers |
 | `tools/steer.py`, `tools/neural.py`, `tools/skin.py` | sung lines: `./nightingale sing` and the `sing` statement of a song. `steer.py` writes words to the song's tempo and key and has every changed line sung before a render, `neural.py` is the singer, `skin.py` re-records a take in a real singer's voice (`as=`) |
-| `tools/sing.py`, `scores/` | words cut from recordings of real singers into a sound set (no command any more); its `fetch` also brings the clips in `singers/` that `as=` uses |
-| `tools/vocal.py`, `tools/phones.py` | the score format for sung words and notes, and the phoneme tables, read by every singing engine |
-| `tools/throat.py` | the hand-built voice. Ended: rated 1 to 2 of 5 |
-| `tools/ear.py` | scores any vocal against ranges measured on real singers, and names what is wrong |
-| `tools/mimic.py` | the voice lab for the hand-built voice. Ended with it |
-| `research/voice/` | singing-voice research: the report, running notes per approach, and what each experimental tool (`tools/neural.py`, `tools/own.py`, `tools/steer.py`, `tools/judge.py` and others) is for |
+| `tools/vocal.py`, `tools/phones.py` | the score format for sung words and notes (`word:NOTE:BEATS`), and the speech sounds of each word. Every singer reads them |
+| `tools/ear.py` | scores any sung voice against ranges measured on real singers, and names what is wrong (`./nightingale vocal check`) |
 | `tools/booth.py` | the vocal booth: de-ess, level, tone, doubles, reverb, delay, ad-lib effects |
+| `tools/sing.py`, `scores/` | `sing.py fetch` brings the clips of real singers in `singers/` that `as=` uses. The rest of it is an older way to sing, words cut from those recordings, which has no command any more. `scores/` holds test lines in the score format |
+| `research/voice/` | singing-voice research: [the report](research/voice/README.md) on what was tried, what the person rated and what is in use, with running notes for each approach and a log |
+| `research/voice/tools/` | every ended or paused voice experiment: the hand-built voice, the studio's own singing model, the judges, the tools that gathered lessons for it. Nothing in the studio needs them. [Its index](research/voice/tools/README.md) has one line for each |
 | `tools/listen.py` | measures a mix, checks it, compares it with a reference |
 | `tools/pack.py` | export to Ableton, FL Studio and others |
 | `tools/doctor.py` | fails if a command, setting or recipe word is undocumented |

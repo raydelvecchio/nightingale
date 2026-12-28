@@ -40,7 +40,8 @@ You are the ears: the agent can measure a track but cannot hear it. If something
 - **House, techno, dubstep and melodic bass** from complete starter tracks, or anything else from an empty file.
 - **Wubs, growls, talking basses, screeches, lasers** from its own bass engines.
 - **Drums from scratch.** Ask for a kick like a door closing in a big house, hear eight, pick one.
-- **Real instruments and real voices**: piano, tenor sax, percussion, your own recordings, 20 professional singers and public-domain readers. Never an AI voice: the studio has no way to make one.
+- **Real instruments and real voices**: piano, tenor sax, percussion, your own recordings and public-domain readers.
+- **A guide vocal from one command.** Give it words. It writes them as a line in the track's tempo and key, a singing model performs it, and the line stays in the song as text you can change. It is a guide to judge an idea by, not a finished vocal.
 - **Instant mute and solo**: click a part on the page and it changes as you click.
 - **Honest checks** for repetition, muddy mixes, weak drops, and how it holds up on a phone, laptop, car or club system.
 - **Fast.** A four-minute track renders and masters in about a second or two on a recent Mac.
@@ -55,4 +56,4 @@ Read [AGENTS.md](AGENTS.md). It is the map of this repository: setup, which file
 
 ## Built with
 
-[FTLC](https://github.com/rysana-os/ftlc) for quick builds when installed, [WORLD](https://github.com/mmorise/World), [librosa](https://librosa.org) and [faster-whisper](https://github.com/SYSTRAN/faster-whisper). Recordings from the [Versilian Community Sample Library](https://github.com/sgossner/VCSL) and [Sonic Pi](https://github.com/sonic-pi-net/sonic-pi), both public domain. Interface font: [Inter](https://rsms.me/inter/), under the [Open Font License](web/inter-license.txt). Singing comes from [VocalSet](https://zenodo.org/records/10200775) (CC BY 4.0).
+[FTLC](https://github.com/rysana-os/ftlc) for quick builds when installed, [WORLD](https://github.com/mmorise/World), [librosa](https://librosa.org) and [faster-whisper](https://github.com/SYSTRAN/faster-whisper). Recordings from the [Versilian Community Sample Library](https://github.com/sgossner/VCSL) and [Sonic Pi](https://github.com/sonic-pi-net/sonic-pi), both public domain. Interface font: [Inter](https://rsms.me/inter/), under the [Open Font License](web/inter-license.txt). Recordings of trained singers come from [VocalSet](https://zenodo.org/records/10200775) (CC BY 4.0).

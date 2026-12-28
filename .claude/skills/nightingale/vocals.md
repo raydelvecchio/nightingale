@@ -44,9 +44,13 @@ The line is now text in the song (the **sing** paragraph of GUIDE.md has every s
 - **Mix it like any track**: `level`, `rev`, `dly`, `hp`, `duck` on its track, changes in the section (`hook_drop1[from=9]`), `./nightingale mute hook`, `./nightingale solo hook`.
 - **A real singer's voice on it**: `--as f1` or `f3` (women), `m1` or `m3` (men) re-records the sung take in the voice of a trained singer, from a clip of them singing. The line plays at once in the singer's own voice and again about 35 seconds later re-recorded; after that it is kept and costs nothing. `--as off` takes it away. The person rated these re-recordings 4 and 5 one evening and gave one of the same files 2 the next morning, so play it and ask before relying on it.
 - **Check the words** as for any voice: speech-to-text on the sung line or the mix. If it cannot hear them, neither can a crowd.
+- **Measure a sung file**: `./nightingale vocal check FILE...` gives a sung voice a score from 0 to 100 against ranges measured on real singers, with a `!` line for each defect. `./nightingale vocal compare A B` puts two files side by side. It finds scratches, clicks and frozen notes. It cannot tell whether a voice sounds human: only the person can.
 - It is a guide vocal. Their own voice or a real recording still comes first for a release, and the terms of the singing voice used have to be checked before a track with it goes out.
 
-The older way, words cut out of studio recordings of 20 singers (`tools/sing.py`, which made the `dream` sound set), has no command any more.
+Two older ways to sing have no command any more:
+
+- Words cut out of studio recordings of 20 singers (`tools/sing.py`, which made the `dream` sound set). These are real people, so a set made this way may still be played.
+- The hand-built voice, a throat made from nothing. The person rated it 1 to 2 and it is ended. It is in `research/voice/tools/`: do not use it or work on it.
 
 ## Real people
 

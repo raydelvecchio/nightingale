@@ -31,17 +31,14 @@ Sounds, drums and the bass engines for wubs and growls (details in the skill's s
     ./nightingale hear SET | SET/SOUND | RECORDING ...     play sounds or recordings as pads
     ./nightingale sound list | fetch | make | vary | keep | info | all | add | chop | resample | pack
 
-Voices (details in vocals.md). Recordings of real people, or sung takes from an engine the person rated 4 or more. The built voice behind `vocal` is ended (rated 1 to 2); its commands remain for the score format:
+Voices (details in vocals.md). A voice is a recording of a real person, or a line sung by `sing`, the one singing engine the person rated 4 or more:
 
     ./nightingale sing "WORDS" [--who "a deep man"] [--as f1|f3|m1|m3] [--at SECTION | --bar N] [--name NAME] [--level -9]
                                                            words in, a sung line in the current song out: written to its tempo, key and swing, sung by the neural singer,
                                                            put in front in that section (the first drop when none is given), rendered and played. It prints the seconds of each step.
                                                            Also --voice azure|leona|tiger|canary, --bars 2, --feel chant|sung, --seed N, --once (no answering repeat), --quiet (do not start playing).
                                                            The same --name again replaces that line and keeps its place, voice and track
-    ./nightingale vocal SCORE                              sing a score of words and notes with the built voice, as a playable sound set
-    ./nightingale vocal try "words" [BODY] [NOTE] | bodies | judge SET     test a body or a word; list bodies; can the words be understood
-    ./nightingale vocal check FILE... | compare A B        human score 0-100 against real singers, with a `!` line for each defect
-    ./nightingale vocal lab ...                            the voice lab (tools/mimic.py): study, re-sing and fit against a real vocal
+    ./nightingale vocal check FILE... | compare A B        measure a sung voice in a file: a score from 0 to 100 against real singers, with a `!` line for each defect; or two files side by side
     ./nightingale audition                                 open the auditions page: takes lined up to play, compare and rate from 1 (a robot) to 5 (a person)
     ./nightingale audition add GROUP FILE... [--line "text"] | about GROUP "Title" "what it is" [PLACE] | ratings | drop GROUP[/NAME]
     ./nightingale audition shelve [GROUP[/NAME]...] | unshelve GROUP[/NAME]...   put groups or single takes away so the page shows only what is being worked on (takes and ratings are kept), or bring them back
