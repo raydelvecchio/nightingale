@@ -157,15 +157,24 @@ def align(y, words, path=None, lp=None):
 # ---------------------------------------------------------------- words by speech-to-text
 _W = {}
 def hear(y, lang=None):
-    """Words with times and how sure the listener is of each. y: mono 44.1 kHz. Returns (words [(text, start, end, probability)], language, its probability)."""
+    """Words with times and how sure the listener is of each. y: mono 44.1 kHz. Returns (words [(text, start, end, probability)], language, its probability).
+    Speech-to-text guesses the language of singing badly (English house vocals come back as Korean or Welsh), so unless it is very sure of another
+    language the words are heard as English; words that were not English then show up as low probabilities and as sounds the aligner cannot place."""
     from faster_whisper import WhisperModel
     from scipy.signal import resample_poly
     name = os.environ.get("CORPUS_WHISPER", "small")
     if name not in _W: _W[name] = WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=int(THREADS))
-    z = resample_poly(np.asarray(y, "f4"), 160, 441); z = z / (np.abs(z).max() + 1e-9) * .7
-    seg, info = _W[name].transcribe(z.astype("f4"), language=lang, beam_size=5, condition_on_previous_text=False, word_timestamps=True, vad_filter=False)
+    z = resample_poly(np.asarray(y, "f4"), 160, 441).astype("f4"); z = z / (np.abs(z).max() + 1e-9) * .7; p_top = 1.
+    if lang is None:
+        lang = "en"
+        try:
+            top, p_top, allp = _W[name].detect_language(z); p_en = dict(allp).get("en", 0.)
+            if top != "en" and p_top >= .85 and p_en < .05: return [], top, float(p_top)
+            p_top = max(p_en, 1 - p_top) if top != "en" else p_top
+        except Exception: pass
+    seg, info = _W[name].transcribe(z, language=lang, beam_size=5, temperature=0., condition_on_previous_text=False, word_timestamps=True, vad_filter=False)
     W = [(w.word.strip(), float(w.start), float(w.end), float(w.probability)) for s in seg for w in (s.words or []) if w.word.strip()]
-    return W, info.language, float(info.language_probability)
+    return W, lang, float(p_top)
 
 
 # ---------------------------------------------------------------- teaching it

@@ -1,6 +1,6 @@
 # The studio's own singing model (`tools/own.py`, `models/own/`)
 
-Status file for the "own model" approach. A fresh agent can continue from this file alone. Last update: 2026-12-28 00:00. Every data and training action is also one line in `research/voice/LOG.md` (training itself appends there); where the data came from is in `research/voice/DATA.md` and `data-record/`.
+Status file for the "own model" approach. A fresh agent can continue from this file alone. Last update: 2026-12-27 23:59. Every data and training action is also one line in `research/voice/LOG.md` (training itself appends there); where the data came from is in `research/voice/DATA.md` and `data-record/`.
 
 ## What it is and why
 
@@ -161,9 +161,12 @@ Proof once house data is in: the same hook neutral and house (`style=house`, `ho
     python tools/own.py write scores/grid.txt --out grid-own [--voice V] [--set key=value,...]   # -> sounds/grid-own/*.wav (use --out so sets do not collide)
     python tools/own.py check grid-own             # words, pitch, tone against real singers, weak consonants
     python tools/own.py verify [VOICE] [NOTE]      # does each control do what it says
+    python tools/own.py sweep scores/grid.txt [SETTINGS...]   # sing the score with each setting, one line of measures each (models/own/logs/sweep.log)
+    python tools/own.py demo KEY LOW HIGH [VOICE] [--out FILE]   # one file that proves a control: the same line and seed at LOW, then at HIGH, with what changed
     python tools/own.py snap TAG [--downloads LABEL] | try "words" VOICE NOTE | voices | people WAV [--downloads]
+    python tools/judge.py progress | sweep          # the evaluation agent's scoreboard (a minute) and three-seed sweep (six minutes): the numbers a take is judged by before it is sent
 
-`--steps` is "this many more". Both runs resume from `models/own/ckpt/{acoustic,pitch}.pt`, rewritten every 1000 steps; numbered copies and a snapshot (first lines + `scores/grid.txt` into `sounds/grid-own`, measured into `models/own/logs/renders.log`) every 5000. `--as NAME` trains into another checkpoint, `--from NAME` starts from one, `--only house` restricts the data, `--grow` moves a checkpoint to the newest shape. Logs: `models/own/logs/train-*.log` (loss: smooth picture, flow), `run-*.out`, `prep.log`, `renders.log`, `verify.log`. Speed: v2 0.14 s/step alone at batch 16 (30k frames/s), 0.25 to 0.4 at batch 24 with the performance model and prep running.
+`--steps` is "this many more". Both runs resume from `models/own/ckpt/{acoustic,pitch}.pt`, rewritten every 1000 steps; numbered copies and a snapshot (first lines + `scores/grid.txt` into `sounds/grid-own`, measured into `models/own/logs/renders.log` and one line of `research/voice/LOG.md`) every 5000; snapshots are named after both models (`stepN-perfM`: acoustic step N, performance model step M). `--as NAME` trains into another checkpoint, `--from NAME` starts from one, `--only house` restricts the data, `--grow` moves a checkpoint to the newest shape. Logs: `models/own/logs/train-*.log` (loss: smooth picture, flow), `run-*.out`, `prep.log`, `renders.log`, `verify.log`. Speed: v2 0.14 s/step alone at batch 16 (30k frames/s), 0.25 to 0.4 at batch 24 with the performance model and prep running.
 
 Machine rules (from the coordinator): prep at 2 workers, downloads at 4 connections or fewer, test renders one at a time with `nice -n 10`, check `memory_pressure | tail -1` before anything large. Scripts live in `models/own/src/` (`patch/` holds the patches that turned v2's code into v3's; `test_next.py` re-checks prep, the training set, batches and growing).
 
@@ -173,13 +176,14 @@ Every key can be set for a whole render without touching the score: `python tool
 
 | key | range (default) | what it does |
 | --- | --- | --- |
-| `depth` | 0..1 (.5) | how much the flow decoder re-imagines of the smooth first guess: 0 = smooth and plain, 1 = everything from noise |
+| `depth` | 0..1 (.5) | how much the flow decoder re-imagines of the smooth first guess: 0 = smooth and plain, 1 = everything from noise. Early in training depth costs words (step 7,000, three seeds: 0 gives 90 to 93%, .5 gives 74 to 80%, .7 gives 36 to 43%); pick it per checkpoint by the sweep |
 | `sharp` | 1..3 (1) | guidance: pushes the sound away from the average; costs 2x time |
 | `steps` | 8..64 (24) | solver steps |
 | `life` | 0..2 (1) | loudness, breath and tension movement inside notes and phrases |
 | `vibrato` | 0..2 (1) | scale on the fast pitch movement |
 | `tune` | 0..1 (.7) | how exactly notes are centred on the written pitch |
-| `clarity` | -2..3 (0) | consonant firmness |
+| `clarity` | -2..2 (0) | consonant firmness. On version 2 anything above 0 costs words (it fills in the silence of stops); leave it at 0 until version 3, where it acts on the release only |
+| `ending` | -1..1 (0) | version 3: 0 releases every final stop before a rest, -1 leaves endings as people often leave them, 1 also releases the ones people swallow |
 | `energy`, `breath`, `tension` | -3..3 (0) | expression, in that singer's standard deviations |
 | `style` | studio, house, house:1.5 ... (studio) | which world it is sung in |
 | `tech` | names joined by + | mix falsetto breathy pharyngeal vibrato glissando (belt fry straight trill once VocalSet is in) |
@@ -197,7 +201,9 @@ The same keys work per take in a score and (energy, breath, tension, clarity, vi
 - **tone against the real recordings of the same singer**, in that singer's standard deviations (`tone`, `realstats`, cached in `models/own/realstats.json`): contrast (spectral peaks against valleys, 300 to 3000 Hz), air (6 to 12 kHz against 300 to 3000 Hz), definition (how sharply neighbouring bands differ under 2.5 kHz), movement (frame-to-frame change). "Muddy" reads as contrast and definition far below 0.
 - **consonants**: each consonant's loudness against the vowel beside it, compared with how people make that consonant (`conlev`); the mean over the line in sd, and a list of weak ones (below -1.5 sd), marked when they end a word before a silence.
 - **verify**: one line sung with each control low, neutral and high on the same seed, and the thing the control should change is measured. Appends to `models/own/logs/verify.log`.
-- Timing yardstick from the neural agent: `python tools/neural.py timing FILE.wav SCORE [SOUND]` measures vowel onsets against the written beat (it read -2 to -4 ms on the neural hooks).
+- **timing**: `python tools/steer.py prove own --takes 2` (the steering agent's ruler: 48 test lines at 128 and 140 BPM, where each vowel opens against the boundary it was fed, by the sound before it; five minutes), or the simpler `python tools/neural.py timing FILE.wav SCORE [SOUND]`.
+- **word endings**: `models/own/src/ending_test.py [settings]` (share of final stops with a clear release, words, on 18 endings), `models/own/src/resynth_test.py` (the same on real clips sung again from their own labels), and the evaluation agent's "word endings found" in `judge.py`.
+- A single render is noisy (the same checkpoint gave 30% and 60% of the words on one sound minutes apart): judge by three-seed averages (`judge.py sweep`).
 
 ## Measurements so far
 
@@ -206,12 +212,28 @@ The same keys work per take in a score and (energy, breath, tension, clarity, vi
 | v1, 12k steps | - | no man yet | words 47% at depth .5 (61% at 0, 37% at .7); pitch 8 cents (rule pitch) | not measured |
 | v2, 1,000 steps | words 100% | 80% | 51%; pitch 25 to 35 cents | contrast -4.3, definition -4.7 |
 | v2, 5,000 steps (performance model at 12k) | words 100%, pitch 10 cents, 100% of notes within 50 | 100%, 17 cents | 51% (hook 30%, alt 32%, soft 60%, belt 45%, man 90%); pitch 9 to 40 cents, 64 to 73% of notes within 50 | alto: contrast -0.2, definition -1.0, consonants -0.4; man: contrast -4.7, definition -3.8 |
+| v2, 8,000 steps (performance model at 20k, finished) | - | - | 58% (hook 73%, alt 50%, soft 30%, belt 45%, man 90%); pitch 14 cents, 75% of notes within 50 | grid: contrast -0.6, definition -1.8, consonants -0.3 |
+| v2, 14,000 steps, with the repaired feed, depth .3, one take | - | - | 79% (hook 73%, alt 70%, soft 80%, belt 73%, man 100%); pitch 6 to 17 cents, 73 to 91% of notes within 50 | - |
+
+The evaluation agent's three-seed numbers on the hook (its measures: words, word endings found of 6, harmonics over the gaps as "mud"): version 2 at step 6,000: 80%, 2.3, 37 dB; at 7,000: 74%, 2, 38 dB; version 1 at 12k (rated 2): 73%, 3, 37 dB; DiffSinger (the 4-star bar): 100%, 4, 45 dB. Its bar for sending a take: all three above version 1's row. Those were measured before the word-ending repair.
 
 Reading: the alto's tone is already near the real recordings on a slow line at 5,000 steps (v1 never was); the fast second half of the hook and the man's tone are what is missing. `tools/judge.py` on v1: smooth picture 1.6 to 1.8 stars, flow 1.9 to 2.3; real singer 4.8. Nothing here is claimed to sound human: the listener's ratings decide (v1: 3 and 2 of 5; the bar is 4).
 
 `verify` on v1 (12k): breath, tension, vibrato, life and oct work; energy uneven; clarity and sharp had no effect (v1 has no such inputs). To be repeated on v2 at the milestone.
 
 Listening files sent (`~/Downloads`): `own model - early alto hook (12k steps).wav`, `own model - early alto soft (12k steps).wav` (v1); `own model - invented people check 1 (original) ... 4`; `own model - invented people round 2 - 1 (original) ... 4`.
+
+## What the steering agent measured, and what was done (acoustic step 6,000 to 10,000)
+
+Its ruler (576 vowel starts): no overall lean (+3 ms at 128 BPM, 0 at 140; mean miss 13 and 11 ms). After the changes below, measured again at step 10,000: +1 ms and 0 ms, mean miss 11 and 11 ms, 19 of 288 starts too unclear to time at each tempo (was 23 and 29).
+
+| finding | cause | done | after |
+| --- | --- | --- | --- |
+| the vowel after CH opens late (+17 ms at 128, +28 at 140); CH was fed 126 to 130 ms | CH has 206 examples and almost none at fast tempo, so its length did not shrink with tempo (slope 0.06) | rare consonants share the common slope: CH is fed 100 ms at 128 BPM, 95 at 140 | +18 and +14 ms: halved at 140, unchanged at 128. What is left is either the model or the ruler's own reading of affricates: the steering agent is asked to measure CH on the hand-marked singers before the feed is leaned any further |
+| DH is fed only 47 ms | that is what the singers do: 4,366 examples, 48 to 58 ms | nothing | +2 and -1 ms, spread 14 |
+| the lead's first note about 107 cents sharp, one harmony note 194 cents flat | the step that centres each note on its written pitch skipped every note that follows a rest (a bug); and in its worst tenth the performance model's scoop into a first note was twice as deep and twice as long as real ones (346 cents under at the vowel's start against 190; 265 against 62 after 200 ms) | bug fixed: every note of 70 ms or more settles within 20 cents; scoops held to what 9 of 10 real first notes do (`ATTACK`, from 214 real first notes) | hook: every note within 12 cents of the written pitch before the vocoder |
+| after `lock` moves a start, the model answers 10 to 15 ms differently each time | the noise of a take was tied to the clock, so a moved word was sung from other noise | noise tied to the phonemes (`anchored`) | a word moved by 1 to 4 frames differs from itself by 0.15 to 0.21 (mel), against 0.27 to 0.48 before. Starts can only move in steps of one frame (11.6 ms), so a floor of about 3 ms remains by construction |
+| loose starts after R, L, Y | gradual sounds; partly the ruler | nothing yet; watched at each checkpoint | L -18 ms at 128 BPM, 0 at 140; R +9 and +1 |
 
 ## Interface for the steering agent
 
@@ -227,11 +249,13 @@ Listening files sent (`~/Downloads`): `own model - early alto hook (12k steps).w
 
 ## Known problems and next steps (in order)
 
-1. v2 milestone at 20k acoustic steps (about 00:30): sweep render settings on the hook, pick by measurement, send the best one or two as `own model - ... (20k steps).wav` plus one line that proves a control; run `verify`; write the numbers here and in the log.
-2. Start v3 (commands above) for the overnight run; check after 1,000 steps that the log shows the growing set and the batch shares, and that the first snapshot's words did not fall.
-3. Invented people: wait for the round 2 ratings. If they pass: `prep --invent` in the loop (house first), record them, and they join v3 as new singers. If not: keep them out, or use them only as same-singer augmentation.
-4. When house clips arrive: confirm with `own.py data` that they land in `lib`/`house`, watch words at the next snapshots, then the neutral-against-house listening files.
-5. `verify` needs a measure for `size` and `ref` (formant position; similarity of a render's speaker embedding to the reference recording).
-6. The hook's fast second half ("don't let go till the light") is where words are lost: compare phoneme timing with `neural.py timing`, and check weak consonants in `own.py check`.
-7. Voices: once more singers are in, define mixes in `BUILTIN` and `models/own/voices/*.voice` (husky alto, bright tenor, soft soprano, a bass from the Italian and Spanish singers).
-8. An aligner of our own is the data agent's (`tools/align.py`); the 38 local `singers/*.wav` takes and VocalSet's lyric excerpts wait for it.
+1. Version 2 milestone at 20k acoustic steps (about 00:25): `judge.py sweep` and `own.py sweep` on the hook, pick depth and the rest by three-seed numbers, send the best one or two as `own model - ... (20k steps).wav` plus one `own.py demo` line that proves a control, only if words, word endings and mud beat version 1's row; run `verify`; numbers here and in the log.
+2. Start version 3 (commands under "Versions") for the overnight run: release tokens, speaker embedding, every language, teacher clips, invented people as they are made. Check after 1,000 steps that the log shows the growing set and the shares, and at the first snapshot that words did not fall and that final stops are released (`ending_test.py` should read near 100% once the release tokens are learned).
+3. Depth: the flow decoder still costs words. If that has not turned by 30k to 40k steps of version 3, look at the flow itself (more steps do not help now; the first guess may be too blurred a start, or the flow needs its loss weighted toward consonant and release frames as the first guess is).
+4. Mud ("harmonics over the gaps" 37 to 38 dB against DiffSinger's 45): no render setting moves it; it should come with training steps and the larger decoder. Watch it at every snapshot.
+5. CH: ask the steering agent for the ruler's reading of CH on real singers; lean the feed only if the lateness is the model's.
+6. When house clips arrive: confirm with `own.py data` that they land in `lib`/`house`, watch words at the next snapshots, then the neutral-against-house listening files.
+7. Invented people: about six hours of making at 2 workers; check `own.py data` in the morning, and that every one has a line in `data-record/altered.jsonl`.
+8. `verify` has measures for `size` and `ref` now (formant position; similarity of a take's speaker embedding to the reference), to be run on version 3.
+9. Voices: once more singers are trained, define mixes in `BUILTIN` and `models/own/voices/*.voice` (husky alto, bright tenor, soft soprano, a bass from the Italian and Spanish singers).
+10. VocalSet: the download stalled at 2.36 of 2.49 GB; resume with `pdl.sh`, unzip to `TEMPORARY/own/data/vocalset/`, prep picks it up.

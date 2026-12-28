@@ -68,7 +68,7 @@ TEXT_EXT = {'txt', 'md', 'lrc', 'rtf'}
 LANES = [
     ('voices', 1, ['ccmixter']),
     ('tracks', 1, ['jamendo']),
-    ('stems', 1, ['packs', 'sets', 'stems']),
+    ('stems', 1, ['packs', 'sets', 'stems', 'archive']),
 ]
 MINE = ('ccmixter', 'packs', 'sets', 'stems', 'jamendo', 'archive', 'fma', 'soundcloud')   # record files this tool owns
 
@@ -1313,6 +1313,110 @@ def src_sets(args):
     return run_source('sets', sets_tasks(args), args, workers=JOB_CONNECTIONS)
 
 
+# ---------------------------------------------------------------- Internet Archive net labels (full tracks)
+
+IA_SEARCH = 'https://archive.org/advancedsearch.php'
+IA_QUERIES = [   # (tier, has_voice, query): releases whose subjects name a voice first, then house of every kind
+    (0, 'likely', 'collection:netlabels AND subject:("vocal house" OR "vocal" OR vocals) AND subject:(house OR dance OR garage OR disco)'),
+    (1, 'unknown', 'collection:netlabels AND subject:("vocal house" OR "deep house" OR house OR garage OR "tech house")'),
+]
+IA_LOSSY = ('VBR MP3', 'MP3', '320Kbps MP3', '256Kbps MP3', '192Kbps MP3', '128Kbps MP3', 'Ogg Vorbis')
+
+
+def ia_items(query):
+    name = os.path.join(CACHE, 'archive', 'search-%s.json' % hashlib.sha1(query.encode()).hexdigest()[:10])
+    if os.path.exists(name) and time.time() - os.path.getmtime(name) < 14 * 86400:
+        with open(name) as f:
+            return json.load(f)
+    ids, page = [], 1
+    while True:
+        url = '%s?q=%s&fl%%5B%%5D=identifier&sort%%5B%%5D=downloads+desc&rows=500&page=%d&output=json' % (
+            IA_SEARCH, urllib.parse.quote(query), page)
+        docs = json.loads(fetch(url))['response']['docs']
+        ids += [d['identifier'] for d in docs]
+        if len(docs) < 500:
+            break
+        page += 1
+    os.makedirs(os.path.dirname(name), exist_ok=True)
+    with open(name + '.tmp', 'w') as f:
+        json.dump(ids, f)
+    os.replace(name + '.tmp', name)
+    return ids
+
+
+def ia_meta(ident):
+    name = os.path.join(CACHE, 'archive', 'items', safe_name(ident) + '.json')
+    if os.path.exists(name):
+        with open(name) as f:
+            return json.load(f)
+    m = json.loads(fetch('https://archive.org/metadata/' + urllib.parse.quote(ident)))
+    os.makedirs(os.path.dirname(name), exist_ok=True)
+    with open(name + '.tmp', 'w') as f:
+        json.dump(m, f)
+    os.replace(name + '.tmp', name)
+    return m
+
+
+def _listed(v):
+    return [str(x) for x in v] if isinstance(v, list) else [x.strip() for x in str(v or '').split(';') if x.strip()]
+
+
+def archive_tasks(args):
+    seen = set()
+    for tier, voice, query in IA_QUERIES:
+        ids = ia_items(query)
+        log('archive: %d releases for tier %d (%s)' % (len(ids), tier, 'subjects name a voice' if tier == 0 else 'house of every kind'))
+        for ident in ids:
+            if ident in seen:
+                continue
+            seen.add(ident)
+            try:
+                m = ia_meta(ident)
+            except Permanent:
+                continue
+            md = m.get('metadata') or {}
+            tracks = {}
+            for f in m.get('files') or []:
+                # one file per track: the compressed copy the site offers (the line is slow), else the original
+                if f.get('format') not in IA_LOSSY and not (f.get('source') == 'original' and ext_of(f.get('name', '')) in AUDIO_EXT):
+                    continue
+                base = re.sub(r'\.\w+$', '', f.get('original') or f.get('name') or '')
+                rank = IA_LOSSY.index(f['format']) if f.get('format') in IA_LOSSY else 50
+                if base not in tracks or rank < tracks[base][0]:
+                    tracks[base] = (rank, f)
+            for base, (rank, f) in sorted(tracks.items()):
+                try:
+                    secs = float(f.get('length')) if ':' not in str(f.get('length')) else _secs(f.get('length'))
+                except (TypeError, ValueError):
+                    secs = None
+                size = int(f.get('size') or 0)
+                if (secs and not 60 <= secs <= 900) or size > 60e6:
+                    continue                                   # jingles, and hour-long DJ sets of other people's records
+                url = 'https://archive.org/download/%s/%s' % (urllib.parse.quote(ident), urllib.parse.quote(f['name']))
+                dest = os.path.join(TEMP, 'archive', safe_name(ident), safe_name(f['name'].replace('/', '_')))
+                rec = {'key': url, 'file_url': url, 'page_url': 'https://archive.org/details/' + ident,
+                       'title': f.get('title') or base, 'artist': f.get('artist') or f.get('creator') or md.get('creator'),
+                       'album': md.get('title'), 'released': md.get('date') or md.get('year'),
+                       'licence': md.get('licenseurl') or 'not stated', 'tags': _listed(md.get('subject'))[:40],
+                       'bpm': None, 'language': md.get('language') if isinstance(md.get('language'), str) else None, 'sex': None,
+                       'notes': None, 'has_voice': voice, 'voice_note': 'the release is tagged vocal' if tier == 0 else 'not stated',
+                       'kind': 'track', 'role': 'mix', 'group': 'archive:' + ident, 'tier': tier, 'site_sha1': f.get('sha1'),
+                       'site_format': f.get('format')}
+                yield url, 'archive %s %s' % (ident, f['name'][:40]), (lambda url=url, dest=dest, rec=rec: archive_fetch(url, dest, rec))
+
+
+def archive_fetch(url, dest, rec):
+    download(url, dest)
+    finish_file(dest, rec)
+    if rec.get('site_sha1'):
+        rec['sha1_matches_site'] = rec['site_sha1'] == rec['sha1']
+    return [rec]
+
+
+def src_archive(args):
+    return run_source('archive', archive_tasks(args), args, workers=JOB_CONNECTIONS)
+
+
 # ---------------------------------------------------------------- queue and status
 
 HOUSE_WORDS = ('house', 'deephouse', 'deep_house', 'garage', 'techhouse', 'electrohouse', 'club', 'dance', 'edm',
@@ -1436,7 +1540,7 @@ def status():
 
 # ---------------------------------------------------------------- main
 
-SOURCES = {'ccmixter': src_ccmixter, 'jamendo': src_jamendo, 'stems': src_stems, 'packs': src_packs, 'sets': src_sets}
+SOURCES = {'ccmixter': src_ccmixter, 'jamendo': src_jamendo, 'stems': src_stems, 'packs': src_packs, 'sets': src_sets, 'archive': src_archive}
 
 
 def take_lock():

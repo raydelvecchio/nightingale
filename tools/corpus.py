@@ -881,7 +881,7 @@ def label_clip(c, y, ctx):
 def relabel(src="library"):
     """Label every staged clip that has no labels yet (or all of them again with `again`), without separating anything a second time."""
     n = 0
-    for js in sorted(glob.glob(f"{H}/{src}/*/c*.json")):
+    for js in sorted(glob.glob(f"{H}/{src}/*/c[0-9]*.json")):
         c = jload(js); wav = js[:-5] + ".wav"
         if not c or c.get("labels") != "pending" or not os.path.exists(wav): continue
         y, _ = sf.read(wav, dtype="float32"); label_clip(c, y, jload(os.path.dirname(js) + "/ctx.json", {})); jsave(js, c); n += 1
@@ -900,26 +900,30 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
     if kind == "track": ctx.update(grid(x)); ctx["key"], ctx["key_sure"] = key_of(x); ctx["grid_from"] = "track"
     else: ctx.update(bpm=rec.get("bpm"), grid_from="tag" if rec.get("bpm") else None)
     jsave(f"{d}/ctx.json", ctx)
-    clips = []; rej = {}; t_sep = 0.; sung = 0.; n = len(glob.glob(f"{d}/c*.json")); todo = list(enumerate(rec["regions"])); done_r = set(rec.get("regions_done", []))
+    clips = []; rej = {}; t_sep = 0.; sung = 0.; n = len(glob.glob(f"{d}/c[0-9]*.json")); todo = list(enumerate(rec["regions"])); done_r = set(rec.get("regions_done", []))
     if most:  # clearest first: the stretches where the voice-in-music model was surest
         todo = sorted(todo, key=lambda q: -(q[1][2] if len(q[1]) > 2 else 0)); acc = 0.; pick = []
         for q in todo:
             if acc >= most: break
             if q[0] not in done_r: pick.append(q); acc += q[1][1] - q[1][0]
         todo = sorted(pick)
+    todo = [(ri, reg) for ri, reg in todo if (only is None or ri in only) and ri not in done_r]
     def no(why, sec): rej[why] = round(rej.get(why, 0) + sec, 1)
+    # first every stretch through the chain, then the models are let go before the listening starts: memory stays small
     for ri, reg in todo:
-        a, b = reg[0], reg[1]
-        if (only is not None and ri not in only) or ri in done_r: continue
-        seg = x[int(a * SR):int(b * SR)]; sung += b - a; done_r.add(ri)
-        if kind == "track":
-            wait_for_memory(); t = time.time(); stem = chain(seg, chain_name); t_sep += time.time() - t; rest = seg - stem
+        f = f"{d}/voice-{ri:03d}-{chain_name.replace('&', 'and')}.flac"
+        if kind == "track" and not os.path.exists(f):
+            wait_for_memory(); t = time.time(); stem = chain(x[int(reg[0] * SR):int(reg[1] * SR)], chain_name); t_sep += time.time() - t; save(f, stem, sub="PCM_24")
+    if kind == "track": import gc; _sep.clear(); gc.collect()
+    for ri, reg in todo:
+        a, b = reg[0], reg[1]; seg = x[int(a * SR):int(b * SR)]; sung += b - a; done_r.add(ri)
+        if kind == "track": stem = read(f"{d}/voice-{ri:03d}-{chain_name.replace('&', 'and')}.flac")[:len(seg)]; rest = seg - stem
         else: stem, rest = seg, None
-        save(f"{d}/voice-{ri:03d}.flac", stem, sub="PCM_16"); sm = stem.mean(1); f0 = pitch_of(sm)
+        sm = stem.mean(1); f0 = pitch_of(sm)
         if (f0 > 0).mean() < .08: no("no sung pitch once the band was removed (a synth or an effect, not a voice)", b - a); continue
         W, lang, lp_ = align.hear(sm)
-        if not W: no("no words heard", b - a); continue
-        if lang != "en" and lp_ > .6: no(f"language: {lang}", b - a); continue
+        if lang != "en": no(f"language: {lang}", b - a); continue
+        if not W: no("no words heard (a wordless voice, a chopped sample or a synth)", b - a); continue
         tune = tuning(f0); P = phrases(f0 > 0, W, b - a); used = 0.; L = Looker(stem, rest, f0)
         for ca, cb in P:
             cw = [(w, round(s_ - ca, 3), round(e_ - ca, 3), round(p_, 3)) for w, s_, e_, p_ in W if ca <= (s_ + e_) / 2 <= cb]
@@ -934,7 +938,7 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
             jsave(f"{d}/c{n - 1:03d}.json", c); clips.append(c)
         if b - a - used > 1: no("between phrases, or phrases too short or too long to cut", b - a - used)
     # the same sampled line repeated through a track: keep the two cleanest for training, mark the rest
-    allc = [c for c in (jload(j) for j in sorted(glob.glob(f"{d}/c*.json"))) if c]; seen = {}
+    allc = [c for c in (jload(j) for j in sorted(glob.glob(f"{d}/c[0-9]*.json"))) if c]; seen = {}
     for c in sorted([c for c in allc if c["tier"]], key=lambda c: c["checks"].get("leak", 0)):
         k = re.sub(r"[^a-z ]", "", c["text"].lower()); seen[k] = seen.get(k, 0) + 1; rp = seen[k] > 2
         if rp != bool(c.get("repeat")): c["repeat"] = rp; jsave(f"{d}/c{int(c['id'][-3:]):03d}.json", c)
@@ -952,7 +956,7 @@ def steer_lines(src):
     """What the steering layer learns house phrasing from: one line per clip in TEMPORARY/steer/labels/SRC.jsonl. No names: clip ids only."""
     out = f"{ROOT}/TEMPORARY/steer/labels"; os.makedirs(out, exist_ok=True); n = 0
     with open(f"{out}/{src}.jsonl.tmp", "w") as f:
-        for js in sorted(glob.glob(f"{H}/{src}/*/c*.json")):
+        for js in sorted(glob.glob(f"{H}/{src}/*/c[0-9]*.json")):
             c = jload(js)
             if not c or not c.get("tier") or "syllables" not in c: continue
             g = c.get("grid") or {}; sure = "high" if g.get("source") == "track" and g.get("steady") and (g.get("beat_sure") or 0) >= 1.3 else "low"
@@ -967,7 +971,7 @@ def export(src="library", confirmed=None):
     ok = jload(f"{REC}/corpus-confirmed.json")
     if not ok and not confirmed: log("! not exported: the listener has not confirmed the acapella samples yet (corpus.py confirm \"what they said\")"); return 0
     dst = f"{ROOT}/TEMPORARY/own/data/house"; n = 0
-    for js in sorted(glob.glob(f"{H}/{src}/*/c*.json")):
+    for js in sorted(glob.glob(f"{H}/{src}/*/c[0-9]*.json")):
         c = jload(js); wav = js[:-5] + ".wav"
         if not c or not c.get("tier") or c.get("repeat") or "ph" not in c or not os.path.exists(wav): continue
         sg = f"H-{c['track']}"; o = f"{dst}/{sg}/{c['id']}"
@@ -1057,6 +1061,7 @@ def pilot(n_rank=60, n_take=8, most=100.):
         except Exception as e: r["status"] = f"failed: {type(e).__name__}: {str(e)[:120]}"; log(f"! a track failed and was set aside: {type(e).__name__}: {str(e)[:120]}")
         records_save("library", R)
     did = [r for r in R.values() if r.get("regions_done")]
+    top = [r for r in top if r.get("regions_done")]
     if top: logline(f"Pilot, chain {CHAIN}: {len(top)} tracks, {sum(r['sung_done'] for r in top) / 60:.1f} minutes of singing taken -> {sum(r['kept']['dry'] for r in top) / 60:.1f} minutes pass as voice-only, {sum(r['kept']['wet'] for r in top) / 60:.1f} minutes kept for pitch and timing only, in {sum(r['compute_s'] for r in top) / 60:.0f} minutes of computing.")
     try: os.remove(f"{REC}/corpus.lock")
     except OSError: pass
@@ -1091,7 +1096,7 @@ def samples(src="library", n_sec=20.):
     two worst it still keeps. Written to ~/Downloads without any name of a track; which clips they are stays in data-record/acapella-check.json."""
     W = []
     for d in sorted(glob.glob(f"{H}/{src}/*/")):
-        C = sorted([c for c in (jload(j) for j in glob.glob(f"{d}c*.json")) if c and c.get("tier") == "dry" and c.get("chain") != "acapella"], key=lambda c: c["at"]); i = 0
+        C = sorted([c for c in (jload(j) for j in glob.glob(f"{d}c[0-9]*.json")) if c and c.get("tier") == "dry" and c.get("chain") != "acapella"], key=lambda c: c["at"]); i = 0
         while i < len(C):
             j = i; tot = 0.
             while j < len(C) and tot < n_sec - 4: tot += C[j]["seconds"]; j += 1
@@ -1144,5 +1149,5 @@ def main():
     else: print(__doc__)
 
 
-CHAIN = "kimbl"  # the chain used for real work; set by the truth test (see notes/data.md): as clean as the best, twice as fast
+CHAIN = "bs1296"  # the chain used for real work: accepted by the listener's ear; `kimbl` measures the same on the truth test and is twice as fast (see notes/data.md)
 if __name__ == "__main__": main()
