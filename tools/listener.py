@@ -7,6 +7,7 @@ listener.py hear FILE ["question"] | verdict FILE... | compare A B | agree | cal
 `compare` puts two files through the same forced choice against each other and asks for the differences in words.
 `agree` runs verdict on every take on the auditions page and prints how well its order matches the stars the person gave. That, not a score, says whether these ears are worth anything.
 `calibrate` runs verdict over known real and known built voices and prints how often it is right; read that before trusting a line. It writes the measured ranges to models/listener/calib-MODEL.json, which `verdict` then uses.
+WHERE THIS STANDS: paused before a model earned trust. See TRUST below and research/voice/notes/listener.md. The person's ratings on the auditions page stay the only judge.
 Lives in its own environment (models/listener/.venv: mlx-audio); `setup` builds it and fetches the weights (ModelScope by default, LISTENER_HUB=hf for Hugging Face). Apple silicon only. Nothing is downloaded while listening."""
 import glob, hashlib, json, os, re, subprocess, sys, time
 
@@ -23,7 +24,12 @@ except ImportError: np = None
 
 SR = 16000
 REPOS = {"moss": "mlx-community/MOSS-Music-8B-Thinking-4bit", "lfm3": "LiquidAI/LFM3-Audio-2B-MLX-8bit", "qwen2": "mlx-community/Qwen2-Audio-7B-Instruct-4bit"}
-DEFAULT = os.environ.get("LISTENER_MODEL", "moss")
+DEFAULT = os.environ.get("LISTENER_MODEL", "lfm3")  # the only one whose weights are complete and that has run; moss is the one to try next
+TRUST = {  # what `calibrate` and `agree` showed for each model, said on every verdict so nobody steers by a number that has not earned it
+    "lfm3": "lfm3 is not a judge of singing voices: it told real singers from speech and a sawtooth (0.99) but not from the built formant voice (0.59, where 0.50 is a coin toss), its a/b choice is pure position (0.50 for every file), and on 17 rated audition takes its order agreed with the person's at only +0.35",
+    "moss": "moss has never been run here: its numbers are untested",
+    "qwen2": "qwen2 has never been run here: its numbers are untested",
+}
 wdir = lambda k: f"{W}/{REPOS[k].split('/')[-1]}"
 
 
@@ -131,18 +137,18 @@ class Lfm3(Base):
 
 
 class Qwen2(Base):
-    """Qwen2-Audio 7B (Alibaba): the general-purpose baseline; hears 30 seconds at most."""
-    multi = False
+    """Qwen2-Audio 7B (Alibaba): the general-purpose baseline; hears 30 seconds of each clip at most. Never downloaded or run here."""
 
     def load(self):
         from mlx_audio.stt.utils import load_model as ld
         self.m = ld(self.dir); self.tok = getattr(self.m, "tokenizer", None) or self.m._processor.tokenizer
 
-    def logits(self, clips, q): return self.m.next_logits(clips, q)  # filled in by `backend()` once the weights are here
+    def logits(self, clips, q):  # never run: written from the mlx-audio source, check it against `say` before trusting it
+        import mlx.core as mx
+        _, emb, _ = self.m.get_input_embeddings([c[: 30 * SR] for c in clips], q); out = self.m(None, input_embeddings=emb)[0, -1].astype(mx.float32); mx.eval(out); r = np.array(out); mx.clear_cache(); return r
 
     def say(self, clips, q, n=320, think=False):
-        x = clips[0] if len(clips) == 1 else join(*clips[:2])
-        return self.m.generate(x[: 30 * SR], prompt=q, max_tokens=n, temperature=0.0).text.strip()
+        return self.m.generate([c[: 30 * SR] for c in clips], prompt=q, max_tokens=n, temperature=0.0).text.strip()
 
 
 KINDS = {"moss": Moss, "lfm3": Lfm3, "qwen2": Qwen2}
@@ -162,7 +168,7 @@ def backend(key):
         free = int(re.search(r"(\d+)%", subprocess.run(["memory_pressure"], capture_output=True, text=True).stdout.strip().splitlines()[-1]).group(1))
         if free < 15: print(f"! only {free}% of memory is free: loading {key} may push other work into swap", file=sys.stderr)
     except Exception: pass
-    return KINDS[key](key)
+    be = KINDS[key](key); print(f"! {TRUST[key]}", file=sys.stderr); return be
 
 
 # ---------- the questions ----------
@@ -232,7 +238,7 @@ def calib(key):
     except Exception: return BUILT_IN.get(key)
 
 
-BUILT_IN = {}  # measured on this machine by `calibrate`; see the report at the end of the docstring of calibrate()
+BUILT_IN = {"lfm3": {"open": [.33, .88, 1], "rate": [.2, .8, 1]}}  # measured by `calibrate` on 38 real singers, 5 formant renders, 6 speech and sawtooth controls; a/b left out for lfm3 because it never moves off 0.50
 
 
 PARTS = ("open", "rate", "ab", "ab2")
@@ -354,7 +360,7 @@ def fetch(key):
         p = f"{dest}/{f['Path']}"
         if os.path.isdir(p + ".parts"):
             if not (os.path.exists(p) and os.path.getsize(p) == f["Size"]):
-                with open(p + ".tmp", "wb") as o: [o.write(open(f"{p}.parts/{q}", "rb").read()) for q in sorted(os.listdir(p + ".parts"))]
+                with open(p + ".tmp", "wb") as o: [o.write(open(f"{p}.parts/{q}", "rb").read()) for q in sorted(os.listdir(p + ".parts")) if re.fullmatch(r"\d{5}", q)]
                 os.replace(p + ".tmp", p)
             [os.remove(f"{p}.parts/{q}") for q in os.listdir(p + ".parts")]; os.rmdir(p + ".parts")
 

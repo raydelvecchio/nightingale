@@ -132,6 +132,13 @@
   "score": 78.8,
   "stars": 4.08
  },
+ "reskinned/skin-test-grid-hook-as-f3-clean-seed": {
+  "at": "2026-12-27 22:34",
+  "evidence": 1.64,
+  "judge": "2026-12-27 22:31",
+  "score": 77.1,
+  "stars": 4.7
+ },
  "song-model/ace-step-1-5-turbo-raw-output-female-a-cappella-prompt-t": {
   "at": "2026-12-27 20:33",
   "evidence": -3.66,
@@ -180,6 +187,20 @@
   "judge": "2026-12-27 18:53",
   "score": 8.4,
   "stars": 1.99
+ },
+ "steering/in-a-house-beat-voice-in-front": {
+  "at": "2026-12-27 22:34",
+  "evidence": 0.02,
+  "judge": "2026-12-27 22:31",
+  "score": 50.7,
+  "stars": 3.16
+ },
+ "steering/in-a-house-beat-voice-in-front-and-through-the-vocal-cha": {
+  "at": "2026-12-27 22:34",
+  "evidence": -0.11,
+  "judge": "2026-12-27 22:31",
+  "score": 47.4,
+  "stars": 3.44
  },
  "steering/same-words-a-different-melody": {
   "at": "2026-12-27 20:33",

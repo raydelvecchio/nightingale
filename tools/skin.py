@@ -1,8 +1,8 @@
 """The skin: a built guide vocal goes in, the same performance in a human voice comes out. Words, notes and timing stay; only who is singing changes.
-skin.py render GUIDE.wav OUT.wav --voice REF.wav|NAME [--method seed|seed-nsf|match|nsf|bigvgan] [--steps 30] [--cfg 0.7] [--shift SEMITONES] [--seed N]
+skin.py render GUIDE.wav OUT.wav --voice REF.wav|NAME [--method seed|seed-big|match|nsf|bigvgan] [--steps 30] [--cfg 0.7] [--shift SEMITONES] [--seed N]
 skin.py voices | check GUIDE.wav OUT.wav [--voice V] [--words "..."] | picture IN.wav OUT.png | paint IMAGE.png OUT.wav [--pitch GUIDE.wav|HZ]
-Methods: seed = Seed-VC singing conversion (zero-shot, follows the guide's pitch curve; the one to use). seed-nsf = the same, sung by the pitch-driven
-vocoder on the guide's exact note curve. match = every guide frame replaced by the reference singer's nearest frames (no big model; loses words).
+Methods: seed = Seed-VC singing conversion (zero-shot; the one to use), sung by a pitch-driven vocoder on the guide's exact note curve, which keeps
+the voice as clean as the guide. seed-big = the same through Seed-VC's own BigVGAN vocoder (pitch wanders, static between the harmonics). match = every guide frame replaced by the reference singer's nearest frames (no big model; loses words).
 nsf / bigvgan = the guide straight through a neural vocoder (a control: it does not humanise); nsf with --voice also takes the singer's overall tone.
 Everything lives in models/skin/ (its own Python and the downloaded weights); the output is stereo 44.1k 24-bit, the length of the guide and in time with it."""
 import json, os, subprocess, sys, time
@@ -72,7 +72,8 @@ def note(x, n=None):
     f = rmvpe().infer_from_audio(torch.from_numpy(librosa.resample(x, orig_sr=SR, target_sr=16000)), thred=0.03); n = n or len(x) // HOP
     t = (np.arange(n) * HOP + HOP / 2) / SR * 100; i = np.clip(np.round(t).astype(int), 0, len(f) - 1); v = f > 0
     if not v.any(): return np.zeros(n, "f4")
-    return np.where(f[i] > 0, np.exp(np.interp(t, np.flatnonzero(v), np.log(f[v]))), 0.).astype("f4")
+    f = np.where(f[i] > 0, np.exp(np.interp(t, np.flatnonzero(v), np.log(f[v]))), 0.); g = fill(f); md = median_filter(g, 7)
+    return np.where((f > 0) & (np.abs(np.log2(g / md)) > .25), md, f).astype("f4")  # a lone frame a third of an octave off its neighbours is a tracking slip, not a note
 
 
 def fill(f):
@@ -233,27 +234,36 @@ def lag_ms(a, b, span=.12):
     return (i - L + d) * h / SR * 1000
 
 
-def timing(a, b, win=.6):
-    """Does it sit where the guide sits? The overall offset, and the worst offset of any 0.6 s stretch that has a note start in it (ms, + is late)."""
-    g = lag_ms(a, b); h = int(win * SR); n = min(len(a), len(b)); loc = []; ref = np.sqrt((a ** 2).mean())
-    for i in range(0, n - h, h // 2):
-        e = np.sqrt((a[i:i + h].reshape(-1, 441) ** 2).mean(1))
-        if e.max() > .5 * ref and e.min() < .25 * e.max(): loc.append(lag_ms(a[i:i + h], b[i:i + h], .05))
-    return dict(lag_ms=round(g, 1), worst_ms=round(max(loc, key=abs), 1) if loc else round(g, 1), typical_ms=round(float(np.median(np.abs(loc))), 1) if loc else abs(round(g, 1)))
+def timing(a, b):
+    """Does it sit where the guide sits? The overall offset, then every note start of the guide looked at on its own (ms, + is late):
+    the worst one and the typical one. Starts are found in the guide; around each, the two sounds' rise (spectral flux, 1.5 ms steps) are slid over each other."""
+    g = lag_ms(a, b); h = 64; n = min(len(a), len(b)); oa = librosa.onset.onset_strength(y=a[:n], sr=SR, hop_length=h, n_fft=1024); ob = librosa.onset.onset_strength(y=b[:n], sr=SR, hop_length=h, n_fft=1024)
+    on = librosa.onset.onset_detect(onset_envelope=oa, sr=SR, hop_length=h, backtrack=False, delta=.15, wait=int(.12 * SR / h)); W = int(.1 * SR / h); L = int(.04 * SR / h); loc = []
+    for o in on:
+        if o < W + L or o > len(oa) - W - L: continue
+        x = oa[o - W:o + W]; c = [float(x @ ob[o - W + l:o + W + l]) for l in range(-L, L + 1)]; i = int(np.argmax(c)); d = 0.
+        if 0 < i < 2 * L: d = .5 * (c[i - 1] - c[i + 1]) / (c[i - 1] - 2 * c[i] + c[i + 1] - 1e-12)
+        if c[i] > .3 * float(x @ x): loc.append((i - L + d) * h / SR * 1000)
+    loc = np.array(loc if loc else [g])
+    return dict(lag_ms=round(g, 1), starts_ms=round(float(np.median(loc)), 1), typical_ms=round(float(np.median(np.abs(loc))), 1), worst_ms=round(float(loc[np.argmax(np.abs(loc))]), 1), within10=f"{int((np.abs(loc) <= 10).sum())} of {len(loc)}")
 
 
 def render(guide, out, voice, method="seed", steps=30, cfg=.7, shift=0., rnd=0, quiet=False):
     x = load(guide); t0 = time.time()
-    if method in ("seed", "seed-nsf"): y = seed(x, load(voice_path(voice)), steps, cfg, shift, rnd, voc="nsf" if method == "seed-nsf" else "bigvgan")
+    if method in ("seed", "seed-nsf", "seed-big"): y = seed(x, load(voice_path(voice)), steps, cfg, shift, rnd, voc="bigvgan" if method == "seed-big" else "nsf")
     elif method == "match": y = match(x, load(voice_path(voice)), shift)
     elif method == "nsf": y = tint(x, load(voice_path(voice)) if voice else None, shift)
     elif method == "bigvgan": y = bigvgan(mel(x))
-    else: raise ValueError("method is seed, seed-nsf, match, nsf or bigvgan")
+    else: raise ValueError("method is seed, seed-big, match, nsf or bigvgan")
     y = np.pad(y.astype("f8"), (0, max(0, len(x) - len(y))))[:len(x)]; d = lag_ms(x, y)
     if abs(d) > 1 and abs(d) < 100: s = int(round(d * SR / 1000)); y = np.r_[y[s:], np.zeros(s)] if s > 0 else np.r_[np.zeros(-s), y[:s]]  # pull it back onto the guide
+    slide = lambda z, ms: (lambda k: np.r_[z[k:], np.zeros(k)] if k > 0 else np.r_[np.zeros(-k), z[:len(z) + k]] if k < 0 else z)(int(round(ms * SR / 1000)))
+    t = timing(x, y.astype("f4"))
+    if 2 < abs(t["starts_ms"]) < 40 and int(t["within10"].split()[-1]) >= 4:  # the outlines agree but the note starts lean one way: put the starts on the guide's
+        y2 = slide(y, t["starts_ms"]); t2 = timing(x, y2.astype("f4"))
+        if t2["typical_ms"] < t["typical_ms"]: y, t = y2, t2
     y *= np.sqrt((x ** 2).mean() / max((y ** 2).mean(), 1e-12)); save(out, y, len(x))
-    t = timing(x, y)
-    if not quiet: print(f"{out}: {method} {os.path.basename(voice_path(voice)) if voice else ''} {len(x) / SR:.1f}s in {time.time() - t0:.1f}s; timing against the guide: {t['lag_ms']:+.1f} ms overall (was {d:+.1f}), worst stretch {t['worst_ms']:+.1f} ms{'' if abs(t['worst_ms']) <= 10 else '  ! more than 10 ms off the grid'}")
+    if not quiet: print(f"{out}: {method} {os.path.basename(voice_path(voice)) if voice else ''} {len(x) / SR:.1f}s in {time.time() - t0:.1f}s; timing against the guide: {t['lag_ms']:+.1f} ms overall (was {d:+.1f} before correction), note starts {t['typical_ms']:.1f} ms off on average, {t['within10']} within 10 ms{'' if t['typical_ms'] <= 10 else '  ! off the grid'}")
     return y
 
 
@@ -262,7 +272,7 @@ def cents(x, y, shift=0.):
     n = min(len(x), len(y)); a = pitch(x[:n]); b = pitch(y[:n]); both = (a > 0) & (b > 0)
     if both.sum() < 5: return dict(cents=float("nan"), within50=0., sung=0.)
     c = 1200 * np.log2(b[both] / a[both]) - 100 * shift; o = 1200 * np.round(np.median(c) / 1200); c = c - o
-    return dict(cents=float(np.mean(np.abs(c))), within50=float((np.abs(c) < 50).mean()), sung=float(both.sum() / max((a > 0).sum(), 1)), octave=int(o // 1200))
+    return dict(cents=float(np.mean(np.abs(c))), cents_median=float(np.median(np.abs(c))), within50=float((np.abs(c) < 50).mean()), sung=float(both.sum() / max((a > 0).sum(), 1)), octave=int(o // 1200))
 
 
 def repo_py(code, *a):

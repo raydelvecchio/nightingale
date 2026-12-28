@@ -4,6 +4,9 @@ It writes many takes, pulls the voice out of each, measures tempo, key and words
 
 muse.py make NAME "hold me close tonight / don't let go" --style "melodic house" --voice "breathy female pop vocal" --bpm 128 --key "A minor" [--bars 4] [--n 4] [--seconds 20] [--mode acap|song|both] [--seed 1]
 muse.py adlib NAME "yeah|oh|let's go" --voice "gritty male hype ad-libs" --bpm 128 --key "A minor" [--n 4]
+muse.py sing GUIDE.wav|SCORE.txt ["lyrics"] --voice "..." [--style "..."] [--noise 0.3] [--strength 1] [--n 4] [--name SET]
+    a guide vocal (any exact, even robotic, singing of the line, or a score already sung into sounds/) re-sung by the model: --noise is how much of the
+    guide's own sound the take starts from (0 keeps only its timing and words, 0.3 also its notes, more keeps its voice too); writes sounds/SET/sung-v1-K.wav
 muse.py split FILE [OUT]      the voice of any recording, as OUT-vocals.wav and OUT-rest.wav
 muse.py check FILE --bpm 128 --key "A minor" ["words"]    measure a vocal file
 
@@ -205,11 +208,38 @@ def engine(model="acestep-v15-turbo", mlx=True):
     log(f"model ready in {time.time() - t:.0f}s"); _ace = ((model, mlx), h); return h
 
 
-def generate(caption, lyrics, bpm, key, seconds, seeds, model="acestep-v15-turbo", steps=None, src=None, task="text2music", strength=1., ref=None, noise=0.):
+def start_from_source(h, noise):
+    """Start the diffusion from the guide's own sound instead of from pure noise (ACE-Step's cover_noise_strength), which is what keeps its notes.
+    ACE-Step's fast MLX decoder leaves that out, so it is added here from outside, without touching its files: 0 is off, 1 would return the guide."""
+    import acestep.models.mlx.dit_generate as dg, mlx.core as mx
+    if not hasattr(h, "_muse_run"): h._muse_run, dg._muse_sched = h._mlx_run_diffusion, dg.get_timestep_schedule
+    if noise <= 0: h._mlx_run_diffusion, dg.get_timestep_schedule = h._muse_run, dg._muse_sched; return
+    st = {}; normal = mx.random.normal
+
+    def first(shape, *a, **k):  # the first draw of each take is its starting point: mix the guide into it
+        z = normal(shape, *a, **k); i = st["i"]
+        if i >= st["src"].shape[0] or tuple(shape[1:]) != tuple(st["src"].shape[1:]): return z
+        st["i"] = i + shape[0]; return st["t0"] * z + (1 - st["t0"]) * st["src"][i:i + shape[0]]
+
+    def run(*a, **k):
+        sc = list(dg._muse_sched(k.get("shift", 3.), k.get("timesteps"), infer_steps=k.get("infer_steps")))
+        st.update(t0=min(sc, key=lambda t: abs(t - (1 - noise))), src=mx.array(k["src_latents"].detach().float().cpu().numpy()), i=0); mx.random.normal = first
+        try: return h._muse_run(*a, **k)
+        finally: mx.random.normal = normal
+
+    def sched(*a, **k):
+        sc = list(dg._muse_sched(*a, **k)); return sc[sc.index(st["t0"]):] if "t0" in st else sc
+
+    h._mlx_run_diffusion, dg.get_timestep_schedule = run, sched
+
+
+def generate(caption, lyrics, bpm, key, seconds, seeds, model="acestep-v15-turbo", steps=None, src=None, task="text2music", strength=1., ref=None, noise=0., mlx=True):
     """Takes from ACE-Step 1.5: a list of stereo arrays at 44.1k."""
     import librosa
     from acestep.inference import GenerationParams, GenerationConfig, generate_music
-    h = engine(model, mlx=noise <= 0); turbo = "turbo" in model; out = f"{M}/out"; os.makedirs(out, exist_ok=True)
+    h = engine(model, mlx=mlx); turbo = "turbo" in model
+    if mlx: start_from_source(h, noise if task != "text2music" else 0)
+    out = f"{M}/out"; os.makedirs(out, exist_ok=True)
     from acestep.constants import TASK_INSTRUCTIONS
     p = GenerationParams(task_type=task, instruction=TASK_INSTRUCTIONS[task], caption=caption, lyrics=lyrics, vocal_language="en", bpm=int(round(bpm)), keyscale=keyname(key), timesignature="4", duration=float(seconds),
                          inference_steps=steps or (8 if turbo else 50), shift=3. if turbo else 1., thinking=False, use_cot_metas=False, use_cot_caption=False, use_cot_language=False,
@@ -431,7 +461,7 @@ def sing(a):
     os.makedirs(f"{M}/out", exist_ok=True); srcp = f"{M}/out/guide-{st}.wav"; sf.write(srcp, np.tile(g, (k, 1)), SR, subtype="PCM_24")
     cap = ", ".join(x for x in (a.voice, a.style, ACAP) if x); seeds = [a.seed + i for i in range(a.n)]
     log(f"{a.n} takes on the guide ({nb} bars x{k}, strength {a.strength})  |  {cap}")
-    t = time.time(); raws = generate(cap, lyric_sheet(lines, k), bpm, key, k * L / SR, seeds, model=a.model, steps=a.steps, src=srcp, task="cover", strength=a.strength, noise=a.noise); gen = (time.time() - t) / a.n; takes = []
+    t = time.time(); raws = generate(cap, lyric_sheet(lines, k), bpm, key, k * L / SR, seeds, model=a.model, steps=a.steps, src=srcp, task="cover", strength=a.strength, noise=a.noise, mlx=not a.torch); gen = (time.time() - t) / a.n; takes = []
     for seed, raw in zip(seeds, raws):
         if a.keep: save(f"{M}/out/{a.name or st}-sing-{seed}-raw.wav", raw)
         v, rest = split(raw); back = db(rest, raw)
@@ -486,7 +516,7 @@ if __name__ == "__main__":
         q.add_argument("--bars", type=int); q.add_argument("--seed", type=int, default=1); q.add_argument("--mode", default="both", choices=["acap", "song", "both"])
         q.add_argument("--model", default="acestep-v15-turbo"); q.add_argument("--steps", type=int); q.add_argument("--takes", type=int, default=4); q.add_argument("--keep", action="store_true", help="keep raw model output in models/muse/out")
     q = sub.add_parser("sing"); q.add_argument("guide"); q.add_argument("lyrics", nargs="?", default=""); q.add_argument("--name"); q.add_argument("--style", default=""); q.add_argument("--voice", default="")
-    q.add_argument("--strength", type=float, default=1.); q.add_argument("--noise", type=float, default=0.); q.add_argument("--n", type=int, default=4); q.add_argument("--bpm", type=float, default=128); q.add_argument("--key", default="A minor")
+    q.add_argument("--strength", type=float, default=1.); q.add_argument("--noise", type=float, default=.3); q.add_argument("--torch", action="store_true", help="the slow PyTorch decoder, which has ACE-Step's own cover_noise_strength"); q.add_argument("--n", type=int, default=4); q.add_argument("--bpm", type=float, default=128); q.add_argument("--key", default="A minor")
     q.add_argument("--seed", type=int, default=1); q.add_argument("--model", default="acestep-v15-turbo"); q.add_argument("--steps", type=int); q.add_argument("--keep", action="store_true")
     q = sub.add_parser("split"); q.add_argument("file"); q.add_argument("out", nargs="?")
     q = sub.add_parser("check"); q.add_argument("file"); q.add_argument("lyrics", nargs="?", default=""); q.add_argument("--bpm", type=float, default=128); q.add_argument("--key", default="A minor")

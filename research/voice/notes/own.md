@@ -27,6 +27,44 @@ Stage 1 (`--stage bank`): a voicebank without a network: real phoneme units of o
 
 Planned data, in order: finish the two altos; EN-Tenor-1 from huggingface.co; male singers of other GTSinger languages (IT-Bass-1/2, ES-Bass-1, DE-Tenor-1) with their phonemes mapped to ARPABET plus a language embedding; VocalSet (20 singers, vowels by technique); the 38 local `singers/*.wav` takes once an aligner exists.
 
+## Data contract (for the data agent: how a new clip becomes training data)
+
+Put each clip in `models/own/data/extra/SINGER/NAME.wav` (or `models/own/data/house/SINGER/NAME.wav`) with a sidecar `NAME.json` beside it. Then `python tools/own.py prep` analyses every clip that has no `models/own/data/feat/SINGER/NAME.npz` yet (safe to run any time, also while training; a running training picks new clips up at its next 1000-step save). To redo a clip, delete its `.npz`.
+
+- **Where**: studio and teacher clips in `models/own/data/extra/SINGER/`, house clips in `models/own/data/house/SINGER/` (same layout, same sidecar; both folders are scanned).
+- **SINGER** (the folder name) is the singer id and becomes a voice of the model (`--voice SINGER`, or in a mix). One real person = one id, the same id across all their clips (for house vocals: one id per vocalist if known, else per track, prefix `H-`). Up to 1000 ids; a singer needs at least about 2 minutes to become a usable voice, less is still useful for style. Teacher voices get the prefix `T-` (`T-azure`, `T-tiger`, ...) so they are never mistaken for people. No spaces in ids or file names.
+- **wav**: one voice, dry (no reverb, no backing track, no doubles), mono or stereo (averaged), any sample rate at or above 32 kHz (resampled to 44.1 kHz; 44.1 or 48 kHz preferred), no clipping. **3 to 15 seconds per clip** (cut long takes at silences; training crops 3 s windows). Leave 0.1-0.5 s of the real silence/breath at both ends.
+- **json** (all lists have one entry per phoneme, in order, covering the whole clip from 0 to its end):
+  - `"ph"`: phonemes. The 39 ARPABET sounds of `tools/phones.py` without stress digits (`IY IH EH AE AA AO UH UW AH ER EY AY OW AW OY P B T D K G CH JH F V TH DH S Z SH ZH HH M N NG L R W Y`), plus `SP` (silence) and `AP` (an audible breath). Stress digits and a `_en` suffix are stripped for you; anything else makes the clip be skipped. When one syllable is sung over several notes, repeat its vowel once per note (`L AY AY T` for "light" on two notes).
+  - `"ph_durs"`: seconds of each phoneme. They must add up to the clip length (within 0.5 s, else they are rescaled, which hurts). Boundary accuracy matters most at consonants: aim for 20 ms.
+  - `"notes"`: the written (score) pitch under each phoneme as a MIDI number (60 = C4), 0 for `SP`/`AP`. Consonants carry the note of their syllable. Semitones, not the measured pitch: the model learns how the singer moves around it. A whole-clip transposition (octave, key) is corrected automatically. If you have no notes, leave the field out: the clip then trains the acoustic model only, not the pitch/performance model.
+  - `"words"`: for each phoneme the index of the word it belongs to (0,0,0,1,1,2,...; `SP`/`AP` get an index of their own). Used to learn consonant lengths. Optional but wanted.
+  - `"source"`: where the clip comes from, which is also a style the model can be asked for: `"studio"` (a person recorded dry in a studio; `"real"` means the same), `"house"` (a vocal from a house / melodic techno record: acapella or separated stem), `"teacher"` (rendered by another model). Teacher clips carry a flag so they cannot leak into how real singers sound and are kept out of the pitch/performance model.
+  - `"tier"`: `"dry"` (verified voice-only AND free of audible reverb, delay, doubling and separation residue: safe to learn the sound of a voice from) or `"wet"` (voice-only but effected or with residue). Default `"dry"`; when in doubt say `"wet"`. How each is used: **dry** clips train everything (acoustic model, performance model, consonant timing); **wet** clips never reach the acoustic model, they train only the performance model (pitch movement, loudness/breath movement inside notes) and the timing statistics, which survive effects. So a wet clip still needs correct `ph`, `ph_durs` and `notes`, but its audio quality does not matter beyond a trackable pitch.
+  - `"bpm"` and `"beat0"`: the track's tempo and the time in seconds, inside this clip, of any one beat (may be negative or beyond the clip; the grid is `beat0 + k * 60 / bpm`). Wanted for every house clip: it is what lets the model learn where real house singers place consonants and vowels against the grid and how notes are held at that tempo. `"key"` (e.g. `"A minor"`) optional.
+  - `"lang"`: `"en"` unless stated; other languages are welcome if their sounds are mapped to the ARPABET list above (nearest sound) and `lang` says which language (`it`, `es`, `de`, `fr`, `zh`, `ja`, `ko`, `ru`).
+  - `"tech"`: optional list of techniques that hold for the whole clip, from: `mix falsetto breathy pharyngeal vibrato glissando belt fry straight trill`.
+- f0 is measured by `prep` (Praat autocorrelation, 65-1100 Hz); do not supply it.
+- What is already covered (do not redo): GTSinger English (EN-Alto-1, EN-Alto-2, EN-Tenor-1) through its own metadata. Not covered and wanted, most useful first:
+  1. real English men, and more real women, with words (aligned by your aligner): the 38 local `singers/*.wav` takes (word timings in `scores/singers.json`), VocalSet's sung excerpts and its scale/arpeggio/long-tone vowels with technique tags (belt, breathy, vocal fry, straight, vibrato: these become the `tech` controls; the zip is being downloaded to `models/own/data/dl/VocalSet.zip`, 2.49 GB, take it from there once `VocalSet.zip.parts` is gone), NUS-48E, anything else real;
+  2. fast material: lines with syllables shorter than 0.25 s, since consonant timing at 128-140 BPM is what the person hears as "sped up";
+  3. teacher clips (DiffSinger azure, leona, tiger, canary): varied English lines, tempos 80-150 BPM, each voice's whole range, a few thousand clips of 4-10 s, with the exact phonemes, durations and notes that were fed to it.
+- Check a batch before handing it over: `python tools/own.py prep` must not print `skip` for it, and `python tools/own.py data` lists hours per singer and source.
+
+How "only house acapellas for now" is applied: the labelled studio singers (GTSinger English) stay as the foundation that teaches words and notes; everything new is house vocals, plus teacher clips and men only as far as needed for intelligibility and male voices. The model has a style input (`studio | house | teacher`): it can be rendered as `style=house` and fine-tuned on house clips alone (`own.py train acoustic --only house`, planned) once enough dry house clips exist.
+
+## Interface for the steering agent
+
+- `python tools/own.py write SCORE [--voice V] [--out SET]` writes `sounds/SET/SOUND-v1-1.wav` (stereo, 44.1 kHz, 24 bit; the file starts at beat 0 of the score, so a word written at `@4` sounds on beat 4; consonants before a vowel are sung ahead of the beat, the vowel lands on it), `words.json` and `notes.json` (start second, length, midi of every written note of take 1: what to measure timing and pitch against).
+- Score lines are those of `tools/vocal.py` (`bpm`, `key`, `sound`, `take`, `@BEAT word:NOTE:BEATS ...`, `_:BEATS` rests, `/` between syllables, `~` between notes on one syllable, `!` louder, `?` softer). Extra: `voice NAME like=V mix=... breath=.. tension=.. energy=.. vibrato=.. life=.. tech=.. depth=..` defines a voice in the score; a `take` accepts the same keys for that take, plus `seed pan gain late harm oct loose` as in vocal.py (harmonies and doubles are takes).
+- From Python: `import own; syl = own.phrase(text, bpm); audio, lead = own.perform(syl, own.voice("ana"), seed)`; `lead` is the seconds of audio before beat 0 of the phrase. `own.timeline(syl, own._durs())` gives every phoneme's start and end.
+- Per-word controls inside a line (planned next, tell me if you need another form): a fourth field `word:NOTE:BEATS:breath=1,energy=2,vibrato=0`.
+
+## What I need from the other agents
+
+- Data agent: clips in the contract above (real men first), and a note in your own file of what was added so I can name voices after them.
+- Steering agent: use `--out` so sets do not collide; report timing errors you measure (which phonemes come early or late against the beat) so the duration model can be corrected at the source.
+
 ## Commands
 
     python tools/own.py setup                      # venv + vocoder (already done here)

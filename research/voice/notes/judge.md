@@ -1,116 +1,153 @@
 # The judge (`tools/judge.py`)
 
-Running notes, newest facts first. A fresh agent can continue from this file alone.
+Running notes. A fresh agent can continue from this file alone. Last full update: 2026-12-27 22:40.
+
+## Verdict so far, plainly
+
+- **It does not yet predict the person's ears on a kind of voice they have not rated.** With a whole approach held out, rank agreement with their stars is +0.41 (1 = their order, 0 = chance), off by 1.0 stars. Use it there only to sort the clearly bad from the rest.
+- **On a new take of an approach they have rated, it is usable but rough:** one take held out, rank agreement +0.73, off by 0.7 stars. This is the case that matters for the own model's checkpoints once a few are rated.
+- **The first frozen forecasts failed.** 32 takes were forecast before the person rated them: rank agreement +0.20, off by 1.1 stars. Biggest misses: `reskinned/seed-m1-low` forecast 4.5, the person 2; `voices/wren-soft-breathy-indie-voice` and `voices/gloria-powerful-gospel-belter` forecast 1.6, the person 4; the steering takes forecast about 2, the person 4. The judge that made those forecasts measured 1.5 s of sound texture only: Seed-VC copies a real singer's texture and passed; DiffSinger voices have an unfamiliar texture and failed. The person hears the performance.
+- **It was leaning on one room.** Real singing from another corpus (GTSinger, 36 files, 6 singers, 3 languages), judged by a model shown none of it, scored middle 54 of 100 against 91 for the home corpus; 3% passed as real. GTSinger is now in training (`models/judge/data/real/gtsinger/`), singers held out in turn; more corpora would help further.
+- `tools/ear.py` (known-defect checklist) stays discredited as a humanness measure.
 
 ## What it is
 
-A discriminator trained to tell real singers from every built voice we have, plus a check that a voice lies inside what real singers do at all. It replaces `tools/ear.py` as the measure of "does it sound human" (`ear.py` only finds known defects: the built voice scored 93 to 100 there and the person called it a robot).
+Three parts, all trained by `judge.py train` (about 2 minutes when the machine is busy):
 
-- Real: the 38 recordings in `singers/` (20 singers). Built: fresh phrases rendered with the current `tools/vocal.py` at every `train` (150 per version of the code, older versions kept), every set a score has written, old renders, macOS `say` (spoken and "sung") and sawtooth vowels. All under `models/judge/data/` (not in git).
-- Measures: 396 generic numbers per 1.5 s window (64-band tone, how each band moves, movement rates 0.7 to 100 Hz per band and for loudness and pitch, vocal-tract shape and its speed, noisiness per band, pulse-to-pulse jitter, shimmer and shape change). None is a hand-picked defect.
-- Two parts, multiplied: "not told from built" (logistic regression and gradient boosting, both must be fooled) and "inside real range" (distance from the space real singers occupy, knowing nothing about fakes). The second part exists because the first alone passed kinds of fake it was never shown (held-out `say` scored 80 to 90, a sawtooth up to 13).
-- The person's ratings (`auditions/ratings.json`) are labels that count five times a normal file: 5 = real, 1 = built, 2 = 0.1, 3 = 0.4, 4 = 0.75. A rated take always shows the person's stars; the judge's own number is printed beside it.
-- Stars 1-5: the judge's evidence mapped onto the person's scale through their ratings (held in order), with fixed points until there are many (typical real singer 5, typical built render 1.5, sawtooth 1).
+1. **Discriminator** ("not told from built"): logistic regression and gradient boosting on 444 measures per 1.5 s window; real singers against every version of the hand-built voice (150 fresh renders per version of `tools/vocal.py`, older versions kept), macOS `say`, sawtooth vowels. The person's ratings enter as part-real labels (5 = real, 4 = 0.75, 3 = 0.4, 2 = 0.1, 1 = built), five times the weight of a file.
+2. **Inside the real range**: distance from the space real singers occupy, knowing nothing about fakes. Needed because the discriminator alone passed fakes it was never shown (`say` 90 of 100).
+3. **The ears** (the stars it prints): a ridge from a take's typical measures straight to the person's 1-5, trained on their ratings (51 so far) with fixed points (real singers 5, hand-built renders 1.5). Tested with a whole approach held out and with one take held out; both numbers print on every run. A take the person rated always shows their stars, with the judge's beside it.
+
+Measures (generic, none is a hand-picked defect): tone in 64 bands, how each band moves, movement rates 0.7-100 Hz per band and for loudness and pitch, vocal-tract shape and its speed, noisiness per band, pulse-to-pulse jitter, shimmer and shape change; and, new after the failed forecasts, **performance over 4 seconds**: pitch and loudness movement 0.25-14 Hz, vibrato purity, speed, depth and how loudness and brightness swing with it, and for every held note: pitch wander, slide, vibrato depth, growth, evenness, arrival, loudness spread, slope, arc and flutter, how much the tone and the breathiness move inside the note, how different its second half is from its first; and the time, overshoot and speed of moves between notes.
 
 ## How to run
 
-    python tools/judge.py FILE.wav ...     stars, score 0-100, the two parts, agreement with the person (0.1 to 0.4 s a file)
+    python tools/judge.py FILE.wav ...     stars 1-5, score 0-100, the two parts, agreement with the person (0.3 to 2 s a file, cached)
     python tools/judge.py rank FILES       the same, best first
-    python tools/judge.py why FILE         what gives it away: kinds of measure, single measures against the real range, bands, movement rates, the worst seconds
-    python tools/judge.py train [EXTRA.wav ...]   retrain on the newest renders and ratings (about a minute)
-    python tools/judge.py auditions        table of every take on the auditions page; writes first verdicts to `research/voice/notes/judge-forecasts.json`
-    python tools/judge.py calibrate        real, built, bad and outside-corpus voices in one list
-    python tools/judge.py setup            builds `models/judge/.venv` (torch, scikit-learn; about 1 GB)
+    python tools/judge.py why FILE         what gives it away: kinds of measure, single measures against the real range, bands, movement rates, worst seconds
+    python tools/judge.py train [EXTRA.wav ...]   retrain on the newest renders and ratings
+    python tools/judge.py auditions        table of every take on the auditions page; first verdict on an unrated take is frozen in `research/voice/notes/judge-forecasts.json`
+    python tools/judge.py progress         scoreboard for the own model's checkpoints (see below)
+    python tools/judge.py calibrate | setup
 
-It re-runs itself with `models/judge/.venv/bin/python`. Nothing is downloaded while judging (`HF_HUB_OFFLINE=1`).
+It re-runs itself with `models/judge/.venv/bin/python` (torch, scikit-learn; 1 GB). Nothing is downloaded while judging.
 
-## Numbers (trained 2026-12-27, 38 real, about 1080 built or bad files, 8 rated takes)
+## Numbers (trained 2026-12-27 22:31: 74 real recordings, 1073 built or bad, 51 rated takes)
 
-Every number here is from a model that had not heard that singer, body or take (five folds, whole singers and bodies held out).
+- Real against hand-built, singers and bodies held out: 99.7% of window pairs told apart. Real singers 61 to 98 (middle 91); hand-built voice middle 0.
+- Sawtooth never shown: 0. `say` never shown: 40.
+- The ears, a whole approach held out (takes, the person's average, the judge's): ace-step 4, 1.5, 4.4; built 2, 1.5, 1.9; diffsinger 18, 3.4, 4.1; own-model 2, 2.5, 3.0; real 2, 5.0, 4.8; seed-vc 9, 3.2, 3.9; soulx 2, 2.0, 3.7; vocoder 6, 4.3, 4.4; voices 6, 3.3, 2.8. Worst: ACE-Step (music in the background, person 1-2, judge 4.3-4.9) and a DiffSinger line below the voice's range (person 1, judge 5.0).
+- Which single measures follow the person's stars across the 51 takes (rank agreement): movement of the 1.0-1.6 kHz band 0.7-2 times a second +0.63; how much the bands near 2 kHz rise and fall +0.5; how much noisiness changes in 470-900 Hz +0.5; movement of the 2.8-4.1 kHz band 2-6 times a second +0.5; how much tone and breathiness move inside a held note +0.43. All point the same way: **the person rewards a voice whose colour keeps moving, and calls a voice whose colour stands still a robot.**
 
-- Tells real from built: 99.9% of window pairs, 100% of file pairs.
-- Real singers: 82 to 99, middle 95. Built voice (hand-written larynx): middle 0, best single render 66.
-- A sawtooth vowel it was never shown: 0. macOS `say` never shown: 26 (discriminator alone 80: this is why the second part exists).
-- Voices from outside the training recordings: audiobook speech (`people/`) about 45 to 55; text-to-speech (`cast/`) 0 to 4; a real singer through a neural vocoder 12 to 31.
-- Against the person's 8 ratings (held out): rank agreement +0.47; 16 of 23 pairs in their order; off by 0.7 stars on average. Worst: a DiffSinger line below the voice's range (person 1, judge 2.3), the vocoder-only control (person 1, judge 2.2), a DiffSinger stack (person 3, judge 2.1).
+## Why Seed-VC fooled it, and what separates it from DiffSinger and from real singers
 
-Honest limits:
-- All real singing comes from one corpus (one song, one room). The judge may lean on that room. The check so far: speech from other recordings scores mid, not zero; real singing from another corpus has not been tested (none on disk). More real singing from elsewhere is the most valuable thing to add.
-- It cannot yet separate the person's 1 from their 2 or 3 among neural takes; with 8 ratings that is expected. It improves only with more ratings.
-- A short file (under 1.5 s) is padded and scores low; it says so.
+Measured on `reskinned/seed-m1-low`, `seed-f3-solo`, `seed-nsf-m1-low` (the person: 2, 2, 3) against DiffSinger azure, leona and tiger (4, 4, 4). Distances are in spreads among real singers (0 = a typical real singer).
 
-## What gives the built voice away (`why` on `auditions/built-voice/latest-after-five-rounds-of-fixes.wav`)
+- Texture over 1.5 s (tone, band rhythm, pulse-to-pulse): Seed-VC is as close to real singers as DiffSinger or closer (pulse-to-pulse 0.2 against 0.7). That is all the first judge measured, so it passed.
+- The mouth moves too slowly: speed and acceleration of the vocal-tract shape are 1.0 to 1.3 spreads below real singers on a dozen numbers; DiffSinger is within 0.3. The words are smeared.
+- Moves between notes are too abrupt: time between two notes 1.3 spreads below real (DiffSinger +0.2).
+- A held note does not change: the second half sounds like the first (1.0 spread below real; DiffSinger -0.2; the hand-built voice -1.3).
+- The top is dull and its noise is steady: bands at 6-9 kHz 0.9 to 1.0 spreads too quiet, noise in 9.5-13 kHz does not come and go (-1.4; the hand-built voice -2.6; DiffSinger -0.1). This is probably the "static".
+- What still separates DiffSinger from real singers: pitch movement over seconds is the furthest kind (1.1 spreads: slow pitch movement is too tidy), then mouth shape (0.7), pulse-to-pulse (0.7: too clean) and noisiness (0.7). The person's note on two of them: "end note hold is too monotone".
 
-1. Above 4 kHz it is steady hiss. Real singers' highs are mostly harmonic and come and go: noisiness of the 6.4-9.1 kHz band is -3.0 dB here (0 = pure noise), real -11.2 to -5.3; how much it changes is 0.6 here, real 1.3 to 4.0. The same in 4.3-6.1 and 9.5-13.4 kHz. Alone these tell real from built 90 to 95% of the time.
-2. Noisiness is frozen in every band from 470 Hz up: real voices get breathier and clearer inside a note.
-3. Pulse-to-pulse jitter with the slow trend removed is too high (random, not the slow wander real folds have), and the hiss inside neighbouring pulses is unlike (real hiss is shaped by each pulse).
-4. The band near 1.2 kHz is too loud against the rest; vocal-tract shape numbers 3 and 4 sit outside the real range.
-5. Worst seconds: 1.5-5.2 s.
+## What gives the hand-built voice away
 
-The DiffSinger voice (`neural-singer/diffsinger-chiaki-hold-me-close`, person 3) fails the other way: too little jitter and shimmer (too clean) and highs that are too harmonic.
+Above 4 kHz it is steady hiss (noisiness -3 dB where real singers are -11 to -5; its change 0.6 where real is 1.3 to 4.0); noisiness is frozen in every band; jitter is random, not slow; the band near 1.2 kHz is too loud.
 
 ## Every take on the auditions page
 
-First verdicts are frozen in `research/voice/notes/judge-forecasts.json`. When the person rates a take, `judge.py` prints how well those forecasts did.
-
-judge trained 2026-12-27 18:53; 32 takes, 8 rated
+judge trained 2026-12-27 22:31; 54 takes, 51 rated
 
 | take | person | judge 1-5 | fools the judge 0-100 | not told from built | inside real range |
 |---|---|---|---|---|---|
-| reference/woman-studio-recording | 5 | 4.8 | 98 | 100 | 99 |
-| reference/man-studio-recording | 5 | 4.8 | 96 | 99 | 96 |
-| neural-singer/diffsinger-chiaki-hold-me-close | 3 | 2.3 | 56 | 83 | 65 |
-| neural-singer/diffsinger-chiaki-stack | 3 | 2.2 | 32 | 88 | 36 |
-| built-voice/latest-after-five-rounds-of-fixes | 2 | 2.1 | 12 | 21 | 68 |
-| reskinned/nsf-f1-control-vocoder-only | 1 | 2.1 | 12 | 14 | 87 |
-| neural-singer/diffsinger-chiaki-low-life-is-but-a-dream | 1 | 2.1 | 11 | 13 | 86 |
-| built-voice/first-attempt | 1 | 1.6 | 2 | 5 | 61 |
-| reskinned/seed-m1-low |  | 4.5 | 90 | 95 | 95 |
-| reskinned/seed-nsf-m1-low |  | 4.1 | 79 | 85 | 92 |
-| reskinned/seed-f3-solo |  | 4.0 | 78 | 94 | 83 |
-| neural-singer/diffsinger-tiger-life-is-but-a-dream-2 |  | 3.3 | 74 | 78 | 95 |
-| neural-singer/diffsinger-tiger-hold-me-close-tonight |  | 3.2 | 72 | 88 | 81 |
-| neural-singer/diffsinger-tiger-life-is-but-a-dream |  | 3.2 | 72 | 74 | 98 |
-| reskinned/seed-f1-solo |  | 2.8 | 66 | 89 | 72 |
-| neural-singer/diffsinger-azure-hold-me-close-tonight |  | 2.6 | 64 | 88 | 71 |
-| steering/the-man-at-140-bpm |  | 2.2 | 54 | 56 | 96 |
-| neural-singer/soulx-singer-m1 |  | 2.2 | 53 | 74 | 76 |
-| steering/a-man-an-octave-lower |  | 2.2 | 48 | 51 | 93 |
-| reskinned/seed-nsf-f1-solo |  | 2.2 | 51 | 75 | 62 |
-| neural-singer/soulx-singer-f1 |  | 2.2 | 43 | 82 | 49 |
-| steering/hook-with-a-click-on-every-beat-128-bpm |  | 2.2 | 42 | 55 | 68 |
-| steering/140-bpm-and-three-semitones-higher |  | 2.2 | 31 | 40 | 72 |
-| neural-singer/diffsinger-leona-hold-me-close-tonight |  | 2.2 | 35 | 40 | 78 |
-| neural-singer/diffsinger-chiaki-tiger-stack |  | 2.1 | 31 | 77 | 42 |
-| neural-singer/diffsinger-canary-life-is-but-a-dream |  | 2.1 | 24 | 26 | 93 |
-| steering/belted |  | 2.1 | 15 | 26 | 56 |
-| steering/in-a-house-beat-at-128-bpm-two-melodies |  | 2.0 | 8 | 16 | 52 |
-| song-model/ace-step-1-5-turbo-raw-output-female-a-cappella-prompt-t-2 |  | 2.0 | 20 | 32 | 54 |
-| steering/same-words-a-different-melody |  | 1.8 | 10 | 28 | 25 |
-| steering/sung-soft-and-breathy |  | 1.8 | 10 | 14 | 73 |
-| song-model/ace-step-1-5-turbo-raw-output-female-a-cappella-prompt-t |  | 1.8 | 16 | 28 | 48 |
+| reskinned/control-real-singer-f1-through-nsf-vocoder-only | 5 | 5.0 | 98 | 99 | 99 |
+| reskinned/control-real-singer-m3-through-nsf-vocoder-only | 5 | 5.0 | 97 | 97 | 99 |
+| reference/woman-studio-recording | 5 | 5.0 | 97 | 98 | 99 |
+| reskinned/control-real-singer-f1-untouched | 5 | 5.0 | 97 | 98 | 99 |
+| reskinned/control-real-singer-f1-through-bigvgan-vocoder-only | 5 | 4.9 | 97 | 98 | 99 |
+| reference/man-studio-recording | 5 | 4.9 | 96 | 98 | 97 |
+| reskinned/control-real-singer-m3-through-bigvgan-vocoder-only | 5 | 4.8 | 96 | 97 | 99 |
+| reskinned/grid-hook-as-f1-seed | 5 | 4.8 | 79 | 95 | 82 |
+| reskinned/grid-man-as-m1-seed | 5 | 4.6 | 93 | 97 | 96 |
+| reskinned/grid-man-as-m3-seed | 4 | 4.2 | 88 | 94 | 94 |
+| reskinned/grid-hook-as-f3-seed | 4 | 4.1 | 81 | 94 | 86 |
+| steering/belted | 4 | 4.1 | 79 | 96 | 82 |
+| neural-singer/diffsinger-chiaki-hold-me-close | 4 | 4.1 | 73 | 93 | 78 |
+| steering/hook-with-a-click-on-every-beat-128-bpm | 4 | 4.1 | 87 | 97 | 90 |
+| voices/bruno-deep-bass-older-man | 4 | 4.0 | 73 | 92 | 80 |
+| neural-singer/diffsinger-azure-hold-me-close-tonight | 4 | 4.0 | 86 | 95 | 91 |
+| voices/gloria-powerful-gospel-belter | 4 | 4.0 | 61 | 90 | 68 |
+| steering/a-man-an-octave-lower | 4 | 4.0 | 90 | 92 | 98 |
+| steering/same-words-a-different-melody | 4 | 4.0 | 52 | 92 | 55 |
+| neural-singer/diffsinger-leona-hold-me-close-tonight | 4 | 3.9 | 86 | 91 | 94 |
+| voices/wren-soft-breathy-indie-voice | 4 | 3.9 | 69 | 91 | 76 |
+| neural-singer/diffsinger-tiger-hold-me-close-tonight | 4 | 3.9 | 86 | 93 | 92 |
+| neural-singer/diffsinger-chiaki-tiger-stack | 4 | 3.8 | 64 | 88 | 73 |
+| steering/sung-soft-and-breathy | 4 | 3.7 | 85 | 93 | 91 |
+| steering/the-man-at-140-bpm | 3 | 3.3 | 87 | 89 | 98 |
+| steering/140-bpm-and-three-semitones-higher | 3 | 3.2 | 79 | 89 | 89 |
+| neural-singer/diffsinger-chiaki-stack | 3 | 3.2 | 45 | 83 | 53 |
+| neural-singer/diffsinger-tiger-life-is-but-a-dream | 3 | 3.2 | 80 | 82 | 98 |
+| neural-singer/diffsinger-tiger-life-is-but-a-dream-2 | 3 | 3.0 | 77 | 79 | 98 |
+| own-model/early-alto-soft-12k-steps | 3 | 3.0 | 72 | 76 | 95 |
+| voices/gloria-singing-the-hook | 3 | 2.9 | 54 | 77 | 71 |
+| reskinned/seed-nsf-m1-low | 3 | 2.9 | 67 | 71 | 94 |
+| steering/in-a-house-beat-at-128-bpm-two-melodies | 3 | 2.9 | 68 | 78 | 86 |
+| voices/wren-singing-the-hook | 3 | 2.8 | 66 | 77 | 86 |
+| neural-singer/diffsinger-canary-life-is-but-a-dream | 3 | 2.7 | 77 | 80 | 97 |
+| reskinned/seed-m1-low | 2 | 2.4 | 56 | 61 | 92 |
+| reskinned/seed-f1-solo | 2 | 2.2 | 49 | 55 | 88 |
+| neural-singer/soulx-singer-f1 | 2 | 2.2 | 45 | 66 | 68 |
+| reskinned/seed-f3-solo | 2 | 2.2 | 54 | 57 | 94 |
+| neural-singer/soulx-singer-m1 | 2 | 2.2 | 47 | 55 | 85 |
+| own-model/early-alto-hook-12k-steps | 2 | 2.2 | 40 | 44 | 89 |
+| voices/bruno-singing-the-hook | 2 | 2.1 | 38 | 44 | 86 |
+| song-model/ace-step-1-5-turbo-raw-output-female-a-cappella-prompt-t | 2 | 2.1 | 45 | 55 | 79 |
+| reskinned/seed-nsf-f1-solo | 2 | 2.1 | 33 | 42 | 75 |
+| song-model/ace-step-1-5-turbo-raw-output-female-a-cappella-prompt-t-2 | 2 | 2.0 | 47 | 53 | 84 |
+| built-voice/latest-after-five-rounds-of-fixes | 2 | 1.7 | 3 | 4 | 85 |
+| neural-singer/diffsinger-chiaki-low-life-is-but-a-dream | 1 | 1.5 | 33 | 35 | 95 |
+| song-model/voice-only-ace-step-1-5-turbo-take-1-4-bar-hook-on-the-g | 1 | 1.4 | 30 | 32 | 96 |
+| song-model/voice-only-ace-step-1-5-turbo-take-1-whole-20-s-separate | 1 | 1.3 | 29 | 31 | 97 |
+| built-voice/first-attempt | 1 | 1.3 | 3 | 4 | 81 |
+| reskinned/nsf-f1-control-vocoder-only | 1 | 1.2 | 15 | 16 | 95 |
+| reskinned/skin-test-grid-hook-as-f3-clean-seed |  | 4.7 | 77 | 95 | 80 |
+| steering/in-a-house-beat-voice-in-front-and-through-the-vocal-cha |  | 3.4 | 47 | 52 | 91 |
+| steering/in-a-house-beat-voice-in-front |  | 3.2 | 51 | 55 | 92 |
 
-against the person's 8 ratings: rank agreement +0.47 (1 = same order); 16 of 23 pairs they rated differently are in their order; off by 0.7 stars on average
-  ! disagrees: neural-singer/diffsinger-chiaki-low-life-is-but-a-dream: the person 1, the judge 2.3 (the judge is too kind)
-  ! disagrees: reskinned/nsf-f1-control-vocoder-only: the person 1, the judge 2.2 (the judge is too kind)
-  ! disagrees: neural-singer/diffsinger-chiaki-stack: the person 3, the judge 2.1 (the judge is too harsh)
+against the person's ears (51 ratings at training): a whole approach held out: rank agreement +0.41, off by 1.0 stars: NOT good enough to rank a kind of voice the person has not rated yet: trust it only to sort the clearly bad from the rest.
+  one take held out: rank agreement +0.73, off by 0.7 stars: ranks new takes of approaches it knows usefully. (1 = the person's order exactly, 0 = no better than chance)
+  by approach, held out (takes, the person's average, the judge's): ace-step 4, 1.5, 4.4; built 2, 1.5, 1.9; diffsinger 18, 3.4, 4.1; own-model 2, 2.5, 3.0; real 2, 5.0, 4.8; seed-vc 9, 3.2, 3.9; soulx 2, 2.0, 3.7; vocoder 6, 4.3, 4.4; voices 6, 3.3, 2.8
+  ! disagrees: neural-singer/diffsinger-chiaki-low-life-is-but-a-dream: the person 1, the judge 5.0 (the judge is too kind)
+  ! disagrees: song-model/voice-only-ace-step-1-5-turbo-take-1-4-bar-hook-on-the-g: the person 1, the judge 4.9 (the judge is too kind)
+  ! disagrees: song-model/voice-only-ace-step-1-5-turbo-take-1-whole-20-s-separate: the person 1, the judge 4.6 (the judge is too kind)
+  ! disagrees: song-model/ace-step-1-5-turbo-raw-output-female-a-cappella-prompt-t: the person 2, the judge 4.3 (the judge is too kind)
+forecasts written down before the person rated the take: 32. First verdicts: rank agreement +0.20, off by 1.1 stars. Last verdict before the rating: +0.20, off by 1.1.
+  biggest forecast miss: reskinned/seed-m1-low: forecast 4.5, the person 2
+  biggest forecast miss: voices/wren-soft-breathy-indie-voice: forecast 1.6, the person 4
+  biggest forecast miss: voices/gloria-powerful-gospel-belter: forecast 1.6, the person 4
+  biggest forecast miss: steering/same-words-a-different-melody: forecast 1.8, the person 4
+
+<!-- progress -->
+<!-- /progress -->
 
 ## Outside judges (pretrained models)
 
-huggingface.co is blocked on this connection and hf-mirror.com only redirects to it. GitHub, download.pytorch.org and dl.fbaipublicfiles.com work. Weights are in `models/judge/ext/` and `models/judge/torch/`; sources cloned to `models/judge/dl/*-src`. Downloads resume with `models/judge/dl/get.sh < urls.txt`.
+Tried on a first set of files (real singers, built voice, DiffSinger, vocoder control, `say`, sawtooth, text-to-speech):
 
-| judge | weights | state |
+| judge | result | keep? |
 |---|---|---|
-| audiobox-aesthetics (Meta) | `ext/audiobox.pt` 415 MB | downloaded, not yet run |
-| SQUIM subjective and objective (torchaudio) | `torch/hub/checkpoints/squim_*.pth` | downloaded, not yet run |
-| AASIST anti-spoofing (ASVspoof 2019) | `ext/AASIST.pth` | downloaded, not yet run |
-| NISQA and NISQA-TTS naturalness | `ext/nisqa*.tar` | downloaded, not yet run |
-| UTMOS22 strong (tarepan/SpeechMOS) | downloading | |
-| SingMOS (singing MOS, wav2vec2) | downloading; needs s3prl and its upstream checkpoint, which lives on huggingface.co | may not be possible offline |
-| WavLM base+ embeddings, distance to real singers | downloading | |
+| audiobox-aesthetics (Meta), `models/judge/ext/audiobox.pt` | content enjoyment: real 6.0-7.0; built 5.6-6.4; a DiffSinger take the person gave 3: 6.6, one they gave 1: 4.5; sawtooth 3.4. Production quality useless (all 7-8). 0.2 s a file | maybe: test against all ratings |
+| AASIST anti-spoofing (ASVspoof 2019), `models/judge/ext/AASIST.pth` | real -3.3 to +2.6; built -6.6 to -10.9; DiffSinger -5.6 to -12; sawtooth -23.6; but text-to-speech +7.5 (passes) | maybe: separates real from sung fakes, does not follow the person inside the fakes |
+| SQUIM subjective MOS (torchaudio) | built 4.5, real 2.4 to 4.5 | no |
+| NISQA, NISQA-TTS | weights in `models/judge/ext/`, needs pandas (install was blocked by the network) | not run |
+| UTMOS, SingMOS (CALMOS), WavLM, MERT, wav2vec2 deepfake detectors | `models/judge/dl/hf.py` downloads them to `models/judge/hf/` when huggingface.co answers | not run |
+
+The scratch scripts that ran these were lost in a restart; the hooks in `tools/judge.py` are `EXTERNAL` and `ext()` (calibration in `models/judge/ext.json`). None is wired in yet.
 
 ## Next steps
 
-1. Run each outside judge on real singers, built voice, neural takes and the rated takes; keep those that separate real from built and agree with the person; print them beside the discriminator (the hooks are `EXTERNAL` and `ext()` in `tools/judge.py`, calibration in `models/judge/ext.json`).
-2. Add real singing from another corpus as a test of "human or this room".
-3. Retrain (`judge.py train`) whenever ratings arrive; read the forecast line.
+1. `judge.py progress` for the own model (in progress).
+2. Test the outside judges against all ratings (rank agreement, approach held out); wire in the ones that beat +0.41. The best candidates are embeddings (WavLM, MERT) fed to the ears model and SingMOS.
+3. More real singing from other corpora in `models/judge/data/real/CORPUS/SINGER__name.wav`, then `train`.
+4. After every batch of ratings: `train`, `auditions`, and read the forecast line.

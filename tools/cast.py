@@ -5,6 +5,8 @@ cast.py fetch [SOURCE ...] [per=N]             real voices from open recordings 
 cast.py add NAME FILE ["description"] [sex=..] [kind=speech|singing] [text="what is said"]   any clean recording becomes a voice (the best 5 to 15 s are cut out)
 cast.py blend NEW A:0.6 B:0.4 [C:w ...] [n=4]  a new singer between existing ones (mixed as speaker embeddings, then spoken again by a cloning model)
 cast.py invent NAME [female|male] [seed=N]     a new voice nobody described: a random mix of two or three cast voices of that sex
+cast.py singers [per=18] [NAME ...]            measure every real singer the studio has audio for (singers/, models/own/data/**) into cast/singers.json; `singers list [WORDS]` shows the table
+cast.py shift NAME GUIDE.wav                   how many semitones to move a guide vocal so it sits where this voice would sing
 cast.py list [WORDS]   show NAME   pick "breathy soprano for a sad melodic drop" [n=5]   compare [NAME ...]   measure FILE   ref NAME   remove NAME   setup
 
 A voice is a folder: ref.wav (44.1 kHz mono, 5 to 15 s, dry), ref.native.wav (the rate it was made or recorded at), embed.npy (speaker embedding), voice.json (description, how it was made, what was measured).
@@ -123,10 +125,11 @@ def sung(f0, v):
 
 def clean(x, e, v, top, peak, out):
     """Is this safe to clone? Noise floor against the voice, clipping, and how long the sound hangs after the voice stops (the room)."""
-    why = []; floor = float(np.percentile(e, 3)); voice = float(db(np.mean(10 ** (e[v] / 10)))); snr = voice - floor
+    why = []; q = np.sort(np.lib.stride_tricks.sliding_window_view(e, 5), 1)[:, 2] if len(e) > 8 else e  # the quietest 50 ms anywhere: breaths and word tails between phrases are not the background
+    floor = float(q.min()) + 1.5; voice = float(db(np.mean(10 ** (e[v] / 10)))); snr = voice - floor
     flat = np.abs(x) >= peak * .999; clip = float(np.mean(flat[1:] & flat[:-1])) if peak > .97 else 0.
     # the room: after the voice stops, how long until the level has dropped 25 dB. A dry voice does it in well under 100 ms.
-    hi = top - 8; lo = top - 33; d = []; i = 6 if floor < lo - 3 else len(e)  # with a floor that high the fall cannot be seen
+    hi = top - 8; lo = max(top - 33, floor + 5); k = 25 / max(hi - lo, 1e-3); d = []; i = 6 if hi - lo >= 12 else len(e)  # over a high floor a shorter fall is timed and scaled to 25 dB; under 12 dB it cannot be seen
     while i < len(e) - 2:
         if e[i] < hi and (e[i - 6:i] >= hi).all():  # an ending after at least 60 ms of sound
             j = i; ok = True
@@ -134,11 +137,11 @@ def clean(x, e, v, top, peak, out):
                 if e[j] >= hi + 2 or j - i > 60: ok = e[j] < hi + 2; break
                 j += 1
             if j >= len(e): ok = False
-            if ok: d.append((j - i) * 10 if e[min(j, len(e) - 1)] <= lo else 600)
+            if ok: d.append((j - i) * 10 * k if e[min(j, len(e) - 1)] <= lo else 600)
             i = j
         i += 1
     d.sort(); decay = float(d[1] if len(d) >= 4 else d[0]) if d else None  # a room sets the fastest any ending can fall, so the quickest endings show it (second quickest, against a fluke)
-    if snr < 30: why.append(f"noisy: the voice is only {snr:.0f} dB above the background")
+    if snr < 25: why.append(f"noisy: the voice is only {snr:.0f} dB above the background")
     if clip > 1e-4: why.append(f"clipped: {clip * 100:.2f}% of samples are flat at the top")
     if decay is not None and decay > 180: why.append(f"reverberant: sound hangs {decay:.0f} ms after the voice stops")
     if out["pitch"]["jumps"] > .08: why.append("unsteady: the pitch breaks or jumps in more than 8% of voiced steps")
@@ -230,8 +233,8 @@ def traits(m, sex, norm=None):
     z = lambda v, k: float(np.clip((v - n[k][0]) / n[k][1], -3, 3)); t, h, s = z(m["brightness"]["tilt_db"], "tilt"), z(m["breathiness"]["hnr_db"], "hnr"), z(m["breathiness"]["h1h2_db"], "h1h2")
     return dict(bright=t, breathy=(s - .5 * h - .5 * t) / 1.22, rough=(-h - s) / 1.41, power=(t - s) / 1.41, clear=h, nasal=z(m["nasality_db"], "nas") if m.get("nasality_db") is not None else 0.)
 
-def tone(m, sex):
-    t = traits(m, sex); o = []
+def tone(m, sex, norm=None):
+    t = traits(m, sex, norm); o = []
     o.append("very bright" if t["bright"] > 1.4 else "bright" if t["bright"] > .6 else "dark" if t["bright"] < -1.3 else "warm" if t["bright"] < -.6 else "even")
     if t["breathy"] > 1.3: o.append("very breathy")
     elif t["breathy"] > .6: o.append("breathy")
@@ -534,6 +537,13 @@ def pick(text, n=5):
     for s, v, why in R[:n]: say(f"  {s:+5.1f}  {line(v)[:118]}\n         because: {', '.join(why) or 'nearest overall'}")
     return [(s, v["name"]) for s, v, _ in R]
 
+def shift(name, guide):
+    """How many semitones to move a guide vocal so it sits where this voice would sing it. A reference that talks is pitched under where the same person sings:
+    about 4 semitones for the lively delivery of a designed voice, about 7 for plain talking, none for a sung reference."""
+    v = get(name); x, sr = load(guide); g = measure(x, sr, "singing"); d = v["measured"].get("delivery"); up = dict(lively=4, plain=7).get(d, 0); t = v["measured"]["pitch"]["median_hz"] * 2 ** (up / 12)
+    n = round(st(t, g["pitch"]["median_hz"])); n = 0 if abs(n) <= 2 else n
+    say(f"{name} {'talks' if d != 'sung' else 'sings'} around {v['measured']['pitch']['median']}, so would sing around {note(t)}; the guide sits around {g['pitch']['median']} ({g['pitch']['low']} to {g['pitch']['high']}): shift {n:+d} semitones" + (f" (or {12 * round(n / 12):+d} to keep the key's octave)" if abs(n) >= 5 and n % 12 else "")); return n
+
 def setup():
     """Build the cast's own environment and fetch the speaker model."""
     if not os.path.exists(PY): subprocess.run(["uv", "venv", f"{HOME}/.venv", "--python", "3.12"], check=True)
@@ -662,12 +672,111 @@ def fetch(which, per=0):
         say(f"== {s}: {SOURCES[s].__doc__.split(':')[1].strip()[:90]}"); SOURCES[s](per)
 
 
+# ---------------------------------------------------------------- the real singers the studio has audio for (what the own model learns its voices from)
+DATA = f"{ROOT}/models/own/data"; SINGERS = f"{CAST}/singers.json"
+def corpora():
+    """Every real singer with audio on this computer: {name: dict(corpus, sex, part, language, names, files=[(path, tag)])}. The name is the one tools/own.py knows the singer by."""
+    S = {}
+    def one(k, **d): return S.setdefault(k, dict(dict(corpus=None, sex=None, part=None, language=None, names=[k], files=[]), **d))
+    for p in sorted(glob.glob(f"{ROOT}/singers/*.wav")):  # VocalSet excerpts kept by sing.py: one straight and one vibrato take of a round
+        m = re.fullmatch(r"([fm])(\d+)(v?)", os.path.basename(p)[:-4])
+        if m: w = "female" if m[1] == "f" else "male"; one(m[1] + m[2], corpus="VocalSet", sex=w, language="English", names=[m[1] + m[2], w + m[2]])["files"].append((p, "vibrato" if m[3] else "straight"))
+    for p in sorted(glob.glob(f"{DATA}/vocalset/**/*.wav", recursive=True)):  # the whole of VocalSet, when it is unpacked there
+        m = re.search(r"(female|male)(\d+)", p)
+        if m: r = p.split(m[0], 1)[1].strip("/").split("/"); one(m[1][0] + m[2], corpus="VocalSet", sex=m[1], language="English", names=[m[1][0] + m[2], m[0]])["files"].append((p, "/".join(r[:-1]) or "sung"))
+    for d in sorted(glob.glob(f"{DATA}/gts/*/*/")):  # GTSinger: LANGUAGE/SINGER/TECHNIQUE/SONG/GROUP/NNNN.wav
+        k = os.path.basename(d[:-1]); part = re.search(r"(Alto|Tenor|Soprano|Bass|Baritone|Mezzo)", k); e = one(k, corpus="GTSinger", language=os.path.basename(os.path.dirname(d[:-1])), part=part[1].lower() if part else None, sex=("female" if part[1] in ("Alto", "Soprano", "Mezzo") else "male") if part else None)
+        for p in sorted(glob.glob(f"{d}**/*.wav", recursive=True)): r = p[len(d):].split("/"); e["files"].append((p, r[-2] if len(r) >= 2 else "sung"))
+    for d in sorted(glob.glob(f"{DATA}/*/*/")):  # any other corpus put beside them: CORPUS/SINGER/**.wav (own.py's data/extra/SINGER is one)
+        c = d[:-1].split("/")[-2]
+        if c in ("dl", "feat", "gts", "vocalset"): continue
+        f = sorted(glob.glob(f"{d}**/*.wav", recursive=True))
+        if f: one(os.path.basename(d[:-1]), corpus=c)["files"] += [(p, "sung") for p in f]
+    return S
+
+def labels():
+    """What GTSinger's own metadata says about each clip (emotion, pace, range), by wav path."""
+    L = {}
+    for f in glob.glob(f"{DATA}/dl/gts_*_meta.json") + glob.glob(f"{DATA}/gts/*/metadata.json"):
+        try:
+            for it in json.load(open(f)): L[it.get("wav_fn", "")] = {k: it[k] for k in ("emotion", "pace", "range", "singing_method") if it.get(k)}
+        except Exception: pass
+    return L
+
+def singers(per=18, only=None, quiet=False):
+    """Measure a spread of clips of every real singer and save cast/singers.json: range, brightness, breathiness, sex, and what the corpus says (voice part, language, techniques).
+    Clip measurements are kept in cast/singers.cache.json, so a second run only measures what is new."""
+    os.makedirs(CAST, exist_ok=True); cp = f"{CAST}/singers.cache.json"; C = json.load(open(cp)) if os.path.exists(cp) else {}; S = corpora(); L = labels(); out = {}; E = {}
+    for k, s in S.items():
+        if only and k not in only: continue
+        G = {}
+        for p, t in s["files"]:
+            if os.path.getsize(p) > 250_000: G.setdefault(t, []).append(p)
+        speech = [t for t in G if "Speech" in t]; sung = [t for t in G if t not in speech]; chosen = []
+        for tags, n in ((sung, per), (speech, 3)):  # the same number from every technique, evenly spaced through its files
+            q = max(1, -(-n // max(1, len(tags))))
+            for t in tags: f = G[t]; chosen += [(f[int(i * len(f) / q)], t) for i in range(min(q, len(f)))]
+        M = []
+        for p, t in chosen:
+            key = f"{os.path.relpath(p, ROOT)}|{os.path.getsize(p)}"
+            if key not in C:
+                x, sr = load(p); x = x[:15 * sr]; m = measure(x, sr, "speech" if t in speech else "singing"); e = embed(x, sr) if "pitch" in m else None
+                C[key] = dict(m, embed=None if e is None else [round(float(v), 4) for v in e]); json.dump(C, open(cp + ".tmp", "w")); os.replace(cp + ".tmp", cp)
+            if "pitch" in C[key]: M.append((p, t, C[key]))
+        A = [m for _, t, m in M if t not in speech]; B = [m for _, t, m in M if t in speech]
+        if not A: continue
+        med = lambda f, a=None: round(float(np.median([f(m) for m in (a or A) if f(m) is not None])), 1)
+        lo, hi, mid = float(np.percentile([m["pitch"]["low_hz"] for m in A], 10)), float(np.percentile([m["pitch"]["high_hz"] for m in A], 90)), float(np.exp(np.median(np.log([m["pitch"]["median_hz"] for m in A]))))
+        V = np.array([m["embed"] for m in A if m.get("embed")]); c = V.mean(0) / (np.linalg.norm(V.mean(0)) + 1e-9) if len(V) else None; E[k] = c
+        ok = [(p, m) for p, t, m in M if t not in speech and m["clean"]["ok"] and "Control" in t + "Controlstraight"[:7 * (t == "straight")]] or [(p, m) for p, t, m in M if t not in speech and m["clean"]["ok"]]
+        ms = dict(clips=len(A), kind="singing", pitch=dict(median_hz=round(mid, 1), median=note(mid), low=note(lo), high=note(hi), low_hz=round(lo, 1), high_hz=round(hi, 1), range_st=round(st(hi, lo), 1)),
+                  brightness=dict(tilt_db=med(lambda m: m["brightness"]["tilt_db"]), centroid_hz=med(lambda m: m["brightness"]["centroid_hz"])), breathiness=dict(hnr_db=med(lambda m: m["breathiness"]["hnr_db"]), h1h2_db=med(lambda m: m["breathiness"]["h1h2_db"])),
+                  nasality_db=med(lambda m: m["nasality_db"]) if any(m["nasality_db"] is not None for m in A) else None,
+                  clean=dict(ok=bool(ok), share_ok=round(float(np.mean([m["clean"]["ok"] for m in A])), 2), snr_db=med(lambda m: m["clean"]["snr_db"]), decay_ms=med(lambda m: m["clean"]["decay_ms"]) if any(m["clean"]["decay_ms"] is not None for m in A) else None),
+                  same=round(float(np.mean(V @ c)), 2) if len(V) > 1 else None)
+        st_ = {}
+        for t in sorted({t for _, t, _ in M}):
+            a = [m for _, q, m in M if q == t]; st_[t] = dict(n=len(a), files=len(G[t]), median=note(float(np.median([m["pitch"]["median_hz"] for m in a]))), tilt_db=med(lambda m: m["brightness"]["tilt_db"], a), hnr_db=med(lambda m: m["breathiness"]["hnr_db"], a), h1h2_db=med(lambda m: m["breathiness"]["h1h2_db"], a))
+        lab = {}
+        for p, _ in s["files"]:
+            for q, v in L.get(p.split("/gts/")[-1], {}).items(): lab.setdefault(q, {}); lab[q][v] = lab[q].get(v, 0) + 1
+        sec = sum(os.path.getsize(p) for p, _ in s["files"]) / max(1, os.path.getsize(M[0][0])) * M[0][2]["seconds"] if M[0][2]["seconds"] < 15 else None  # a guess from file sizes
+        out[k] = dict(name=k, names=s["names"], corpus=s["corpus"], sex=s["sex"] or ("female" if mid > 262 else "male"), sex_from="corpus" if s["sex"] else "pitch", part=s["part"], language=s["language"], age=None, accent=None,
+                      audio=dict(files=len(s["files"]), minutes=round(sec / 60, 1) if sec else None), measured=ms, speech=dict(median=note(float(np.median([m["pitch"]["median_hz"] for m in B]))), median_hz=med(lambda m: m["pitch"]["median_hz"], B)) if B else None,
+                      styles=st_, labels=lab, ref=os.path.relpath(max(ok, key=lambda q: q[1]["seconds"])[0], ROOT) if ok else None)
+        if not quiet: say(f"  measured {k}: {len(A)} sung clips" + (f", {len(B)} spoken" if B else ""))
+    if only and os.path.exists(SINGERS): out = dict(json.load(open(SINGERS))["singers"], **out)
+    N = {}  # the yardstick: what these real singers measure, by sex
+    for sx in ("female", "male"):
+        a = np.array([[v["measured"]["brightness"]["tilt_db"], v["measured"]["breathiness"]["hnr_db"], v["measured"]["breathiness"]["h1h2_db"], v["measured"]["nasality_db"] if v["measured"]["nasality_db"] is not None else np.nan] for v in out.values() if v["sex"] == sx], float)
+        if len(a) >= 3: m_ = np.nanmedian(a, 0); sp = np.maximum(1.4826 * np.nanmedian(np.abs(a - m_), 0), [1.5, 1.5, 1.5, 2.]); N[sx] = {q: (round(float(m_[i]), 1), round(float(sp[i]), 1)) for i, q in enumerate(("tilt", "hnr", "h1h2", "nas"))}
+    norm = dict(NORM, singing=dict(NORM["singing"], **N))
+    for k, v in out.items():
+        pos = place(v["measured"]["pitch"]["median_hz"], "singing"); v["place"] = round(pos, 2); v["register"] = v["part"] or regname(pos, v["sex"]); v["register_from"] = "corpus" if v["part"] else "pitch"; v["tone"] = tone(v["measured"], v["sex"], norm)
+        v["description"] = " ".join(q for q in [v["corpus"], v["sex"], v["part"] or "", "singer,", v["language"] or "", "; sings " + ", ".join(t.replace("_Group", "").replace("_", " ").lower() for t in v["styles"] if "Speech" not in t)] if q)
+    json.dump(dict(made=time.strftime("%Y-%m-%d %H:%M"), how="cast.py singers: clips measured with cast.measure, medians over clips; range is the 10th percentile of clip lows to the 90th of clip highs", norms=N, singers=out), open(SINGERS, "w"), indent=1, ensure_ascii=False)
+    if E: np.savez(f"{CAST}/singers.npz", names=np.array([k for k in E if E[k] is not None]), embed=np.array([E[k] for k in E if E[k] is not None], np.float32))
+    if not quiet: singers_table()
+    return out
+
+def singer_line(v):
+    p = v["measured"]["pitch"]; b = v["measured"]["brightness"]; h = v["measured"]["breathiness"]
+    return f"{v['name']:13s} {v['corpus'][:9]:9s} {v['sex'][0]} {(v['part'] or '-'):8s} {(v['language'] or '')[:7]:7s} {p['median']:>4s} ({p['low']}-{p['high']}, {p['range_st']:.0f} st)  tilt {b['tilt_db']:6.1f}  hnr {h['hnr_db']:5.1f}  h1h2 {h['h1h2_db']:5.1f}  {', '.join(v['tone']):26s} {len(v['styles'])} styles, {v['audio']['files']} files"
+
+def singers_table(words_=()):
+    if not os.path.exists(SINGERS): raise SystemExit("no singer table yet: run `cast.py singers`")
+    J = json.load(open(SINGERS)); say(f"{len(J['singers'])} real singers (measured {J['made']}); tone words are against the other singers of the same sex")
+    for k, v in J["singers"].items():
+        if all(q.lower() in json.dumps(v).lower() for q in words_): say(singer_line(v))
+
+
 def opts(a):
     """Split command words into plain ones and key=value ones."""
     k = dict(q.split("=", 1) for q in a if re.match(r"^[a-z_]+=", q)); return [q for q in a if not re.match(r"^[a-z_]+=", q)], k
 
 def main(a):
     cmd, (p, k) = (a[0] if a else "list"), opts(a[1:]); num = lambda key, d, f=int: f(k[key]) if key in k else d
+    if cmd in ("design", "audition", "blend", "invent", "fetch", "singers", "remeasure", "add"): os.nice(10)  # the person is listening on this machine: computing waits for audio
     if cmd == "measure":
         for q in p: x, sr = load(q); say(q, json.dumps(measure(x, sr), indent=1))
     elif cmd == "design":
@@ -685,6 +794,10 @@ def main(a):
     elif cmd == "norms": say(json.dumps(norms()))
     elif cmd == "remeasure": remeasure(p); main(["list"])
     elif cmd == "remove": [shutil.rmtree(f"{CAST}/{q}") for q in p if get(q)]
+    elif cmd == "shift": shift(p[0], p[1])
+    elif cmd == "singers":
+        if p[:1] == ["list"] or (p and "per" not in k and os.path.exists(SINGERS) and p[0] not in corpora()): singers_table([q for q in p if q != "list"])
+        else: singers(num("per", 18), p or None)
     elif cmd == "setup": setup()
     elif cmd == "fetch": fetch(p, num("per", 0))
     elif cmd == "sources": [say(f"{q:10s} {f.__doc__}") for q, f in SOURCES.items()]

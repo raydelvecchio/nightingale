@@ -7,17 +7,36 @@ Working notes, newest state first. A fresh agent can continue from this file alo
 Every zero-shot singing route (`tools/skin.py` Seed-VC, `tools/neural.py` SoulX-Singer, `tools/own.py`) needs a reference voice: a few clean, dry seconds that say who is singing.
 `tools/cast.py` makes and manages them. A voice is a folder `cast/NAME/` (gitignored): `ref.wav` (44.1 kHz mono), `ref.native.wav` (the rate it was made at), `embed.npy` (CAM++ speaker embedding), `voice.json` (description, how it was made, measurements).
 
-## State (2026-12-27, 22:40)
+## State (2026-12-27, 23:35)
 
-All commands exist in `tools/cast.py` (`python tools/cast.py ...`; it re-executes itself under `models/cast/.venv/bin/python`). Tested so far: measure, design, list, ref, fetch vocalset. Written but not yet run end to end: fetch ears, fetch gtsinger (running in the background now), blend, invent, pick, show, compare, norms, remeasure, add, setup.
+**Priority now (from the person): everything goes behind the studio's own singing model (`tools/own.py`). No more heavy generation from the cast (no TTS batches, no re-skins) until told otherwise; every job that computes runs under `nice -n 10`.** The cast's job for that model: `cast.py singers` (a measured, describable index of every real singer the studio has audio for, saved as `cast/singers.json`) and `cast.py pick "description"` ranking those singers. See "Next steps".
 
-- `measure FILE`: pitch (librosa pyin: median, 5th to 95th percentile, movement), brightness (spectral tilt 2-8 kHz against 80 Hz-2 kHz, centroid, air), breathiness (harmonics-to-noise by autocorrelation, H1-H2), nasality proxy, loudness (BS.1770), and a clean-enough-to-clone verdict (noise floor, clipping, how long sound hangs after the voice stops). Checked on synthetic cases: added noise is read back within 2 dB; a dry voice falls 25 dB in 40-60 ms, with reverb (RT60 0.4 s and up) 240 ms and more, refused above 180 ms; noise floor refused under 30 dB.
+All commands exist in `tools/cast.py` (`python tools/cast.py ...`; it re-executes itself under `models/cast/.venv/bin/python`). Tested: measure, design, list, ref, fetch vocalset, blend, shift. Written but not yet run end to end: fetch ears / gtsinger (stopped; see below), invent, pick, show, compare, norms, remeasure, add, setup.
+
+- `measure FILE`: pitch (librosa pyin: median, 5th to 95th percentile, movement), brightness (spectral tilt 2-8 kHz against 80 Hz-2 kHz, centroid, air), breathiness (harmonics-to-noise by autocorrelation, H1-H2), nasality proxy, loudness (BS.1770), and a clean-enough-to-clone verdict: noise floor (the quietest 50 ms against the mean voiced level; added white noise at 40/30/25 dB is read back as 40.2/30.1/25.2), clipping, and the room (how long the level takes to fall 25 dB after the voice stops: dry 30-60 ms, RT60 0.4 s about 130-160 ms, RT60 0.8 s 230 ms and more). Refused: floor under 25 dB, fall over 180 ms, clipping over 0.01%.
+  The floor limit is 25 dB because EARS, an anechoic corpus, measures 26 to 29 dB by this definition (it was recorded at low gain); a 30 dB limit refused nearly all of it.
 - `design NAME "description" [n=6] [lang=english] [seed=0]`: Qwen3-TTS VoiceDesign (MLX, 8-bit, from the Hugging Face cache, offline) speaks a sung-friendly line; each take is tidied, measured, transcribed by Whisper (garbled takes refused), checked for one steady speaker (embedding of first half against second half), scored against what the description asks for (register, bright, breathy, rough, power), and the best clean take is kept. Stops early once two clean takes answer the description.
 - `audition "description" [n=4]` then `keep SLUG NUMBER NAME`: several different options for one description (clean takes furthest apart as speakers), in `cast/_auditions/SLUG/`.
 - `fetch [vocalset|ears|gtsinger] [per=N]`: real voices; `add NAME FILE "description"`: any recording. Both cut the best 6 to 13 s and refuse noisy or reverberant material.
-- `blend NEW A:0.6 B:0.4`, `invent NAME [female|male]`: mix speaker embeddings of the cloning model and speak the line again.
+- `blend NEW A:0.6 B:0.4`, `invent NAME [female|male]`: mix speaker embeddings of the cloning model and speak the line again (tested, see below).
+- `shift NAME GUIDE.wav`: semitones to move a guide vocal so it sits where the voice would sing (a talking reference is pitched under the same person's singing: +4 for a designed voice's lively delivery, +7 for plain talking).
 - `list [WORDS]`, `show NAME`, `pick "description"`, `compare [NAMES]`, `norms`, `remeasure`, `ref NAME`, `remove NAME`, `setup`.
 - Speaker embedding: CAM++ (`models/cast/spk/campplus.onnx`, the same model Seed-VC uses for timbre), features computed in numpy. Same singer in two takes: cosine 0.75; different people: 0.1 to 0.5.
+
+## Blending works (tested)
+
+`blend` mixes the cloning model's own speaker vectors (Qwen3-TTS Base, reference without transcript = embedding-only mode) and speaks the line as the mix; the check uses a different model (CAM++).
+
+| blend | like gloria | like bruno | median pitch |
+| --- | --- | --- | --- |
+| gloria alone (reference) | 1.00 | 0.32 | G4 |
+| 100% gloria, re-spoken from the embedding | 0.84 to 0.90 | | C#4 to F4 |
+| 80% gloria + 20% bruno | 0.86 | 0.54 | D4 |
+| 50% + 50% | 0.58 | 0.74 | A3 |
+| 20% + 80% | 0.43 | 0.92 | A2 |
+| bruno alone (reference) | 0.32 | 1.00 | G#2 |
+
+Identity survives the embedding-only clone (0.84 to 0.90, above the 0.75 of one person in two takes), and the mix moves smoothly from one voice to the other in both identity and pitch. The scale is not linear: at 50/50 the result is nearer the man. The test blends are in the cast as `t-gb-08`, `t-gb-05`, `t-gb-02` (remove them with `cast.py remove`). A blend of wren and poppy was cut off when generation was stopped.
 
 ## The cast so far
 
@@ -49,7 +68,16 @@ In `~/Downloads`: `cast - wren (soft breathy indie voice).wav`, `cast - bruno (d
 | wren on the hook | 0.63 | 0.30 | pixie/poppy 0.53 | "...don't play cold till the light" (0.80) | 94% | -15.0 -> -14.6 (-20.1) |
 
 Every output is closer to its own reference than to any other cast voice, and far closer than the guide was: the spoken references do carry over as singing timbres. Brightness follows the reference too (gloria's output is 9 dB brighter than the guide). The same person in two takes measures about 0.75, so 0.63 to 0.76 is "the same voice" by this model.
-Limits seen: the output keeps the guide's notes, so bruno (a bass who talks around G#2) singing the guide's B3 is his colour in a tenor range (a render with `--shift -12` is in the scratch folder, not yet judged). Words lost a little with gloria and wren (one word each). Not yet heard by the person.
+The person rated these (auditions page): spoken references wren, gloria, bruno 4 of 5 each ("didn't sing it, but voice is good"); singing the hook: wren 3 ("honestly quite good, just a little roboticy and skipping sometimes, peaking every now and then"), gloria 3 ("is she chinese lmao"), bruno 2 ("sounds like it's generated").
+
+What the measurements say about those remarks (each render compared with its guide in 10 ms steps):
+
+- The accent was the guide (chiaki, a multilingual voicebank). With a native-English guide (`tools/neural.py write` on a scratch copy of the hook with `# neural ana = azure`; the files are `sounds/castazure/hook-v1-1.wav`, `sounds/castleona/hook-v1-1.wav`, `sounds/casttiger/man-v1-1.wav`) Whisper hears every word in both re-skins ("Hold me close tonight, don't let go till the light"); with the chiaki guide it heard "don't flicker till the light" (gloria) and "don't play cold till the light" (wren).
+- "Skipping": in wren on the chiaki guide the output had no pitch for 410 ms where the guide holds the last note (8.74 to 9.15 s, the word "light" loses its tail), a 60 ms hole at 1.83 s and an 11 dB dip at 1.62 s. Gloria on the same guide had 8 dips of 14 to 43 dB and 11% of the sung time more than a semitone off the guide. On the azure guide: wren has no holes and no dips (level spread against the guide 2.6 dB, was 4.3); gloria has 5 short dips of 11 to 16 dB (30 to 60 ms each, at 2.30, 2.52, 3.17, 3.47, 7.45 s) and 2.8% off pitch.
+- "Peaking": no clipping. In gloria on chiaki two short bursts were 19 and 23 dB louder than the guide (5.87 and 6.30 s). Wren on chiaki had none over 7 dB; on azure it has one 30 ms burst 11 dB over the guide at 4.54 s. The outputs' peak over their own sung level is 13 dB, 3 dB more than the azure guide (10.4): the re-skin adds some short peaks.
+- Bruno: the man's line sits at E3 to C4 (median G#3) and bruno talks around G#2, so he would sing around C3: `cast.py shift bruno sounds/casttiger/man-v1-1.wav` says -8 semitones. That render (`skin.py render sounds/casttiger/man-v1-1.wav OUT.wav --voice cast/bruno/ref.wav --shift -8`) was not made: generation was stopped first. The earlier bruno render also had a 360 ms hole at 4.46 s.
+
+New listening files in `~/Downloads`: `cast - wren singing the hook (guide sung by azure).wav`, `cast - gloria singing the hook (guide sung by azure).wav` (like their references 0.63 and 0.78; nearest other cast voice 0.53 and 0.66).
 
 ## Setup that exists on this machine
 
@@ -76,8 +104,6 @@ Limits seen: the output keeps the guide's notes, so bruno (a bass who talks arou
 
 ## Next steps
 
-1. `fetch ears per=28` and `fetch gtsinger` were started in the background (log in the scratch folder; rerun the same commands, voices already in the cast are skipped). EARS file choice: the smallest `sentences_NN_regular.wav` of each speaker, first 40 s only.
-2. Run `python tools/cast.py norms`, paste the table into `NORM` in cast.py, then `python tools/cast.py remeasure` so tone words are judged against real voices.
-3. Redo marcus and rex with `design` (register now counts three times as much and each miss costs 1.5); add more designed voices for accents and ages.
-4. Test `blend` (first a 100% clone of one voice to see how well the embedding-only mode keeps identity, then 50/50 of a woman and a man, and 70/30), `invent`, `pick`, `compare`, `show`.
-5. Final: `compare` over the designed voices for the proof-of-difference table; copy three varied clips to `~/Downloads`.
+1. `cast.py singers`: scan `singers/*.wav` (VocalSet excerpts) and `models/own/data/gts/LANGUAGE/SINGER/**.wav` (GTSinger: 3 English singers there now; metadata in `models/own/data/dl/gts_*_meta.json` with emotion, pace, range and technique per clip), measure a spread of clips per singer, save `cast/singers.json` (+ mean speaker embeddings in `cast/singers.npz`), and make `pick` rank those singers and print a voice line in the own model's format (`mix=EN-Alto-1:.6,EN-Alto-2:.4 breath=1 tension=-.5`). Singer names must be the ones `tools/own.py` uses (the GTSinger folder name).
+2. When generation is allowed again: `fetch ears per=28` and `fetch gtsinger` (voices already in the cast are skipped), `norms` -> paste into `NORM` -> `remeasure`; redo marcus and rex; the bruno render at -8; more designed voices for accents and ages.
+3. Still untested: `invent`, `show`, `compare`, `add`, `setup`.
