@@ -892,7 +892,7 @@ def train(which="acoustic", steps=20000, B=16, T=256, lr=4e-4, only=None, name=N
                 try:
                     import shutil, subprocess
                     shutil.copy(f"{CK}/{name}.pt", f"{CK}/{name}-{step}.pt")
-                    subprocess.Popen(["nice", "-n", "10", PY, os.path.abspath(__file__), "snap", str(step)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(os.environ, **{f"OWN_{which.upper()}": name}))
+                    subprocess.Popen(["nice", "-n", "10", PY, os.path.abspath(__file__), "snap", "auto"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(os.environ, **{f"OWN_{which.upper()}": name}))
                 except Exception as e: say(f"# snapshot failed: {e}")
     save(); say(f"# done at step {step}")
 
@@ -945,7 +945,8 @@ def timeline(syl, durs, lead=.45, tail=.4):
     ev = []  # (start, end, phoneme, syllable index)
     for i, y in enumerate(syl):
         nx = syl[i + 1] if i + 1 < len(syl) and abs(syl[i + 1]["t"] - y["t"] - y["d"]) < .02 else None
-        on = [cd(c, "on", y["d"]) for c in y["on"]]; co = [max(.05, cd(c, "co", y["d"] if nx else max(y["d"], 1.))) for c in y["co"]]; nxo = sum(cd(c, "on", nx["d"]) for c in nx["on"]) if nx else 0
+        pv = syl[i - 1] if i and abs(syl[i - 1]["t"] + syl[i - 1]["d"] - y["t"]) < .02 else None  # consonants before a vowel are sung in the time of the syllable before: a long note after a short one must not take the short one's vowel
+        on = [cd(c, "on", min(y["d"], pv["d"]) if pv else y["d"]) for c in y["on"]]; co = [max(.05, cd(c, "co", y["d"] if nx else max(y["d"], 1.))) for c in y["co"]]; nxo = sum(cd(c, "on", min(nx["d"], y["d"])) for c in nx["on"]) if nx else 0
         room = y["d"] - sum(co) - nxo; q = 1.
         if room < .07: q = max(.5, (y["d"] - .07) / max(1e-3, sum(co) + nxo)); room = max(.045, y["d"] - (sum(co) + nxo) * q)  # a crowded syllable gives up vowel before it gives up consonants
         y["_q"] = q; qp = syl[i - 1].get("_q", 1.) if i and abs(syl[i - 1]["t"] + syl[i - 1]["d"] - y["t"]) < .02 else 1.
@@ -1028,6 +1029,7 @@ def _models():
     return _M
 
 
+VOWID = {PID[p] for p in VOWS}
 DURFIT = 2  # 2: consonants with few fast examples share the slope of the others (CH was kept at 134 ms at 128 BPM)
 def _durs():
     ck = _models().get("acoustic") or {}; d = ck.get("durs", {})
@@ -1073,6 +1075,10 @@ def rule_pitch(note, rng):
     return p + .25 * np.sin(2 * np.pi * 5.6 * t + rng.uniform(0, 6)) * np.clip(box((np.abs(np.diff(nf, prepend=nf[0])) < .1).astype(float), 41), 0, 1) ** 4
 
 
+# How far under the written note the first note of a phrase may still be, in semitones, at seconds after its vowel opens: on 214 first notes of the three
+# English studio singers 1 in 10 is deeper than this (and 1 in 10 is more than 0.6 above). The performance model at 20,000 steps drew scoops twice as deep
+# that lasted twice as long in its worst tenth (models/own/src/attack_test.py), which is what "the first note is off" was after the centring was repaired.
+ATTACK = ([0., .05, .1, .15, .2, .3, .4], [-1.9, -1.9, -1.35, -.9, -.62, -.62, -.5])
 def sing_pitch(tl, V, seed, own=None):
     """The written notes -> a pitch curve in semitones (midi), as this singer would move through them."""
     M = _models(); rng = np.random.default_rng(seed); note = tl["note"] + 12 * V["oct"] * (tl["note"] > 0)
@@ -1091,10 +1097,14 @@ def sing_pitch(tl, V, seed, own=None):
     # a sung note may wander, but must be the written note: `tune` pulls the settled part of each note toward it (0 = as sampled, 1 = centred exactly;
     # the slide into the note, the vibrato and the drift inside it stay), and nothing is allowed to sit more than a fifth of a semitone off
     b = np.flatnonzero(np.diff(note, prepend=-1e3, append=-1e3) != 0)  # the notes as written: a rest before a note is not part of it (it was, and first notes of phrases went uncorrected)
+    for a, z in zip(b[:-1], b[1:]):  # the first note of a phrase: the way up to it may be as deep and as long as 9 of 10 real ones are, not more (ATTACK)
+        if note[a] > 0 and (a == 0 or note[a - 1] <= 0) and V["tune"] > 0:
+            o = next((i for i in range(a, z) if tl["ph"][i] in VOWID), a); t = np.maximum(np.arange(a, z) - o, 0) / FPS; lo = np.interp(t, ATTACK[0], ATTACK[1]) - np.maximum(t - ATTACK[0][-1], 0) * 5
+            y[a:z] = np.clip(y[a:z], lo, .6 + np.maximum(t - ATTACK[0][-1], 0) * 5)
     for a, z in zip(b[:-1], b[1:]):
         if z - a >= 6 and note[a] > 0:
             m = np.median(y[a + (z - a) // 3:z]); ex = V["tune"] * m; r = m - ex; ex += r - np.clip(r, -.2, .2)
-            if ex: y[a:z] -= ex * np.clip(np.minimum((np.arange(z - a) + 1) / 5, 1), 0, 1)
+            if ex: y[a:z] -= ex * np.minimum((np.arange(z - a) + 1) / min(5, max(1, (z - a) // 4)), 1)
     return nf + y, C
 
 
@@ -1391,6 +1401,7 @@ def snap(tag, stage="net", dl=False):
     """Sing the test lines with the current checkpoints and log words, pitch, tone and weak consonants: the two lines of scores/first.txt, then scores/grid.txt
     (to sounds/grid-own). With dl=LABEL the grid hook and the first-line takes are also copied to ~/Downloads as 'own model - LABEL ... (N steps).wav'."""
     os.makedirs(f"{OWN}/renders", exist_ok=True); out = []; steps = (_models().get("acoustic") or {}).get("step", 0); D = os.path.expanduser("~/Downloads")
+    if tag == "stepauto": tag = f"step{steps}-perf{(_models().get('pitch') or {}).get('step', 0)}"  # named after both models: a snapshot made when the performance model reached 20,000 was read as the acoustic model's step
     for vn, line, words in FIRST:
         syl = phrase(line, 100); V = voice(vn); x, lead = perform(syl, V, 1, stage=stage); tl = timeline([dict(s_) for s_ in syl], _durs()); zt, weak, zc = measure(x, [(a + tl["lead"], z + tl["lead"], p) for a, z, p, _, _ in tl["seq"]], _main(V))
         x = polish(x); f = f"{OWN}/renders/{tag}-{vn}.wav"; sf.write(f, np.stack([x, x], 1), SR, subtype="PCM_24"); h = heard(x); c, ok, errs = pitch_check(x, syl, lead)

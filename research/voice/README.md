@@ -138,9 +138,26 @@ Each recording is analysed once into the picture of the sound, pitch (Praat auto
 | Version | Size | Trained | Heard as |
 | --- | --- | --- | --- |
 | 1 | 6.7 M acoustic, rule-based pitch | 15,000 steps on 3 to 7 hours as recordings arrived | 2 and 3 of 5 at 12,000 steps: "great direction, too soft and doesn't finish the consonants at the end of words", "way muddier" |
-| 2 | 10.75 M acoustic, 3.0 M performance | restarted from zero on 10 hours, running | not heard yet |
+| 2 | 10.75 M acoustic, 3.0 M performance | restarted from zero on 10 hours, now 13.4. Performance model finished at 20,000 steps; acoustic model running | not sent yet: at 7,000 steps it measures level with version 1 (table below) |
 
 Measured on version 1 at 12,000 steps on the 128 BPM hook: pitch within 4 to 8 cents of the score by construction. Words understood fell as the flow decoder was given more freedom: 61% from the smooth picture alone, 47% at the default, 37% further out. That trade is what version 2 is built to remove.
+
+### Scoreboard: where it stands against the bar
+
+The 128 BPM hook, default settings, average of three renders (`tools/judge.py sweep`). One render alone is noise: the same checkpoint gave 30% and 60% of the words four minutes apart.
+
+| Take | Words understood | Word endings found | Clear tone (harmonics over the gaps between them) |
+| --- | --- | --- | --- |
+| Version 2, 7,000 steps | 74% | 2 of 6 | 38 dB |
+| Version 2, 6,000 steps | 80% | 2.3 of 6 | 37 dB |
+| Version 1, 12,000 steps (rated 2) | 73% | 3 of 6 | 37 dB |
+| DiffSinger, same line (rated 4) | 100% | 4 of 6 | 45 dB |
+
+- **The dropped consonant is located.** In all 17 renders measured, the t that ends "tonight" before the rest is missing. The t of "light" is missing in 12 and the t of "don't" in 7. DiffSinger sings all three every time. The fault is the stop that ends a word before a pause, not consonants in general. Next: feed the model a real clip's own timings to learn whether it cannot draw the release or is being fed the wrong length.
+- **More decoder freedom still costs words:** 90 to 93% from the smooth picture alone, 74 to 80% at the default, 36 to 43% further out.
+- **The consonant-clarity control works backwards so far:** turned up, fewer words are understood.
+- **How far to trust it:** a word ending that is found is almost surely there. A missing one proves little for stops, which the detector finds only 4 times in 10 on a real singer, so counts are read against the DiffSinger row. The judge's 1 to 5 estimate is not used on this model: it gave the muddiest renders a 5.
+- A take goes to the listener when the three-render average beats version 1 on words, word endings and tone.
 
 ### Controls a score can set
 
@@ -171,7 +188,8 @@ Per voice, per take and per word: singer or a mix of singers, style and its amou
 1. The person listens on the auditions page and rates each take. Their words are recorded as they wrote them.
 2. Speech-to-text: are the words understood, and are the last consonants of words there?
 3. Pitch against the score, in cents. Syllable starts against the beat, in milliseconds.
-4. The trained judge and `tools/ear.py`, as hints only, until they have been shown to predict step 1.
+4. The trained judge and `tools/ear.py`, as hints only. Retrained on 82 ratings, the judge still cannot rank a new kind of voice: its frozen forecasts were within one star on 19 of 35 takes and on the right side of 4 on 17 of 35, a coin flip.
+5. For our own model, the scoreboard above: three-render averages of steps 2 and 3 against version 1 and the DiffSinger bar.
 
 ## Open questions
 

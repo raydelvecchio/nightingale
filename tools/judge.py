@@ -1,11 +1,15 @@
-"""The judge: does this voice sound like a person singing? Trained on real singers, on every version of the built voice, and on what the person said on the auditions page.
-judge.py FILE.wav [...] | rank FILES | why FILE | train [EXTRA_SYNTH.wav ...] | auditions | progress | sweep [same] [SOUND] [KEY=V1,V2 ...] [seeds=N] | calibrate | setup
+"""The judge: does this voice sound like a person singing? And the scoreboard for the studio's own singing model.
+judge.py FILE.wav [...] | rank FILES | why FILE | train [EXTRA_SYNTH.wav ...] | auditions | progress | sweep [same] [SOUND] [KEY=V1,V2 ...] [seeds=N] | codas | calibrate | setup
 stars: its guess at the person's 1 (a robot) to 5 (a person), learnt from their ratings; a take they rated shows their stars. Every run prints how well it has agreed with them, held out, and how its
 written-down forecasts did. Read that line before trusting a number: on a kind of voice they have not rated it is weak.
 score: "fools the judge", 100 x the chance over 1.5 s windows that a discriminator takes the voice for a real singer it never heard, times the chance that it lies where real singing lies at all.
 `train` renders fresh phrases with the current vocal.py and keeps every older render, so the judge only gets harder. `why` says what gives a file away, in which bands, rates and seconds.
-`auditions` scores every take on the auditions page and freezes its first verdict on each unrated one. `progress` is the scoreboard for the own model's checkpoints: words, word endings, pitch, timing, tone.
-Lives in its own environment (models/judge/.venv); `setup` builds it. One process, two threads, low priority unless JUDGE_JOBS says otherwise. Nothing is downloaded while judging."""
+`auditions` scores every take on the auditions page and freezes its first verdict on each unrated one.
+`progress`: one row for every render of the own model (tools/own.py): words heard, word endings, pitch, timing, tone and mud, and whether the newest beats the one before it.
+`sweep`: sings the hook with the own model's current checkpoint over a small grid of its render settings, three seeds each, and says which are best and whether the checkpoint beats the last one swept.
+`codas` teaches the word-ending classifier again. Tables go to research/voice/notes/judge.md, one line per new measurement to research/voice/LOG.md.
+Lives in its own environment (models/judge/.venv); `setup` builds it. Whatever is derived from recordings of real singers is kept under TEMPORARY/judge and goes when training ends.
+One process, two threads, low priority unless JUDGE_JOBS says otherwise. Nothing is downloaded while judging."""
 import glob, hashlib, json, os, pickle, re, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

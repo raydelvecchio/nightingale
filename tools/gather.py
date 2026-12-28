@@ -66,8 +66,9 @@ TEXT_EXT = {'txt', 'md', 'lrc', 'rtf'}
 # `all` runs the lanes side by side, each lane's sources one after another. The numbers add up to 4:
 # every host here answers slowly, so the lanes do not take speed from each other.
 LANES = [
-    ('voices', 2, ['ccmixter']),
+    ('voices', 1, ['ccmixter']),
     ('tracks', 1, ['jamendo']),
+    ('stems', 1, ['stems']),
 ]
 MINE = ('ccmixter', 'stems', 'jamendo', 'archive', 'fma', 'soundcloud', 'packs')   # record files this tool owns
 
@@ -132,6 +133,7 @@ HOST_RULES = {                     # host suffix: (connections at once, seconds 
     'ccmixter.org': (2, 0.6),
     'zenodo.org': (2, 0.5),
     'archive.org': (3, 0.4),
+    'huggingface.co': (3, 0.2),
     'cambridge-mt.com': (2, 0.6),
     'jamendo.com': (3, 0.4),
     'freemusicarchive.org': (2, 0.8),
@@ -261,8 +263,9 @@ def fetch(url, headers=None, timeout=90, tries=8, binary=False, empty_ok=False):
         _backoff(host, n - 1, err, 'listing')
 
 
-def download(url, dest, referer=None, max_bytes=None, headers=None, tries=40):
-    """Fetch url to dest through dest.part, continuing a half-fetched file. Returns bytes."""
+def download(url, dest, referer=None, max_bytes=None, headers=None, tries=40, span=None):
+    """Fetch url to dest through dest.part, continuing a half-fetched file. Returns (bytes, type).
+    span=(start, end) fetches only those bytes of the remote file (end not included)."""
     part = dest + '.part'
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     n = 0
@@ -273,12 +276,19 @@ def download(url, dest, referer=None, max_bytes=None, headers=None, tries=40):
         h = dict(headers or {})
         if referer:
             h['Referer'] = referer
-        if have:
+        if span:
+            if have >= span[1] - span[0]:
+                os.replace(part, dest)
+                return have, ''
+            h['Range'] = 'bytes=%d-%d' % (span[0] + have, span[1] - 1)
+        elif have:
             h['Range'] = 'bytes=%d-' % have
         host = host_for(url)
         try:
             with Slot(url):
                 with _open(url, h, 60) as r:
+                    if span and r.status != 206:
+                        raise Permanent('the host does not serve byte ranges')
                     if have and r.status != 206:
                         have = 0
                     length = r.headers.get('Content-Length')
@@ -1053,6 +1063,156 @@ def src_jamendo(args):
     return run_source('jamendo', jam_tasks(args), args, workers=JOB_CONNECTIONS)
 
 
+# ---------------------------------------------------------------- single files out of a remote zip
+
+class RemoteZip:
+    """A zip on a server (one file, or one zip cut into parts), read by byte ranges, so that
+    single members can be fetched without the whole archive. parts: [(url, size), ...]."""
+
+    def __init__(self, parts, cache_name):
+        self.parts = parts
+        self.total = sum(n for _, n in parts)
+        self.cache = os.path.join(CACHE, cache_name)
+
+    def segments(self, start, end):
+        out, base = [], 0
+        for url, n in self.parts:
+            a, b = max(start, base), min(end, base + n)
+            if a < b:
+                out.append((url, a - base, b - base))
+            base += n
+        return out
+
+    def read(self, start, n):
+        return b''.join(fetch(url, headers={'Range': 'bytes=%d-%d' % (a, b - 1)}, binary=True, timeout=180)
+                        for url, a, b in self.segments(start, start + n))
+
+    def entries(self):
+        if os.path.exists(self.cache):
+            with open(self.cache) as f:
+                return json.load(f)
+        n_tail = min(self.total, 70000)
+        tail = self.read(self.total - n_tail, n_tail)
+        i = tail.rfind(b'PK\x05\x06')
+        if i < 0:
+            raise Permanent('not a zip (no directory found)')
+        count, size, off = struct.unpack('<HII', tail[i + 10:i + 20])
+        j = tail.rfind(b'PK\x06\x07')
+        if j >= 0:
+            z = struct.unpack('<Q', tail[j + 8:j + 16])[0]
+            rec = tail[z - (self.total - n_tail):][:56] if z >= self.total - n_tail else self.read(z, 56)
+            count, size, off = struct.unpack('<QQQ', rec[32:56])
+        cd = self.read(off, size)
+        out, k = [], 0
+        while k + 46 <= len(cd) and cd[k:k + 4] == b'PK\x01\x02':
+            method, = struct.unpack('<H', cd[k + 10:k + 12])
+            crc, csize, usize, nlen, elen, clen = struct.unpack('<IIIHHH', cd[k + 16:k + 34])
+            hoff, = struct.unpack('<I', cd[k + 42:k + 46])
+            name = cd[k + 46:k + 46 + nlen].decode('utf-8', 'replace')
+            extra = cd[k + 46 + nlen:k + 46 + nlen + elen]
+            e = 0
+            while e + 4 <= len(extra):
+                eid, esz = struct.unpack('<HH', extra[e:e + 4])
+                if eid == 1:
+                    vals = extra[e + 4:e + 4 + esz]
+                    v = 0
+                    if usize == 0xFFFFFFFF:
+                        usize, = struct.unpack('<Q', vals[v:v + 8])
+                        v += 8
+                    if csize == 0xFFFFFFFF:
+                        csize, = struct.unpack('<Q', vals[v:v + 8])
+                        v += 8
+                    if hoff == 0xFFFFFFFF:
+                        hoff, = struct.unpack('<Q', vals[v:v + 8])
+                e += 4 + esz
+            if not name.endswith('/'):
+                out.append({'name': name, 'method': method, 'crc': crc, 'csize': csize, 'usize': usize, 'offset': hoff})
+            k += 46 + nlen + elen + clen
+        os.makedirs(os.path.dirname(self.cache), exist_ok=True)
+        with open(self.cache + '.tmp', 'w') as f:
+            json.dump(out, f)
+        os.replace(self.cache + '.tmp', self.cache)
+        return out
+
+    def get(self, e, dest):
+        """Fetch one member to dest and check it against the zip's own checksum."""
+        if e['method'] not in (0, 8):
+            raise Permanent('zip member packed with method %d' % e['method'])
+        head = self.read(e['offset'], 30)
+        if head[:4] != b'PK\x03\x04':
+            raise Permanent('zip member header not where the directory says')
+        nlen, elen = struct.unpack('<HH', head[26:30])
+        start = e['offset'] + 30 + nlen + elen
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        pieces = []
+        for i, (url, a, b) in enumerate(self.segments(start, start + e['csize'])):
+            piece = '%s.z%d' % (dest, i)
+            if not os.path.exists(piece):
+                download(url, piece, span=(a, b))
+            pieces.append(piece)
+        crc, z = 0, zlib.decompressobj(-15) if e['method'] == 8 else None
+        with open(dest + '.tmp', 'wb') as out:
+            for piece in pieces:
+                with open(piece, 'rb') as f:
+                    for block in iter(lambda: f.read(1 << 20), b''):
+                        data = z.decompress(block) if z else block
+                        crc = zlib.crc32(data, crc)
+                        out.write(data)
+            if z:
+                data = z.flush()
+                crc = zlib.crc32(data, crc)
+                out.write(data)
+        for piece in pieces:
+            os.remove(piece)
+        if crc & 0xFFFFFFFF != e['crc'] or os.path.getsize(dest + '.tmp') != e['usize']:
+            os.remove(dest + '.tmp')
+            raise Permanent('checksum of the zip member does not match')
+        os.replace(dest + '.tmp', dest)
+
+
+def hf_files(repo):
+    """[(path, size, url)] of a Hugging Face dataset repository (public ones need no account)."""
+    rows = json.loads(fetch('https://huggingface.co/api/datasets/%s/tree/main?recursive=true' % repo))
+    return [(r['path'], (r.get('lfs') or {}).get('size', r.get('size', 0)),
+             'https://huggingface.co/datasets/%s/resolve/main/%s' % (repo, urllib.parse.quote(r['path'])))
+            for r in rows if r.get('type') == 'file']
+
+
+# ---------------------------------------------------------------- stems: songs with the true voice as its own file
+
+MUSDB_REPO = 'SKirianov/musdb18hqaudios'     # the MUSDB18-HQ zip cut into 4 GB parts; the official host answers at 15 KB/s here
+MUSDB_PAGE = 'https://zenodo.org/records/3338373'
+
+
+def musdb_tasks(args):
+    parts = sorted((p, n, u) for p, n, u in hf_files(MUSDB_REPO) if p.startswith('musdb18hq_part_'))
+    rz = RemoteZip([(u, n) for _, n, u in parts], 'stems/musdb18hq.entries.json')
+    entries = [e for e in rz.entries() if e['name'].rsplit('/', 1)[-1] in ('vocals.wav', 'mixture.wav')]
+    # the test half first (the truth test for the separator), voice before mix
+    entries.sort(key=lambda e: ('/test/' not in '/' + e['name'], e['name'].rsplit('/', 1)[0], e['name'].endswith('mixture.wav')))
+    log('stems: MUSDB18-HQ, %d voice and mix files wanted, %.1f GB to fetch (%.1f GB unpacked) of the %.1f GB archive' % (
+        len(entries), sum(e['csize'] for e in entries) / 1e9, sum(e['usize'] for e in entries) / 1e9, rz.total / 1e9))
+    PROG.set(candidates={'musdb18hq files': len(entries), 'GB': round(sum(e['usize'] for e in entries) / 1e9, 1)})
+    for e in entries:
+        subset, song, fname = (['', ''] + e['name'].split('/'))[-3:]
+        key = 'hf:%s#%s' % (MUSDB_REPO, e['name'])
+        dest = os.path.join(TEMP, 'stems', 'musdb18hq', subset, safe_name(song), fname)
+        artist, _, title = song.partition(' - ')
+        rec = {'key': key, 'file_url': 'https://huggingface.co/datasets/%s (parts read by byte range)' % MUSDB_REPO,
+               'member': e['name'], 'page_url': MUSDB_PAGE, 'dataset': 'MUSDB18-HQ', 'subset': subset,
+               'title': title or song, 'artist': artist if title else None,
+               'licence': 'as the dataset states: non-commercial, research and education only; single tracks carry their own terms',
+               'tags': ['musdb18hq', subset], 'bpm': None, 'language': None, 'sex': None, 'notes': None,
+               'has_voice': 'yes', 'kind': 'stems', 'role': 'voice' if fname == 'vocals.wav' else 'mix',
+               'voice_only': 'stated' if fname == 'vocals.wav' else 'no', 'has_mix': fname == 'vocals.wav',
+               'group': 'musdb18hq:%s/%s' % (subset, song)}
+        yield key, 'stems musdb %s/%s' % (subset, fname), (lambda e=e, dest=dest, rec=rec: (rz.get(e, dest), [finish_file(dest, rec)])[1])
+
+
+def src_stems(args):
+    return run_source('stems', musdb_tasks(args), args, workers=JOB_CONNECTIONS)
+
+
 # ---------------------------------------------------------------- queue and status
 
 HOUSE_WORDS = ('house', 'deephouse', 'deep_house', 'garage', 'techhouse', 'electrohouse', 'club', 'dance', 'edm',
@@ -1173,7 +1333,7 @@ def status():
 
 # ---------------------------------------------------------------- main
 
-SOURCES = {'ccmixter': src_ccmixter, 'jamendo': src_jamendo}
+SOURCES = {'ccmixter': src_ccmixter, 'jamendo': src_jamendo, 'stems': src_stems}
 
 
 def take_lock():
@@ -1187,9 +1347,10 @@ def take_lock():
 
 def run_all(args):
     """The one background job: every lane at once, each lane's sources in order, each source a fresh
-    process, so a source added to LANES while the job runs is picked up without a restart."""
+    process. The plan is read again every minute, so a source or lane added to LANES while the job
+    runs is picked up without a restart. A source that was stopped or went down is tried again."""
     me = os.path.abspath(__file__)
-    done, running = {}, {}
+    finished, tries, wait_until, running = set(), {}, {}, {}
     lanes, read_at = LANES, 0
     while True:
         asked = STOP.is_set() or os.path.exists(os.path.join(REC, 'STOP'))
@@ -1206,21 +1367,30 @@ def run_all(args):
                     child[1].terminate()
                 continue
             if child:
-                log('all: %s ended with code %s' % (child[0], child[1].returncode))
-                if child[1].returncode == 3:
-                    asked = True
-                    open(os.path.join(REC, 'STOP'), 'w').write('disk limit reached %s\n' % now())
+                name, code = child[0], child[1].returncode
+                log('all: %s ended with code %s' % (name, code))
                 running.pop(lane)
-            nxt = next((x for x in sources if x not in done.setdefault(lane, [])), None)
+                if code == 0:
+                    finished.add(name)
+                elif code == 3:
+                    asked = True
+                    with open(os.path.join(REC, 'STOP'), 'w') as f:
+                        f.write('disk limit reached %s\n' % now())
+                else:
+                    wait_until[name] = time.time() + (900 if code == 5 else 20)
+            nxt = next((x for x in sources if x not in finished and tries.get(x, 0) < 12
+                        and wait_until.get(x, 0) <= time.time()), None)
             if nxt and not asked:
-                done[lane].append(nxt)
+                tries[nxt] = tries.get(nxt, 0) + 1
                 env = dict(os.environ, GATHER_PARENT=str(os.getpid()), GATHER_CONNECTIONS=str(conns))
                 log('all: lane %s starts %s with %d connections' % (lane, nxt, conns))
-                running[lane] = (nxt, subprocess.Popen([sys.executable, me, nxt] + (['--retry'] if args.retry else []), env=env))
-        if not running:
+                running[lane] = (nxt, subprocess.Popen([sys.executable, me, nxt] + (['--retry'] if args.retry else [])
+                                                       + (['--big'] if args.big else []), env=env))
+        waiting = [x for _, _, src in lanes for x in src if x not in finished and tries.get(x, 0) < 12]
+        if not running and (asked or not waiting):
             break
         time.sleep(5)
-    log('all: ended;', '; '.join('%s: %s' % (k, ' '.join(v)) for k, v in done.items()))
+    log('all: ended; finished:', ' '.join(sorted(finished)) or 'nothing')
 
 
 def main():
@@ -1256,7 +1426,9 @@ def main():
     BUDGET.used()
     stopped = SOURCES[args.what](args)
     write_queue()
-    sys.exit(3 if stopped and stopped.startswith('disk limit') else 0)
+    # 0 went through the whole source, 3 disk limit, 4 stopped on request, 5 the source is down
+    sys.exit(0 if not stopped or stopped == 'limit reached' else 3 if stopped.startswith('disk limit')
+             else 5 if stopped.startswith('source down') else 4)
 
 
 if __name__ == '__main__':

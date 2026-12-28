@@ -5,6 +5,12 @@ corpus.py setup                         its own Python (models/corpus/.venv) and
 corpus.py truth build | run CHAIN... | report      the truth test: known voices mixed with known bands, separated, measured against the truth
 corpus.py sep FILE OUT [--chain NAME]   the voice of any recording by the chosen chain, as OUT-vocals.wav
 corpus.py check STEM [--mix FILE]       is this ONLY a voice? what is left of the band, how wet, is it a person at all; one line per finding, `!` if it fails
+corpus.py scan                          find the music on this computer (read only) and list what would be processed
+corpus.py run [--once] [--limit N] [--rank]   the job that keeps going: new music -> where is singing -> voice -> checks -> words, sounds, notes, beat -> clips
+corpus.py status                        how far it is, what was kept, the pace, how to start and stop it
+corpus.py samples                       six acapellas for the listener's ears in ~/Downloads (best, middle, worst kept)
+corpus.py confirm "what they said"      the listener confirmed the samples: lifts the limit of the pilot and hands clips to the own model
+corpus.py export | labels               hand kept clips to the own model (its data contract) | write the timing labels for the steering layer
 
 Working audio lives in TEMPORARY/corpus/ (deleted when training ends); the record of every source file is in data-record/ (kept).
 Neither is committed. Music on this computer is only ever read where it is: never copied, moved or changed.
@@ -378,62 +384,128 @@ def _runs(mask):
     e = np.flatnonzero(np.diff(np.concatenate([[0], mask.astype(int), [0]]))); return list(zip(e[::2], e[1::2]))
 
 
-def look(stem, rest=None, f0=None, n=4096):
-    """Measure a stem (mono or stereo) without knowing the truth. `rest` is the track minus the stem when there is a track. Returns a dict of dB values (see above)."""
-    s = stem.mean(1) if stem.ndim > 1 else stem; s = np.asarray(s, "f8"); m = {}
-    if f0 is None: f0 = pitch_of(s)
-    S = np.abs(spec(np.pad(s, (n // 2, n // 2)), n, HOPC)) ** 2; Tn = min(len(S), len(f0)); S = S[:Tn]; f0 = f0[:Tn]; fr = np.arange(S.shape[1]) * SR / n
-    v = f0 > 0; pt = S.sum(1); act = float(pt[v].mean()) if v.sum() > 20 else float(np.percentile(pt, 90)) + 1e-20
-    near = np.convolve(v, np.ones(31), "same") > 0; gap = ~near; m["voiced"] = round(float(v.mean()), 3); m["gap_share"] = round(float(gap.mean()), 3)
-    if v.sum() > 20:
-        lim = np.minimum(.72 * f0, f0 - 30); under = (fr[None, :] < lim[:, None]) & (fr[None, :] > 25); m["sub"] = dB((S * under)[v].sum() / (pt[v].sum() + 1e-20))
-    if gap.sum() > 20:
-        m["gap"] = dB(pt[gap].mean() / act); m["low_gap"] = dB(S[gap][:, (fr > 25) & (fr < 300)].sum(1).mean() / act)
-    # how much of the rest of the track shows up in the stem. Where the voice is absent (between phrases, under its pitch, between its harmonics)
-    # the stem should hold nothing that moves in step, wave for wave, with the rest; what does is band. Phases are compared, so a voice that
-    # merely sings in time with the band does not count. The gain found there is applied to the whole block to estimate the band under the voice.
-    if rest is not None:
-        r = rest.mean(1) if rest.ndim > 1 else rest; Sc = spec(np.pad(s, (n // 2, n // 2)), n, HOPC)[:Tn]; Rc = spec(np.pad(np.asarray(r, "f8"), (n // 2, n // 2)), n, HOPC)[:Tn]
-        PR = np.abs(Rc) ** 2; X = Sc * np.conj(Rc); ph = fr[None, :] / np.maximum(f0, 1)[:, None]
-        free = gap[:, None] | (v[:, None] & ((np.abs(ph - np.round(ph)) > .3) | (fr[None, :] < np.minimum(.72 * f0, f0 - 30)[:, None]))); free[:, :3] = False
-        e = [3]
-        while e[-1] < S.shape[1]: e.append(min(S.shape[1], max(e[-1] + 8, int(e[-1] * 1.3))))
-        tb = 40; nb = Tn // tb; ker = np.ones(7); fb = free[:nb * tb]; gb = gap[:nb * tb, None]
-        def est(Rx):
-            lk = np.zeros(nb); lkg = np.zeros(nb); PRx = np.abs(Rx) ** 2; Xr = (Sc[:nb * tb] * np.conj(Rx)).real
-            for a_, b_ in zip(e[:-1], e[1:]):
-                f_ = fb[:, a_:b_]; num = (Xr[:, a_:b_] * f_).reshape(nb, -1).sum(1); den = (PRx[:, a_:b_] * f_).reshape(nb, -1).sum(1)
-                allp = PRx[:, a_:b_].reshape(nb, -1).sum(1)
-                # the band's gain in the stem, averaged over about 3 s so chance agreement cancels; where little of the band falls outside the voice the gain is pulled to zero, not guessed
-                h = np.clip(np.convolve(num, ker, "same") / (np.convolve(den, ker, "same") + .1 * np.convolve(allp, ker, "same") + 1e-20), 0, 1)
-                lk += h ** 2 * allp; lkg += h ** 2 * (PRx[:, a_:b_] * gb).reshape(nb, -1).sum(1)
-            return lk, lkg
-        lk, lkg = est(Rc[:nb * tb])
-        # the same measurement against the rest moved in time, where nothing can truly agree: what chance alone gives. Only what stands above it counts
-        null = [est(np.roll(Rc[:nb * tb], k, 0)) for k in (-61, -37, -17, 13, 29, 53)]; lk0 = np.sort([q[0].sum() for q in null])[-2]; lkg0 = np.sort([q[1].sum() for q in null])[-2]
-        vb = v[:nb * tb].reshape(nb, tb).sum(1) > 0; pv_ = pt[:nb * tb].reshape(nb, tb)[vb].sum() + 1e-20
-        m["leak"] = dB(max(0., lk.sum() - lk0) / pv_ + 1e-9); m["leak_floor"] = dB(lk0 / pv_)
-        if gap.sum() > 20: m["leak_gap"] = dB(max(0., lkg.sum() - lkg0) / gap[:nb * tb].sum() / act + 1e-9); m["leak_gap_floor"] = dB(lkg0 / gap[:nb * tb].sum() / act)
-        m["rest_level"] = dB(PR[v].sum(1).mean() / act) if v.sum() else None
-    # how the sound rings after a phrase ends
-    lv = 10 * np.log10(pt + 1e-20); tails = []
-    for a, b in _runs(v):
-        if b - a < 15 or b + 45 > Tn or v[b:b + 45].any(): continue
-        tails.append(float(np.mean(lv[b + 15:b + 45]) - np.mean(lv[b - 10:b])))
-    if len(tails) >= 2: m["tail"] = round(float(np.median(tails)), 1); m["tails"] = len(tails)
-    # is the pitch a person's
-    if v.sum() > 50:
-        st = 12 * np.log2(np.maximum(f0, 1) / 440); still = np.zeros(Tn, bool); jumps = 0; notes = 0
-        for a, b in _runs(v):
-            if b - a < 25: continue
-            x = st[a:b]
-            for i in range(0, b - a - 25):
-                w = x[i:i + 25]
-                if w.max() - w.min() < .12: still[a + i:a + i + 25] = True
-            d = np.abs(x[2:] - x[:-2]); big = np.flatnonzero(d > .9); notes += 1 + int((np.abs(np.diff(np.round(x))) > 0).sum() > 0)
-            jumps += len([i for i in big if i >= 5 and i + 7 < len(x) and np.ptp(x[i - 5:i]) < .15 and np.ptp(x[i + 2:i + 7]) < .15])
-        m["flat"] = round(float(still[v].mean()), 3); m["jumps"] = round(float(jumps / max(1., v.sum() / FPS)), 3)
-    return {k: (round(x, 1) if isinstance(x, float) and k not in ("voiced", "gap_share", "flat", "jumps") else x) for k, x in m.items()}
+class Looker:
+    """Measures a stem without knowing the truth. Built once for a stretch of audio; `measure(a, b)` then judges any part of it (seconds), using
+    the whole stretch to learn how much of the band comes through. `rest` is the track minus the stem when there is a track."""
+
+    def __init__(s, stem, rest=None, f0=None, n=4096):
+        x = stem.mean(1) if stem.ndim > 1 else stem; x = np.asarray(x, "f4"); s.n = n
+        s.f0 = pitch_of(x) if f0 is None else np.asarray(f0, "f4"); nb_ = int(16000 / SR * n) + 1
+        Sc = spec(np.pad(x, (n // 2, n // 2)), n, HOPC)[:, :nb_].astype("c8"); Tn = min(len(Sc), len(s.f0)); Sc = Sc[:Tn]; s.f0 = f0 = s.f0[:Tn]; s.Tn = Tn
+        s.S = S = np.abs(Sc) ** 2; s.fr = fr = np.arange(S.shape[1]) * SR / n; s.v = v = f0 > 0; s.pt = S.sum(1)
+        s.gap = gap = ~(np.convolve(v, np.ones(31), "same") > 0); s.lv = 10 * np.log10(s.pt + 1e-20)
+        lim = np.minimum(.72 * f0, f0 - 30); s.under = (S * ((fr[None, :] < lim[:, None]) & (fr[None, :] > 25))).sum(1)   # sound below the sung note
+        s.low = S[:, (fr > 25) & (fr < 300)].sum(1)
+        ph = fr[None, :] / np.maximum(f0, 1)[:, None]; ih = (np.abs(ph - np.round(ph)) > .3) & (fr[None, :] > 150) & (fr[None, :] < 5000)
+        s.between = (S * ih).sum(1); s.onh = (S * (~ih & (fr[None, :] > 150) & (fr[None, :] < 5000))).sum(1)                 # between the harmonics, and on them
+        s.tb = tb = 40; s.nb = nb = Tn // tb; s.lk = s.lk0 = s.lkg = s.lkg0 = None
+        # how much of the rest of the track shows up in the stem. Where the voice is absent (between phrases, under its pitch, between its harmonics)
+        # the stem should hold nothing that moves in step, wave for wave, with the rest; what does is band. Phases are compared, so a voice that
+        # merely sings in time with the band does not count. The gain found there is applied to the whole block to estimate the band under the voice.
+        if rest is not None and nb >= 3:
+            r = rest.mean(1) if rest.ndim > 1 else rest; Rc = spec(np.pad(np.asarray(r, "f4"), (n // 2, n // 2)), n, HOPC)[:Tn, :nb_].astype("c8")
+            free = gap[:, None] | (v[:, None] & ((np.abs(ph - np.round(ph)) > .3) | (fr[None, :] < lim[:, None]))); free[:, :3] = False
+            e = [3]
+            while e[-1] < S.shape[1]: e.append(min(S.shape[1], max(e[-1] + 8, int(e[-1] * 1.3))))
+            ker = np.ones(7); fb = free[:nb * tb]; gb = gap[:nb * tb, None]; Sb = Sc[:nb * tb]
+            def est(Rx):
+                lk = np.zeros(nb); lkg = np.zeros(nb); PRx = np.abs(Rx) ** 2; Xr = (Sb * np.conj(Rx)).real
+                for a_, b_ in zip(e[:-1], e[1:]):
+                    f_ = fb[:, a_:b_]; num = (Xr[:, a_:b_] * f_).reshape(nb, -1).sum(1); den = (PRx[:, a_:b_] * f_).reshape(nb, -1).sum(1); allp = PRx[:, a_:b_].reshape(nb, -1).sum(1)
+                    # the band's gain in the stem, averaged over about 3 s so chance agreement cancels; where little of the band falls outside the voice the gain is pulled to zero, not guessed
+                    h = np.clip(np.convolve(num, ker, "same") / (np.convolve(den, ker, "same") + .1 * np.convolve(allp, ker, "same") + 1e-20), 0, 1)
+                    lk += h ** 2 * allp; lkg += h ** 2 * (PRx[:, a_:b_] * gb).reshape(nb, -1).sum(1)
+                return lk, lkg
+            s.lk, s.lkg = est(Rc[:nb * tb])
+            # the same measurement against the rest moved in time, where nothing can truly agree: what chance alone gives. Only what stands above it counts
+            null = [est(np.roll(Rc[:nb * tb], k, 0)) for k in (-61, -37, -17, 13, 29, 53)]; s.lk0 = np.sort([q[0] for q in null], 0)[-2]; s.lkg0 = np.sort([q[1] for q in null], 0)[-2]
+            s.pr = (np.abs(Rc) ** 2).sum(1)
+
+    def measure(s, a=0., b=None):
+        i0 = int(a * FPS); i1 = s.Tn if b is None else min(s.Tn, int(b * FPS) + 1); sl = slice(i0, i1); v = s.v[sl]; gap = s.gap[sl]; pt = s.pt[sl]; m = {}
+        act = float(pt[v].mean()) if v.sum() > 20 else float(np.percentile(pt, 90)) + 1e-20
+        m["voiced"] = round(float(v.mean()), 3); m["gap_share"] = round(float(gap.mean()), 3)
+        if v.sum() > 20:
+            m["sub"] = dB(s.under[sl][v].sum() / (pt[v].sum() + 1e-20)); m["between"] = dB(s.between[sl][v].sum() / (s.onh[sl][v].sum() + 1e-20))
+        if gap.sum() > 20: m["gap"] = dB(pt[gap].mean() / act); m["low_gap"] = dB(s.low[sl][gap].mean() / act)
+        if s.lk is not None:
+            tb = s.tb; b0 = i0 // tb; b1 = max(b0 + 1, min(s.nb, -(-i1 // tb))); bl = slice(b0, b1); pv_ = s.pt[b0 * tb:b1 * tb][s.v[b0 * tb:b1 * tb]].sum() + 1e-20
+            m["leak"] = dB(max(0., s.lk[bl].sum() - s.lk0[bl].sum()) / pv_ + 1e-9); m["leak_floor"] = dB(s.lk0[bl].sum() / pv_ + 1e-9)
+            g = s.gap[b0 * tb:b1 * tb].sum()
+            if g > 20: m["leak_gap"] = dB(max(0., s.lkg[bl].sum() - s.lkg0[bl].sum()) / g / act + 1e-9)
+            if v.sum(): m["rest_level"] = dB(s.pr[sl][v].mean() / act)
+        # how the sound rings after a phrase ends
+        tails = []; lv = s.lv
+        for a_, b_ in _runs(s.v):
+            if b_ - a_ < 15 or b_ + 45 > s.Tn or s.v[b_:b_ + 45].any() or not (i0 <= b_ <= i1): continue
+            tails.append(float(np.mean(lv[b_ + 15:b_ + 45]) - np.mean(lv[b_ - 10:b_])))
+        if tails: m["tail"] = float(np.median(tails)); m["tails"] = len(tails)
+        # is the pitch a person's
+        if v.sum() > 50:
+            st = 12 * np.log2(np.maximum(s.f0[sl], 1) / 440); still = np.zeros(len(v), bool); jumps = 0
+            for a_, b_ in _runs(v):
+                if b_ - a_ < 25: continue
+                x = st[a_:b_]
+                for i in range(0, b_ - a_ - 25):
+                    w = x[i:i + 25]
+                    if w.max() - w.min() < .12: still[a_ + i:a_ + i + 25] = True
+                d = np.abs(x[2:] - x[:-2]); big = np.flatnonzero(d > .9)
+                jumps += len([i for i in big if i >= 5 and i + 7 < len(x) and np.ptp(x[i - 5:i]) < .15 and np.ptp(x[i + 2:i + 7]) < .15])
+            m["flat"] = round(float(still[v].mean()), 3); m["jumps"] = round(float(jumps / max(1., v.sum() / FPS)), 3)
+        return {k: (round(x, 1) if isinstance(x, float) and k not in ("voiced", "gap_share", "flat", "jumps") else x) for k, x in m.items()}
+
+
+def look(stem, rest=None, f0=None):
+    """Measure a whole stem (mono or stereo) without knowing the truth. Returns a dict of dB values (see above)."""
+    return Looker(stem, rest, f0).measure()
+
+
+def truth_calibrate(bar=-30.):
+    """Run the no-truth checker over every stem of the truth test (and over the true voices, which have no band left at all) and compare what it
+    says with the truth. Prints how its leak estimate tracks the real leftover band, and for the dry gate how often it lets bleed through
+    (true leftover band above `bar` dB under the voice, yet passed) and how often it refuses a clean voice. Table kept in truth/checks.json."""
+    S = jload(f"{T}/set.json", []); K = jload(f"{T}/checks.json", {}); rows = []
+    for it in S:
+        i = it["id"]; mix = None
+        for ch in ["truth"] + sorted(os.path.basename(os.path.dirname(f)) for f in glob.glob(f"{T}/stems/*/result.json")):
+            k = f"{ch}/{i}"; f = f"{T}/voice/{i}.wav" if ch == "truth" else f"{T}/stems/{ch}/{i}.flac"
+            if not os.path.exists(f): continue
+            if k not in K:
+                if mix is None: mix = read(f"{T}/mix/{i}.wav")
+                st = read(f); K[k] = look(st, mix - st)
+            tr = dict(under=-99., left=-99., gap=-99.) if ch == "truth" else jload(f"{T}/stems/{ch}/result.json")[i]
+            rows.append((ch, i, it["vbr"], bool(it["wet"]), tr, K[k]))
+        jsave(f"{T}/checks.json", K)
+    est = np.array([r[5].get("leak", -90.) for r in rows]); tru = np.array([r[4]["under"] for r in rows]); sep = tru > -90
+    log(f"{len(rows)} stems measured ({sep.sum()} separated, {(~sep).sum()} true voices).")
+    if sep.sum() > 5:
+        d = est[sep] - tru[sep]; log(f"Leak estimate against the true leftover band, on separated stems: correlation {np.corrcoef(est[sep], tru[sep])[0, 1]:.2f}; the estimate reads {-np.median(d):.0f} dB lower than the truth (it only sees the band where the voice is not), spread {np.std(d):.1f} dB.")
+    log(f"True voices (nothing left of the band): estimate {np.median(est[~sep]):.0f} dB median, {np.percentile(est[~sep], 95):.0f} dB at worst 5%.")
+    g = GATE["dry"]; passed = np.array([all(r[5].get(k) is None or r[5][k] <= lim for k, lim in g.items() if k in ("leak", "sub", "low_gap")) and r[5].get("leak_floor", -99) <= g["leak"] for r in rows])
+    bad = sep & (tru > bar); good = ~bad
+    log(f"Dry gate (leak {g['leak']}, sub {g['sub']}, low_gap {g['low_gap']}) against a true bar of {bar} dB under the voice:")
+    log(f"  bleed let through: {(bad & passed).sum()} of {bad.sum()} stems with more band than the bar ({(bad & passed).sum() / max(1, bad.sum()):.0%})")
+    log(f"  clean refused: {(good & ~passed).sum()} of {good.sum()} clean stems and true voices ({(good & ~passed).sum() / max(1, good.sum()):.0%}); of the dry true voices alone {sum(1 for r, p_ in zip(rows, passed) if r[0] == 'truth' and not r[3] and not p_)} of {sum(1 for r in rows if r[0] == 'truth' and not r[3])}")
+    return rows
+
+
+def check_file(stem_path, mix_path=None):
+    """Plain-word verdict on one voice file."""
+    st = read(stem_path); rest = None
+    if mix_path: mx = read(mix_path); n = min(len(st), len(mx)); st = st[:n]; rest = mx[:n] - st
+    m = look(st, rest); tier, why = grade(m, al=dict(sure=1.), wp=1.)
+    log(f"sung pitch in {m.get('voiced', 0):.0%} of the file")
+    if "leak" in m: log(f"band left in the voice: about {m['leak']} dB under it by the estimate (the checker can see down to {m['leak_floor']} dB here)")
+    else: log("no full track given, so leftover band is judged only from what lies under the sung pitch and between phrases")
+    log(f"sound under the sung note: {m.get('sub')} dB; low rumble between phrases: {m.get('low_gap')} dB; ring after a phrase ends: {m.get('tail')} dB")
+    log(f"pitch held machine-still: {m.get('flat', 0):.0%} of the singing; notes changed without a slide: {m.get('jumps', 0)} a second")
+    if tier == "dry": log("verdict: voice only, dry enough to learn the sound of a voice from")
+    elif tier == "wet":
+        for w in why: log(f"! {w}")
+        log("verdict: usable for pitch and timing only")
+    else:
+        for w in why: log(f"! {w}")
+        log("verdict: not usable")
 
 
 # ---------------------------------------------------------------- the track around the voice: tempo, beats, bars, key
@@ -638,7 +710,7 @@ def grade(m, al=None, wp=None, lang="en"):
     if m.get("jumps", 0) > g["jumps"]: drop.append("notes change without any slide (hard tuning or a chopped sample)")
     if lang != "en": drop.append(f"language {lang}")
     if al is None: drop.append("words could not be placed")
-    else:
+    elif al is not False:
         if al.get("unknown"): drop.append("a word the dictionary does not have")
         if al.get("sure", 0) < g["sure_wet"]: drop.append("sounds do not match the words")
         elif al.get("sure", 0) < g["sure_dry"]: why.append("sounds match the words only loosely")
@@ -689,7 +761,11 @@ def notes_of(al, f0, off=0.):
         runs = []; j0 = 0
         for j in range(1, len(q) + 1):
             if j == len(q) or q[j] != q[j0]: runs.append([j0, j, q[j0]]); j0 = j
-        keep = [r for r in runs if r[1] - r[0] >= 14]
+        keep = []
+        for r in runs:
+            if r[1] - r[0] < 14: continue
+            if keep and keep[-1][2] == r[2]: keep[-1][1] = r[1]
+            else: keep.append(r)
         if len(keep) < 2: return [(a, b, float(np.median(x)))]
         cuts = [a] + [a + (keep[j][1] + keep[j + 1][0]) / 2 / FPS for j in range(len(keep) - 1)] + [b]
         return [(cuts[j], cuts[j + 1], float(np.median(x[keep[j][0]:keep[j][1]]))) for j in range(len(keep))]
@@ -735,14 +811,45 @@ def file_sha1(path):
 
 def rank(rec):
     """The cheap first look: how many seconds of a file have singing, and where. Fills rec['sung'] and rec['regions']."""
-    f0, cf = activity(rec["path"]); R = regions(f0, cf); rec["regions"] = R; rec["sung"] = round(sum(b - a for a, b in R), 1); rec["voiced_share"] = round(float(((cf > .5) & (f0 > 0)).mean()), 3)
+    f0, cf = activity(rec["path"]); R = regions(f0, cf); v = (cf > .5) & (f0 > 0)
+    # per stretch: start, end, and how present the voice is in it (share of the time a sung pitch is heard, weighted by how sure): high in an exposed vocal
+    rec["regions"] = [[a, b, round(float((cf[int(a * FPS):int(b * FPS)] * v[int(a * FPS):int(b * FPS)]).mean()), 3)] for a, b in R]
+    rec["sung"] = round(sum(b - a for a, b in R), 1); rec["voiced_share"] = round(float(v.mean()), 3)
     if rec.get("status") == "new": rec["status"] = "ranked"
     return rec
 
 
-def take(rec, src="library", kind="track", chain_name=None, origin="library", only=None):
+def label_clip(c, y, ctx):
+    """Sounds, notes and the place of every syllable on the track's beat grid, for one clip (dict c, mono audio y). Re-grades it; returns the clip.
+    Needs the aligner (tools/align.py); until that is trained the clip stays `labels: pending` and is graded on its sound alone."""
+    import align
+    if not os.path.exists(align.CK): c["labels"] = "pending"; return c
+    fc = np.asarray(c["f0"], "f4"); al = align.align(y, [(w, s_, e_) for w, s_, e_, _ in c["heard"]]); c["tier"], c["why"] = grade(c["checks"], al, c["words_sure"], c["lang"]); c["labels"] = "none"
+    if al is None or c["tier"] is None: return c
+    tune = c.get("tuning_cents", 0) / 100; ph, durs, notes, widx, syl = notes_of(al, fc, tune); durs[-1] = round(max(0., durs[-1] + (len(y) / SR - sum(durs))), 4)
+    c.update(ph=ph, ph_durs=durs, notes=notes, words=widx, sure=al["sure"], syllables=syl, labels="done")
+    if ctx.get("bpm") and ctx.get("t0") is not None:
+        per = 60 / ctx["bpm"]; at = c["at"]
+        c.update(bpm=ctx["bpm"], beat0=round((ctx["t0"] - at) % per, 4), first_bar=round((ctx["t0"] - at) % (4 * per), 4), key=ctx.get("key"),
+                 grid=dict(source=ctx.get("grid_from"), steady=ctx.get("steady"), err_ms=ctx.get("err_ms"), beat_sure=ctx.get("beat_sure"), bar_sure=ctx.get("bar_sure")))
+        for sy in syl: sy += list(beat_pos(at + sy[0], ctx))  # beat in the bar, ms from the nearest sixteenth
+    return c
+
+
+def relabel(src="library"):
+    """Label every staged clip that has no labels yet (or all of them again with `again`), without separating anything a second time."""
+    n = 0
+    for js in sorted(glob.glob(f"{H}/{src}/*/c*.json")):
+        c = jload(js); wav = js[:-5] + ".wav"
+        if not c or c.get("labels") != "pending" or not os.path.exists(wav): continue
+        y, _ = sf.read(wav, dtype="float32"); label_clip(c, y, jload(os.path.dirname(js) + "/ctx.json", {})); jsave(js, c); n += 1
+    return n
+
+
+def take(rec, src="library", kind="track", chain_name=None, origin="library", only=None, most=None):
     """One source file: find the singing, pull the voice out (unless it is an acapella already), check it, hear the words, cut clips, label them.
-    Writes TEMPORARY/corpus/SRC/KEY/: ctx.json, the voice of each sung stretch (flac), cNNN.wav + cNNN.json per clip. Returns the summary that goes in the record."""
+    Writes TEMPORARY/corpus/SRC/KEY/: ctx.json, the voice of each sung stretch (flac), cNNN.wav + cNNN.json per clip. Returns the summary that goes in the record.
+    `most`: seconds of singing to take at most (the stretches where the voice is clearest first), for a quick first look at a track."""
     import align
     chain_name = chain_name or CHAIN; key = rec["key"]; d = f"{H}/{src}/{key}"; os.makedirs(d, exist_ok=True); t0 = time.time(); x = read(rec["path"]); dur = len(x) / SR
     if "sha1" not in rec: rec["sha1"] = file_sha1(rec["path"])
@@ -750,51 +857,51 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
     ctx = dict(seconds=round(dur, 1))
     if kind == "track": ctx.update(grid(x)); ctx["key"], ctx["key_sure"] = key_of(x); ctx["grid_from"] = "track"
     else: ctx.update(bpm=rec.get("bpm"), grid_from="tag" if rec.get("bpm") else None)
-    jsave(f"{d}/ctx.json", ctx); G = ctx if ctx.get("bpm") and ctx.get("t0") is not None else None
-    clips = []; rej = {}; t_sep = 0.; sung = 0.; n = 0
+    jsave(f"{d}/ctx.json", ctx)
+    clips = []; rej = {}; t_sep = 0.; sung = 0.; n = len(glob.glob(f"{d}/c*.json")); todo = list(enumerate(rec["regions"])); done_r = set(rec.get("regions_done", []))
+    if most:  # clearest first: the stretches where the voice-in-music model was surest
+        todo = sorted(todo, key=lambda q: -(q[1][2] if len(q[1]) > 2 else 0)); acc = 0.; pick = []
+        for q in todo:
+            if acc >= most: break
+            if q[0] not in done_r: pick.append(q); acc += q[1][1] - q[1][0]
+        todo = sorted(pick)
     def no(why, sec): rej[why] = round(rej.get(why, 0) + sec, 1)
-    for ri, (a, b) in enumerate(rec["regions"]):
-        if only is not None and ri not in only: continue
-        seg = x[int(a * SR):int(b * SR)]; sung += b - a
+    for ri, reg in todo:
+        a, b = reg[0], reg[1]
+        if (only is not None and ri not in only) or ri in done_r: continue
+        seg = x[int(a * SR):int(b * SR)]; sung += b - a; done_r.add(ri)
         if kind == "track":
             wait_for_memory(); t = time.time(); stem = chain(seg, chain_name); t_sep += time.time() - t; rest = seg - stem
         else: stem, rest = seg, None
-        save(f"{d}/voice-{int(a):04d}.flac", stem, sub="PCM_16"); sm = stem.mean(1); f0 = pitch_of(sm)
+        save(f"{d}/voice-{ri:03d}.flac", stem, sub="PCM_16"); sm = stem.mean(1); f0 = pitch_of(sm)
         if (f0 > 0).mean() < .08: no("no sung pitch once the band was removed (a synth or an effect, not a voice)", b - a); continue
         W, lang, lp_ = align.hear(sm)
         if not W: no("no words heard", b - a); continue
         if lang != "en" and lp_ > .6: no(f"language: {lang}", b - a); continue
-        tune = tuning(f0); P = phrases(f0 > 0, W, b - a); used = 0.
+        tune = tuning(f0); P = phrases(f0 > 0, W, b - a); used = 0.; L = Looker(stem, rest, f0)
         for ca, cb in P:
-            cw = [(w, s_ - ca, e_ - ca, p_) for w, s_, e_, p_ in W if ca <= (s_ + e_) / 2 <= cb]
+            cw = [(w, round(s_ - ca, 3), round(e_ - ca, 3), round(p_, 3)) for w, s_, e_, p_ in W if ca <= (s_ + e_) / 2 <= cb]
             if not cw: no("no words in the phrase", cb - ca); continue
-            y = sm[int(ca * SR):int(cb * SR)]; fc = f0[int(ca * FPS):int(ca * FPS) + int((cb - ca) * FPS) + 1]
-            m = look(stem[int(ca * SR):int(cb * SR)], None if rest is None else rest[int(ca * SR):int(cb * SR)], fc)
-            al = align.align(y, [(w, s_, e_) for w, s_, e_, _ in cw]); wp = float(np.mean([p_ for *_, p_ in cw])); tier, why = grade(m, al, wp, "en")
-            cid = f"{key}-{n:03d}"; n += 1; used += cb - ca
-            c = dict(id=cid, src=src, origin=origin, track=key, at=round(a + ca, 3), seconds=round(cb - ca, 3), tier=tier, why=why, chain=chain_name if kind == "track" else "acapella", checks=m,
-                     text=" ".join(w for w, *_ in cw), words_sure=round(wp, 3), lang="en", made=time.strftime("%Y-%m-%d %H:%M"))
-            if al is not None and tier is not None:
-                ph, durs, notes, widx, syl = notes_of(al, fc, tune); durs[-1] = round(durs[-1] + (len(y) / SR - sum(durs)), 4)
-                c.update(ph=ph, ph_durs=durs, notes=notes, words=widx, sure=al["sure"], tuning_cents=round(tune * 100), syllables=syl, f0=[int(round(q)) for q in fc])
-                if G:
-                    per = 60 / G["bpm"]; c.update(bpm=G["bpm"], beat0=round((G["t0"] - (a + ca)) % per, 4), first_bar=round((G["t0"] - (a + ca)) % (4 * per), 4), key=ctx.get("key"),
-                                                  grid=dict(source=ctx["grid_from"], steady=ctx.get("steady"), err_ms=ctx.get("err_ms"), beat_sure=ctx.get("beat_sure"), bar_sure=ctx.get("bar_sure")))
-                    for sy in syl: sy += list(beat_pos(a + ca + sy[0], G))  # beat in the bar, ms from the nearest sixteenth
-                save(f"{d}/c{n - 1:03d}.wav", y)
-            else: no(why[0] if why else "dropped", cb - ca)
+            y = sm[int(ca * SR):int(cb * SR)]; fc = f0[int(ca * FPS):int(ca * FPS) + int((cb - ca) * FPS) + 1]; m = L.measure(ca, cb); wp = float(np.mean([q[3] for q in cw]))
+            tier, why = grade(m, False, wp, "en"); cid = f"{key}-{n:03d}"; n += 1; used += cb - ca
+            c = dict(id=cid, src=src, origin=origin, track=key, region=ri, at=round(a + ca, 3), seconds=round(len(y) / SR, 3), tier=tier, why=why, chain=chain_name if kind == "track" else "acapella", checks=m,
+                     text=" ".join(q[0] for q in cw), heard=cw, words_sure=round(wp, 3), lang="en", tuning_cents=round(tune * 100), f0=[int(round(q)) for q in fc], labels="none", made=time.strftime("%Y-%m-%d %H:%M"))
+            if tier is not None: save(f"{d}/c{n - 1:03d}.wav", y); label_clip(c, y, ctx)
+            if c["tier"] is None: no(c["why"][0] if c["why"] else "dropped", cb - ca)
             jsave(f"{d}/c{n - 1:03d}.json", c); clips.append(c)
         if b - a - used > 1: no("between phrases, or phrases too short or too long to cut", b - a - used)
     # the same sampled line repeated through a track: keep the two cleanest for training, mark the rest
-    seen = {}
-    for c in sorted([c for c in clips if c["tier"]], key=lambda c: c["checks"].get("leak", 0)):
-        k = re.sub(r"[^a-z ]", "", c["text"].lower()); seen[k] = seen.get(k, 0) + 1
-        if seen[k] > 2: c["repeat"] = True; jsave(f"{d}/c{int(c['id'][-3:]):03d}.json", c)
-    keep = lambda t: round(sum(c["seconds"] for c in clips if c["tier"] == t and not c.get("repeat")), 1)
-    out = dict(status="done", date=time.strftime("%Y-%m-%d %H:%M"), chain=chain_name if kind == "track" else "acapella", sung=round(sung, 1), clips=[c["id"] for c in clips if c["tier"]],
-               kept=dict(dry=keep("dry"), wet=keep("wet"), repeats=round(sum(c["seconds"] for c in clips if c.get("repeat")), 1)), rejected=rej,
-               leak_median=(lambda v: round(float(np.median(v)), 1) if v else None)([c["checks"]["leak"] for c in clips if c["tier"] and "leak" in c["checks"]]),
-               bpm=ctx.get("bpm"), steady=ctx.get("steady"), compute_s=round(time.time() - t0), separate_s=round(t_sep))
+    allc = [c for c in (jload(j) for j in sorted(glob.glob(f"{d}/c*.json"))) if c]; seen = {}
+    for c in sorted([c for c in allc if c["tier"]], key=lambda c: c["checks"].get("leak", 0)):
+        k = re.sub(r"[^a-z ]", "", c["text"].lower()); seen[k] = seen.get(k, 0) + 1; rp = seen[k] > 2
+        if rp != bool(c.get("repeat")): c["repeat"] = rp; jsave(f"{d}/c{int(c['id'][-3:]):03d}.json", c)
+    keep = lambda t: round(sum(c["seconds"] for c in allc if c["tier"] == t and not c.get("repeat")), 1); whole = len(done_r) >= len(rec["regions"])
+    out = dict(status="done" if whole else "ranked", part=None if whole else f"{len(done_r)} of {len(rec['regions'])} sung stretches", regions_done=sorted(done_r), date=time.strftime("%Y-%m-%d %H:%M"),
+               chain=chain_name if kind == "track" else "acapella", sung_done=round(rec.get("sung_done", 0) + sung, 1), clips=[c["id"] for c in allc if c["tier"]],
+               kept=dict(dry=keep("dry"), wet=keep("wet"), repeats=round(sum(c["seconds"] for c in allc if c.get("repeat")), 1)),
+               rejected={k: round(rec.get("rejected", {}).get(k, 0) + v, 1) for k, v in {**{k: 0 for k in rec.get("rejected", {})}, **rej}.items()},
+               leak_median=(lambda v: round(float(np.median(v)), 1) if v else None)([c["checks"]["leak"] for c in allc if c["tier"] and "leak" in c["checks"]]),
+               bpm=ctx.get("bpm"), steady=ctx.get("steady"), compute_s=round(rec.get("compute_s", 0) + time.time() - t0), separate_s=round(rec.get("separate_s", 0) + t_sep))
     rec.update(out); return out
 
 
@@ -830,6 +937,119 @@ def export(src="library", confirmed=None):
     return n
 
 
+# ---------------------------------------------------------------- the job that keeps going
+PILOT = 30  # library tracks that may be processed before the listener has confirmed the acapella samples by ear
+STOP = f"{REC}/STOP-corpus"
+
+
+def confirmed(): return bool(jload(f"{REC}/corpus-confirmed.json"))
+
+
+def logline(text):
+    """One line in the research log (appended, never rewritten). No names, no personal paths."""
+    with open(f"{ROOT}/research/voice/LOG.md", "a") as f: f.write(f"- {time.strftime('%m-%d %H:%M')} [data] {text}\n")
+
+
+def _locked():
+    lf = f"{REC}/corpus.lock"; pid = jload(lf, {}).get("pid")
+    if pid and pid != os.getpid():
+        try: os.kill(pid, 0); return True
+        except OSError: pass
+    jsave(lf, dict(pid=os.getpid(), since=time.strftime("%Y-%m-%d %H:%M"))); return False
+
+
+def run(once=False, limit=None, rank_only=False):
+    """Pass after pass: find new or changed music, look where someone sings (cheap), then take the tracks with the most singing first.
+    Safe to stop (touch data-record/STOP-corpus, or kill it) and to start again: every finished file is in the record."""
+    if _locked(): log("! another corpus job is already running (data-record/corpus.lock)"); return
+    if os.path.exists(STOP): os.remove(STOP)
+    done_now = 0
+    while True:
+        R = scan(quiet=True); new = [r for r in R.values() if r["status"] == "new"]
+        if new: log(f"looking for singing in {len(new)} new tracks (no separation yet)")
+        for i, r in enumerate(new):
+            if os.path.exists(STOP): break
+            try: rank(r)
+            except Exception as e: r["status"] = f"skip: cannot be read ({str(e)[:60]})"
+            if i % 10 == 9 or i == len(new) - 1: records_save("library", R); log(f"  {i + 1}/{len(new)} looked at; {sum(1 for q in R.values() if q.get('sung', 0) >= 8)} tracks with singing so far")
+        records_save("library", R)
+        if rank_only: break
+        todo = sorted([r for r in R.values() if r["status"] == "ranked" and r.get("sung", 0) >= 8], key=lambda r: -r["sung"]); did = sum(1 for r in R.values() if r["status"] == "done")
+        if not confirmed(): todo = todo[:max(0, PILOT - did)]
+        if limit is not None: todo = todo[:max(0, limit - done_now)]
+        batch = dict(n=0, dry=0., wet=0., rej={}, t=0.)
+        for r in todo:
+            if os.path.exists(STOP): break
+            if not os.path.exists(r["path"]): r["status"] = "gone"; continue
+            try:
+                o = take(r); done_now += 1; batch["n"] += 1; batch["dry"] += o["kept"]["dry"]; batch["wet"] += o["kept"]["wet"]; batch["t"] += o["compute_s"]
+                for k, v in o["rejected"].items(): batch["rej"][k] = batch["rej"].get(k, 0) + v
+                log(f"track {did + batch['n']}: {o['sung_done'] / 60:.1f} min with singing -> kept {o['kept']['dry'] / 60:.1f} min voice-only, {o['kept']['wet'] / 60:.1f} min for pitch and timing; {o['compute_s'] / 60:.0f} min of computing")
+            except Exception as e:
+                r["status"] = f"failed: {type(e).__name__}: {str(e)[:120]}"; log(f"! a track failed and was set aside: {type(e).__name__}: {str(e)[:120]}")
+            records_save("library", R)
+            if batch["n"] and batch["n"] % 10 == 0: _batch_log(batch); batch = dict(n=0, dry=0., wet=0., rej={}, t=0.)
+        if batch["n"]: _batch_log(batch)
+        if todo: steer_lines("library"); n = export("library") if confirmed() else 0; log(f"{n} new clips handed to the own model" if n else "clips are staged; none handed to the own model until the listener confirms the samples")
+        if once or os.path.exists(STOP) or (limit is not None and done_now >= limit): break
+        if not todo: time.sleep(600)
+    try: os.remove(f"{REC}/corpus.lock")
+    except OSError: pass
+
+
+def _batch_log(b):
+    rej = "; ".join(f"{v / 60:.1f} min {k}" for k, v in sorted(b["rej"].items(), key=lambda q: -q[1])[:5])
+    logline(f"Library batch: {b['n']} tracks, {b['dry'] / 60:.1f} minutes of voice-only clips kept, {b['wet'] / 60:.1f} minutes kept for pitch and timing only, in {b['t'] / 3600:.1f} hours of computing. Not kept: {rej or 'nothing'}.")
+
+
+def status():
+    R = records("library"); st = {}
+    for r in R.values(): k = r["status"].split(":")[0]; st[k] = st.get(k, 0) + 1
+    done = [r for r in R.values() if r["status"] == "done"]; dry = sum(r["kept"]["dry"] for r in done); wet = sum(r["kept"]["wet"] for r in done); t = sum(r["compute_s"] for r in done)
+    ranked = [r for r in R.values() if r["status"] == "ranked"]; left = sum(r.get("sung", 0) for r in ranked if r.get("sung", 0) >= 8)
+    log(f"Library: {len(R)} files found, {st.get('done', 0)} processed, {st.get('ranked', 0)} waiting, {st.get('new', 0)} not looked at yet, {st.get('skip', 0)} skipped, {st.get('failed', 0)} failed.")
+    if done:
+        log(f"Kept so far: {dry / 60:.1f} minutes voice-only (tier dry), {wet / 60:.1f} minutes for pitch and timing (tier wet), from {sum(r.get('sung_done', 0) for r in done) / 60:.0f} minutes with singing.")
+        log(f"Pace: {(dry + wet) / 60 / max(t / 3600, 1e-9):.1f} minutes of kept singing per hour of computing ({dry / 60 / max(t / 3600, 1e-9):.1f} voice-only).")
+        if left: log(f"Still to do: {left / 3600:.1f} hours with singing in {sum(1 for r in ranked if r.get('sung', 0) >= 8)} tracks, about {left / max(sum(r.get('sung_done', 0) for r in done), 1) * t / 3600:.0f} hours of computing at this pace.")
+    log("Confirmed by the listener: " + ("yes" if confirmed() else f"not yet (only the first {PILOT} tracks run until then)"))
+    lk = jload(f"{REC}/corpus.lock", {})
+    if lk.get("pid"):
+        try: os.kill(lk["pid"], 0); log(f"A job is running since {lk['since']}. Stop it: touch data-record/STOP-corpus")
+        except OSError: log("No job is running. Start it: nohup nice -n 10 python3 tools/corpus.py run > data-record/corpus.out 2>&1 &")
+    else: log("No job is running. Start it: nohup nice -n 10 python3 tools/corpus.py run > data-record/corpus.out 2>&1 &")
+
+
+def samples(src="library", n_sec=20.):
+    """Six acapellas of about 20 s for the listener's ears, made only of clips kept as voice-only: the two the checker likes best, two from the middle, and the
+    two worst it still keeps. Written to ~/Downloads without any name of a track; which clips they are stays in data-record/acapella-check.json."""
+    W = []
+    for d in sorted(glob.glob(f"{H}/{src}/*/")):
+        C = sorted([c for c in (jload(j) for j in glob.glob(f"{d}c*.json")) if c and c.get("tier") == "dry"], key=lambda c: c["at"]); i = 0
+        while i < len(C):
+            j = i; tot = 0.
+            while j < len(C) and tot < n_sec - 4: tot += C[j]["seconds"]; j += 1
+            if tot >= n_sec - 8: W.append(dict(track=C[i]["track"], clips=[c["id"] for c in C[i:j]], seconds=round(tot, 1), score=max(c["checks"].get("leak", -90) for c in C[i:j]), sub=max(c["checks"].get("sub", -90) for c in C[i:j])))
+            i = j
+    if len(W) < 6: log(f"! only {len(W)} stretches of 12 s or more are kept as voice-only so far: not enough for six samples"); return None
+    W.sort(key=lambda w: w["score"]); pick = {}; used = set()
+    def choose(order, names):
+        for nm in names:
+            for w in order:
+                if id(w) not in used and (w["track"] not in {pick[k]["track"] for k in pick} or len({q["track"] for q in W}) < 6): pick[nm] = w; used.add(id(w)); break
+    choose(W, ["best 1", "best 2"]); choose(W[::-1], ["worst kept 1", "worst kept 2"]); mid = sorted(W, key=lambda w: abs(W.index(w) - len(W) / 2)); choose(mid, ["middle 1", "middle 2"])
+    out = os.path.expanduser("~/Downloads"); key = {}
+    for nm, w in pick.items():
+        parts = []
+        for cid in w["clips"]:
+            y, _ = sf.read(f"{H}/{src}/{w['track']}/c{cid[-3:]}.wav", dtype="float32"); parts += [y, np.zeros(int(.3 * SR), "f4")]
+        y = np.concatenate(parts[:-1]); y = y / (rms(y[np.abs(y) > 1e-4]) + 1e-9) * 10 ** (-20 / 20); y = y * min(1., .9 / (np.abs(y).max() + 1e-9))
+        save(f"{out}/acapella check - {nm}.wav", y); key[nm] = w
+    jsave(f"{REC}/acapella-check.json", dict(made=time.strftime("%Y-%m-%d %H:%M"), chain=CHAIN, gate=GATE, samples=key, pool=len(W)))
+    log(f"six samples written to ~/Downloads (acapella check - best/middle/worst kept), chosen from {len(W)} kept stretches; leak estimate from {W[0]['score']} (best) to {W[-1]['score']} dB (worst kept)")
+    return key
+
+
 # ---------------------------------------------------------------- command line
 def main():
     a = sys.argv[1:]
@@ -841,8 +1061,16 @@ def main():
             only = None
             if "--only" in a: i = a.index("--only"); lo, hi = a[i + 1].split("-"); only = set(range(int(lo), int(hi) + 1)); a = a[:i] + a[i + 2:]
             truth_run(a[2:], only); truth_report()
+        elif a[1:2] == ["calibrate"]: truth_calibrate(float(a[2]) if len(a) > 2 else -30.)
         else: truth_report()
+    elif a[0] == "check": check_file(a[1], a[a.index("--mix") + 1] if "--mix" in a else None)
     elif a[0] == "scan": scan()
+    elif a[0] == "run": run(once="--once" in a, limit=int(a[a.index("--limit") + 1]) if "--limit" in a else None, rank_only="--rank" in a)
+    elif a[0] == "status": status()
+    elif a[0] == "samples": samples()
+    elif a[0] == "export": log(f"{export(confirmed='--confirmed' in a)} clips handed to the own model")
+    elif a[0] == "labels": n = relabel(); log(f"{n} staged clips labelled; {steer_lines('library')} clips written for the steering layer")
+    elif a[0] == "confirm": jsave(f"{REC}/corpus-confirmed.json", dict(said=" ".join(a[1:]), date=time.strftime("%Y-%m-%d %H:%M"))); log("confirmed: the whole library and the web queue will be processed and clips handed to the own model")
     elif a[0] == "sep":
         nm = a[a.index("--chain") + 1] if "--chain" in a else CHAIN; x = read(a[1]); v = chain(x, nm); save(f"{a[2]}-vocals.wav", v); log(f"voice written to {a[2]}-vocals.wav by {nm}")
     else: print(__doc__)
