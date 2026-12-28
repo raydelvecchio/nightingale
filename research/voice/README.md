@@ -29,7 +29,7 @@ The rule for every entry: a person's ears outrank every score. Takes are lined u
 
 ## Waiting to be heard (2026-12-28)
 
-Nothing below is rated yet. It is version 3 of our own model at step 30,000, lined up on the auditions page overnight as seven groups, 41 takes. The numbers are a speech recogniser's and a voice-matching model's, and they have been wrong about this model before.
+Nothing below is rated yet. It is version 3 of our own model at step 30,000, lined up on the auditions page overnight as eight groups, 44 takes. The numbers are a speech recogniser's and a voice-matching model's, and they have been wrong about this model before.
 
 | Group | What it tests | Measured |
 | --- | --- | --- |
@@ -39,6 +39,7 @@ Nothing below is rated yet. It is version 3 of our own model at step 30,000, lin
 | A voice pointed at a singer on the listener's records | whether a record can lend its singer's voice by reference | words 100%, 0.34 and 0.43 like the singer: a clean voice of her kind, not her |
 | Lines written from a description | the line writer choosing rhythm, tune and singer from "a latina woman", "a deep man", "a latino man", "a high, bright woman", "a low, husky woman" | words 94 to 100%, vowels 6 to 9 ms from the grid |
 | Two questions only an ear can settle | the last t of a word as it is and lifted 6 dB where a t has its body; the push away from the average at 2 and at 1.5 | the lifted release measures like a real singer's (+0.2 dB against the vowel, real +0.3); the gentler push loses words over more voices (82% against 91%) |
+| The listener's line inside a house beat | the whole chain once: a sentence and a description in, a voice placed as the lead in the house starter's drop at 130 BPM out; dry, and with a small room and an echo | words 100%, 18 of 20 notes within 30 cents, vowels 5 ms from the beat after two rounds of pulling onto the grid, the lead 0.8 dB under the band |
 
 Not shown because they did not pass: people known only from speech (the words are there, the person is not), and a soft breathy man from the line writer (pitch unsteady).
 
