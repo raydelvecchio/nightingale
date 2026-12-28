@@ -12,8 +12,8 @@ Three kinds, named apart so each can grow:
 A general or run clip is decided by its number alone (voice, words, melody, tempo, controls), a house clip by the clip it comes from, so `make` can be stopped and started: it only writes
 what is missing. `mix runs:600:100 house:100000:60 general:3000:0` is one job that gives each kind its turn (STEP new clips a round; 0: only when the kinds before it have nothing left).
 Every clip is listened to once (speech-to-text) and the share of its words that were understood is kept in the sidecar; a run clip or house line under 0.7 is not written (TEACH_FLOOR).
-Progress is in teacher/progress.json beside the clips. The clips are temporary; data-record/teacher.jsonl keeps one line per clip (voice, score line, tempo, key, seed, settings, kind, the
-clip a house line came from), and `again` sings them from it. It keeps to two processor threads (NEURAL_THREADS) and one voice in memory, so it can run beside training."""
+Progress is in teacher/progress.json beside the clips. The clips are temporary; data-record/teacher.jsonl keeps one line per clip (voice, score line, tempo, key, seed, settings, kind), and `again` sings them from it. For a house line the record
+keeps only where it came from and how it was sung, never its words or notes: those stay beside the clips (teacher/house-lines.jsonl) and are deleted with them, after which it cannot be sung again. It keeps to two processor threads (NEURAL_THREADS) and one voice in memory, so it can run beside training."""
 import gc, hashlib, json, os, re, subprocess, sys, time
 os.environ.setdefault("HF_HUB_OFFLINE", "1")  # the listener is already on this computer
 import numpy as np, soundfile as sf
@@ -133,13 +133,21 @@ def clip(P, lead=.5, tail=.35):
     for w in wo:
         if w not in seen: seen[w] = nw; nw += 1
     side = dict(ph=ph, ph_durs=[round(d, 5) for d in du], notes=no, words=[seen[w] for w in wo], source="teacher", tier="dry", bpm=P["bpm"], beat0=round(ld + P.get("beat0", 0.), 4), key=P["key"], lang="en", text=P["text"],
-                teacher=dict(model="DiffSinger", voice=P["spec"], controls=P["ctl"], line=P["line"], kind=P["kind"], n=P["n"], id=ident(P), **{k: P[k] for k in ("runs", "sounds_per_second", "fastest", "cap", "on_sixteenths", "from", "pass", "use", "shift", "folded", "given_time", "dropped", "of", "sex", "source_starts", "source_six") if k in P}, vowel_starts=vs_, pitch_hop=hop, pitch_midi=[round(float(v), 2) for v in L["pitch"]]))
+                teacher=dict(model="DiffSinger", voice=P["spec"], controls=P["ctl"], line=P["line"], kind=P["kind"], n=P["n"], id=ident(P), **{k: P[k] for k in ("runs", "sounds_per_second", "fastest", "cap", "on_sixteenths", "from", "pass", "use", "shift", "folded", "given_time", "dropped", "of", "sex", "source_starts", "source_six") if k in P}, keep=P["ctl"].get("keep", .5), vowel_starts=vs_, pitch_hop=hop, pitch_midi=[round(float(v), 2) for v in L["pitch"]]))
     if P["tech"]: side["tech"] = [P["tech"]]
     if P.get("nobpm"): side.pop("bpm"); side.pop("beat0")  # a house line whose tempo was not sure carries none
     return x, side
 
 
 FIRST = dict(t="general", r="runs", h="house")  # the first letter of a clip's name says what kind of line it is
+
+
+LINES = f"{LOG}/house-lines.jsonl"  # the lines of the house kind as sung (words, notes, lengths): beside the clips, deleted with them
+
+
+def lesson(P):
+    """What the lasting record keeps of a house line sung again: where it came from and how it was sung, not a word or a note of it."""
+    return dict({k: P[k] for k in ("id", "kind", "pass", "from", "voice", "spec", "bpm", "key", "seed", "ctl", "shift", "use") if k in P}, line_kept_in=f"{os.path.relpath(LINES, ROOT)} (with the training data, and deleted with it)")
 
 
 def seed(P): return P["seed"] if "seed" in P else P["n"] + 1 + dict(general=0, runs=50000).get(FIRST.get(ident(P)[0], "general"), 0)
@@ -406,7 +414,7 @@ def house(r, voices=None, why=None):
             elif y["k"] == 0: return no("a word cut in two")
         ioi = [b_["t"] - a_["t"] for a_, b_ in zip(p[:-1], p[1:]) if a_["rest"] == 0]; key = r.get("key") or ""; kp = key.split()
         if len(kp) == 2 and kp[0] in NOTE: key = f"{NOTE[(NOTE.index(kp[0]) + sh) % 12]} {kp[1]}"
-        P.append({"n": 0, "id": f"h{rid}{'abcd'[pi] if len(parts) > 1 else ''}{'-2' if second else ''}", "pass": second + 1, "use": "a lesson only: never a score, never a listening file", "voice": v, "spec": f"{v}/{col}" if col else v, "bpm": bpm, "key": key, "line": " ".join(toks), "kind": "house", "ctl": dict(tight=0., gender=0., speed=1.), "tech": tech,
+        P.append({"n": 0, "id": f"h{rid}{'abcd'[pi] if len(parts) > 1 else ''}{'-2' if second else ''}", "pass": second + 1, "use": "a lesson only: never a score, never a listening file", "voice": v, "spec": f"{v}/{col}" if col else v, "bpm": bpm, "key": key, "line": " ".join(toks), "kind": "house", "ctl": dict(tight=0., gender=0., speed=1., **({"keep": HKEEP} if HKEEP != .5 else {})), "tech": tech,
                   "text": " ".join(text), "sylw": sylw, "seconds": round(p[-1]["T"] + p[-1]["d"] - t0, 2), "seed": 100000 + (hsh + pi) % 800000 + second, "from": rid, "shift": int(sh), "folded": folded, "nobpm": not sure,
                   "beat0": round((float(r["first_bar"]) - t0 + .5) % (240 / bpm) - .5, 4) if sure and r.get("first_bar") is not None else 0., "sex": sex, "syllables": len(p), "of": n0 if pi == 0 and not second else 0, "given_time": stretched if pi == 0 and not second else 0, "dropped": dropped + lost if pi == 0 and not second else 0,
                   "source_starts": [round(y["t"] - p[0]["t"], 3) for y in p], "source_six": round(six, 4)})
@@ -432,6 +440,7 @@ def houses(total, voices=None):
 
 DENS = [float(c) for c, w in (x.split(":") for x in os.environ.get("TEACH_RUNDENS", "14:2,12:1").split(",")) for _ in range(int(w))]  # the caps the run clips take in turn, "CAP:TIMES,..."
 FLOOR = {k: float(os.environ.get("TEACH_FLOOR", v)) for k, v in dict(runs=.7, house=.7).items()}  # a run clip or a house line of which speech-to-text understood less than this share of the words is no lesson: it is not written
+HKEEP = float(os.environ.get("TEACH_HOUSEKEEP", .5))  # the same for house lines sung again
 KEEP = float(os.environ.get("TEACH_RUNKEEP", .3334))  # the share of a short note the vowel keeps in run clips (the singer's `keep`): under .5 the consonants take up to their real lengths and the vowel gives way
 SPEED = float(os.environ.get("TEACH_RUNSPEED", 1))  # under 1 the consonants of a run clip take more of each note (the singer's `speed`)
 CAP = float(os.environ.get("TEACH_RUNCAP", 0))  # the most sounds a second a run may ask for (0: whatever two sounds a sixteenth come to at the tempo)
@@ -488,7 +497,10 @@ def make(total, voices, plans=None, kind="general", limit=0, quiet=False, resume
             with open(lof, "a") as r: r.write(json.dumps(dict(clip=ident(P), kind=kind, voice=P["spec"], bpm=P["bpm"], words_heard=side["teacher"]["words_heard"], made=time.strftime("%Y-%m-%d %H:%M"))) + "\n")
             out[ident(P)] = kind; extra["left_out_this_kind"] += 1; print(f"  {ident(P)} {P['spec']} left out: words {side['teacher']['words_heard']:.0%}", flush=True); continue
         os.makedirs(os.path.dirname(f), exist_ok=True); sf.write(f + ".wav", x, SR, subtype="PCM_16"); json.dump(side, open(f + ".json.tmp", "w")); os.replace(f + ".json.tmp", f + ".json")
-        if record:  # the record that outlives the clips: enough to sing each one again (the record is never committed: a house line's words stay on this computer)
+        if record and kind == "house":  # what a record says is kept only with the training data and deleted with it: the lasting record says where the lesson came from, never what was sung
+            with open(LINES, "a") as r: r.write(json.dumps(P) + "\n")
+            with open(RECORD, "a") as r: r.write(json.dumps(dict(lesson(P), singer=f"T-{P['voice']}", clip=ident(P), seconds=round(len(x) / SR, 2), words_heard=side["teacher"]["words_heard"], made=time.strftime("%Y-%m-%d %H:%M"), by="tools/teach.py, DiffSinger through tools/neural.py")) + "\n")
+        elif record:  # the record that outlives the clips: enough to sing each one again
             with open(RECORD, "a") as r: r.write(json.dumps(dict(P, singer=f"T-{P['voice']}", clip=ident(P), seed=seed(P), seconds=round(len(x) / SR, 2), words_heard=side["teacher"]["words_heard"], made=time.strftime("%Y-%m-%d %H:%M"), by="tools/teach.py, DiffSinger through tools/neural.py")) + "\n")
         new += 1; c = by.setdefault(f"T-{P['voice']}", [0, 0.]); c[0] += 1; c[1] += len(x) / SR; ws.append(side["teacher"]["words_heard"]); c = kd.setdefault(kind, [0, 0.]); c[0] += 1; c[1] += len(x) / SR; wk.append(side["teacher"]["words_heard"]); note(ident(P))
         if kind != "general" and c[0] == 100 and record and not os.environ.get("TEACH_OUT"):  # whoever trains on them is told when the first hundred are there
@@ -557,9 +569,12 @@ if __name__ == "__main__":
     if c == "make": make(int(a[1]) if len(a) > 1 else 200, vs, kind=kind)
     elif c == "plan" and kind == "house": P, ex = houses(int(a[1]) + 1, vs); print(json.dumps(P[-1] if P else None, indent=1)); print(ex)
     elif c == "again":  # the same clips once more, from the record
-        seen = {}
+        seen = {}; kept = {}
         for l in open(a[1] if len(a) > 1 else RECORD): P = json.loads(l); seen[ident(P)] = P
-        make(0, vs, [seen[k] for k in sorted(seen)])
+        for l in open(LINES) if os.path.exists(LINES) else []: P = json.loads(l); kept[ident(P)] = P
+        gone = [k for k, P in seen.items() if "line" not in P and k not in kept]
+        if gone: print(f"{len(gone)} house lines cannot be sung again: the record keeps where each came from, not what was sung, and their words were kept only with the training data ({os.path.relpath(LINES, ROOT)}), which is gone. Once the labels library exists again, `teach.py make N --kind house` sings whatever it holds.")
+        make(0, vs, [seen[k] if "line" in seen[k] else kept[k] for k in sorted(seen) if "line" in seen[k] or k in kept])
     elif c == "mix": mix([(k, int(t), int(st)) for k, t, st in (x.split(":") for x in a[1:])])  # mix runs:600:30 house:100000:30 general:3000:0
     elif c == "check": check(int(a[1]) if len(a) > 1 else 12, kind)
     elif c == "count": count()

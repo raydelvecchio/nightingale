@@ -11,10 +11,16 @@ corpus.py status                        how far it is, what was kept, the pace, 
 corpus.py samples                       six acapellas for the listener's ears in ~/Downloads (best, middle, worst kept)
 corpus.py confirm "what they said"      the listener confirmed the samples: lifts the limit of the pilot and hands clips to the own model
 corpus.py export | labels               hand kept clips to the own model (its data contract) | write the timing labels for the steering layer
+corpus.py start [N] | stop | mem        start every job (N listeners) | let each finish its track and end | what each process holds, against the budget
+corpus.py again library|web             listen again, from the voices on disk, to everything listened to so far (after a rule or the words changed)
+corpus.py realign [web|library] [acapella|all]     place the sounds of staged clips again with the aligner in use; replaced clips get new names
+corpus.py superseded [--delete]         clips replaced after they were handed over: how many of the own model's analysis files are of old names
+corpus.py spoken [N] [SET] [--export] | spoken status | spoken export     the accent speech sets as labelled clips for the own model's spoken shelf
 
 Working audio lives in TEMPORARY/corpus/ (deleted when training ends); the record of every source file is in data-record/ (kept).
 Neither is committed. Music on this computer is only ever read where it is: never copied, moved or changed.
-It is polite to the machine: one process, 3 threads, low priority. Notes: research/voice/notes/data.md."""
+It is polite to the machine: 3 threads a job, low priority, 11 GB for all its processes together; tests and other side jobs run one at a time
+through a gate (guard) that waits for free memory and ends them when it runs short. Notes: research/voice/notes/data.md."""
 import glob, hashlib, json, math, os, re, subprocess, sys, time, warnings
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); ME = os.path.abspath(__file__)
@@ -1872,15 +1878,9 @@ def _trim(y, keep=.25):
     return y[max(0, on[0] * h - int(keep * SR)):min(len(y), (on[-1] + 1) * h + int(keep * SR))]
 
 
-def spoken(limit=None, only=None):
-    """corpus.py spoken [N] [SET]: sentences of the accent speech sets become clips with their sounds placed. Each sentence keeps its own silence at both
-    ends; one under 3 s is joined to the same person's next. The words are the set's own text (or, for a set that came without text, heard by
-    speech-to-text); the sounds are placed by the speech recogniser (align.py) with the dictionary's sounds and the singer's vowel where it is
-    clearly another (measured 12-28: letting it rename consonants too did not bring the labels nearer to sounds written down by hand). Staged in
-    TEMPORARY/corpus/spoken/, one record line per clip in data-record/corpus-spoken.jsonl; `spoken export` hands them over. People take turns, so
-    every voice is in early. Stops and picks up where it was."""
-    import align
-    Q = {}; done = set(); nums = {}; other = None; t0 = time.time(); n = 0; kept = 0; sec = 0.; why_n = {}
+def _spoken_todo(only=None):
+    """The sentences of the speech sets still to do, by person: {code: [(file name, path, the collector's line, text)]}, and what was left aside."""
+    Q = {}; done = set(); nums = {}
     for l in open(f"{REC}/queue.jsonl"):
         try: r = json.loads(l)
         except ValueError: continue
@@ -1888,15 +1888,44 @@ def spoken(limit=None, only=None):
     if os.path.exists(SPOKEN_REC):
         for l in open(SPOKEN_REC):
             q = json.loads(l); done.update(q["files"]); nums[q["singer"]] = max(nums.get(q["singer"], -1), int(q["clip"].rsplit("-", 1)[1]))
-    T = _speech_text(); by = {}; notext = 0; held_ = 0
+    T = _speech_text(); by = {}; notext = 0; held_ = 0; other_lang = 0
     for name in sorted(Q):
         r = Q[name]; p = r["path"] if os.path.isabs(r["path"]) else f"{ROOT}/{r['path']}"; st = name.rsplit(".", 1)[0]
         if r.get("dataset") in ON_HOLD: held_ += 1; continue
         if name in done or not os.path.exists(p) or (only and only not in p): continue
+        if (r.get("language") or "en") not in ("en", "not stated"): other_lang += 1; continue   # the dictionary and the recogniser are English
         m = re.search(r"arctic_[ab]\d+", st); text = T.get(st) or (T.get(m.group(0)) if m else None)
         if not text and os.environ.get("CORPUS_SPOKEN_HEAR") != "1": notext += 1; continue   # a set that came without its text waits for it: speech-to-text mishears accents (two of the first four sentences)
         code = st.split("_")[0] if "arctic" in st else "".join(st.split("_")[:2]); by.setdefault(code, []).append((name, p, r, text))
-    log(f"speech sets: {sum(len(v) for v in by.values())} sentences of {len(by)} people to do ({len(done)} done before)" + (f"; {notext} sentences wait for their text" if notext else "") + (f"; {held_} sentences of {', '.join(sorted(ON_HOLD))} are on hold and not touched" if held_ else ""))
+    return by, done, nums, notext, held_, other_lang
+
+
+_spoken_look = [time.time()]
+
+
+def spoken_keeper(least=80, every=1500):
+    """The collector's job keeps bringing speech: when 80 or more new sentences with their text are waiting and no side job is running, the main job
+    starts `corpus.py spoken --export` for them (it goes through the same gate as every side job)."""
+    if time.time() - _spoken_look[0] < every: return
+    _spoken_look[0] = time.time()
+    try:
+        if experiment_running(): return
+        n = sum(len(v) for v in _spoken_todo()[0].values())
+        if n >= least: start_one("corpus-spoken.lock", ["spoken", "--export"], "corpus-spoken.out"); log(f"{n} new sentences of the speech sets are waiting: started on them")
+    except Exception as e: log(f"! could not look for new speech: {e}")
+
+
+def spoken(limit=None, only=None):
+    """corpus.py spoken [N] [SET]: sentences of the accent speech sets become clips with their sounds placed. Each sentence keeps its own silence at both
+    ends; one under 3 s is joined to the same person's next. The words are the set's own text (a set that came without text waits for it: speech-to-text
+    mishears accents); the sounds are placed by the speech recogniser (align.py) with the dictionary's sounds and the speaker's vowel where it is
+    clearly another (measured 12-28: letting it rename consonants too did not bring the labels nearer to sounds written down by hand). Only English
+    so far: a set in another language waits for an aligner of its own. A set on hold (ON_HOLD) is not touched. Staged in
+    TEMPORARY/corpus/spoken/, one record line per clip in data-record/corpus-spoken.jsonl; `spoken export` hands them over. People take turns, so
+    every voice is in early. Stops and picks up where it was."""
+    import align
+    other = None; t0 = time.time(); n = 0; kept = 0; sec = 0.; why_n = {}; by, done, nums, notext, held_, other_lang = _spoken_todo(only)
+    log(f"speech sets: {sum(len(v) for v in by.values())} sentences of {len(by)} people to do ({len(done)} done before)" + (f"; {notext} sentences wait for their text" if notext else "") + (f"; {held_} sentences of {', '.join(sorted(ON_HOLD))} are on hold and not touched" if held_ else "") + (f"; {other_lang} sentences in another language wait for an aligner of their own" if other_lang else ""))
     while by and not os.path.exists(STOP) and not (limit and n >= limit):
         for code in sorted(by):
             if os.path.exists(STOP) or (limit and n >= limit): break
@@ -1973,6 +2002,7 @@ def spoken_status():
 
 def spoken_export():
     """corpus.py spoken export: staged spoken clips whose sounds fit their words go to the own model (TEMPORARY/own/data/extra/SP-.../, data contract, source "spoken")."""
+    import align
     dst = f"{ROOT}/TEMPORARY/own/data/extra"; n = 0; sec = 0.; low = 0; G = {}
     for js in sorted(glob.glob(f"{SPOKEN}/*/*.json")):
         c = jload(js); wav = js[:-5] + ".wav"
@@ -1980,6 +2010,7 @@ def spoken_export():
         if (c.get("match") or 0) < SPOKEN_MATCH: low += 1; continue
         o = f"{dst}/{c['singer']}/{c['id']}"; os.makedirs(os.path.dirname(o), exist_ok=True)
         j = {k: c[k] for k in ("ph", "ph_durs", "words", "source", "tier", "lang", "accent", "accent_said", "sex", "sex_from", "labels_by", "labels_ok", "words_by", "sure", "match", "room", "set", "text", "guessed") if c.get(k) is not None}; j["clip"] = c["id"]
+        if "sounds as said" in str(j.get("labels_by")): j["labels_by"] = c["labels_by"] = align.labels_by(speech=True)   # clips staged before 04:10 named the method wrongly: the recogniser's renaming of sounds was measured and left off
         subprocess.run(["cp", wav, o + ".wav"], check=True); jsave(o + ".json", j); c["exported"] = c["singer"]; jsave(js, c); n += 1; sec += c["seconds"]
         k = (c.get("accent", c.get("accent_said")), c.get("sex", "not stated")); G[k] = G.get(k, 0) + c["seconds"]
     if n:
@@ -2102,7 +2133,7 @@ def run(once=False, limit=None):
     if os.path.exists(STOP): os.remove(STOP)
     done_now = 0; last = time.time(); n_last = None; mode = "first pass"; stop = lambda: os.path.exists(STOP) or (limit is not None and done_now >= limit); lastw = time.time(); nw_last = None
     while not stop():
-        slim("main", "corpus.lock"); rank_keeper()
+        slim("main", "corpus.lock"); rank_keeper(); spoken_keeper()
         nw = sum(1 for r in records("corpus-web").values() if r.get("regions_done")); nw_last = nw if nw_last is None else nw_last   # what the listeners took from the web is handed over as well
         if nw - nw_last >= BATCH or (nw > nw_last and time.time() - lastw > 900): _hand_over("web", lastw, "web"); lastw = time.time(); nw_last = nw
         R = scan(quiet=True); new = sorted([r for r in R.values() if r["status"] == "new"], key=lambda r: (kind_of(r.get("name_key", "")) != "acapella", r["key"]))
@@ -2387,7 +2418,9 @@ def main():
     elif a[0] == "spoken":
         if len(a) > 1 and a[1] == "status": spoken_status()
         elif len(a) > 1 and a[1] == "export": spoken_export()
-        else: guard("the speech sets", room=1.6); spoken(int(a[1]) if len(a) > 1 and a[1].isdigit() else None, next((x for x in a[1:] if not x.isdigit()), None))
+        else:
+            guard("the speech sets", room=1.6); spoken(int(a[1]) if len(a) > 1 and a[1].isdigit() else None, next((x for x in a[1:] if not x.isdigit() and not x.startswith("--")), None))
+            if "--export" in a: spoken_export()
     elif a[0] == "again": again(a[1] if len(a) > 1 else "library")
     elif a[0] == "realign": guard("placing sounds again", room=1.8); realign(a[1] if len(a) > 1 else "web", a[2] if len(a) > 2 else "acapella")
     elif a[0] == "superseded": superseded("--delete" in a)

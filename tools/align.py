@@ -4,6 +4,8 @@
 align.py FILE ["the words, if known"]   words (by speech-to-text when not given) and phonemes with times; writes FILE.align.json
 align.py train [--hold SINGER] [--steps N]   teach the listener from the hand-aligned studio singers (the own model's analysed clips)
 align.py test [--hold]                  boundary error in ms on clips it never saw: clean, and after a real separation (the truth test of corpus.py)
+align.py read                           the labels of read speech against timings made by hand (the read takes of NUS-48E), as the speech sets are labelled
+align.py said                           does hearing the sounds as said bring the labels nearer to sounds written down by hand
 
 How it works
   1. words: faster-whisper, with a time for each word (or the words you give).
@@ -103,7 +105,7 @@ def with_speech(): return MIX < 1 and os.path.exists(f"{SPEECH}/pytorch_model.bi
 def labels_by(speech=False):
     """What placed the sounds, for a clip's record."""
     st = state()
-    if speech and MIX_SPEECH <= 0: return "the speech recogniser (charsiu en_w2v2_fc_10ms), sounds as said"
+    if speech and MIX_SPEECH <= 0: return "the speech recogniser (charsiu en_w2v2_fc_10ms), the dictionary's sounds with the vowel heard"
     return f"aligner after {st.get('steps')} steps" + (" with the speech recogniser" if with_speech() else "")
 
 
@@ -714,6 +716,51 @@ def said_test():
     json.dump(rows, open(f"{C}/align-said.json", "w"), indent=1); return rows
 
 
+def read_test(per=4):
+    """align.py read: how well are spoken sentences labelled? The read takes of NUS-48E (twelve people reading song words aloud, every sound named
+    and timed by hand), cut at their pauses into clips of 3 to 12 s as `corpus.py spoken` cuts the speech sets; the words given, no word times,
+    exactly as for those. Writes models/corpus/align-read.json."""
+    import difflib, pickle, soundfile as sf
+    from scipy.signal import resample_poly
+    W = f"{ROOT}/TEMPORARY/web/sets/nus48e"; cache = f"{ROOT}/TEMPORARY/corpus/truth/read-cache.pkl"; nw = lambda w: re.sub(r"[^a-z']", "", w.lower().replace("\u2019", "'"))
+    D = pickle.load(open(cache, "rb")) if os.path.exists(cache) else {}; takes = sorted(glob.glob(f"{W}/corpus/*/read/*.wav"))
+    if not takes: return log("! the read takes of NUS-48E are not on disk (TEMPORARY/web/sets/nus48e/corpus/SINGER/read/)")
+    for f in takes:
+        sg, sn = f.split("/")[-3], os.path.basename(f)[:-4]; wj = f"{W}/whisper_align/{sg}/read/{sn}.json"
+        if (sg, sn, 0) in D or not os.path.exists(f[:-4] + ".txt") or not os.path.exists(wj): continue
+        L = [(float(a), float(b), q.upper()) for a, b, q in (l.split() for l in open(f[:-4] + ".txt") if len(l.split()) == 3)]
+        L = [(a, b, "SP" if q in ("SIL", "SP") else q) for a, b, q in L]; ww = [(nw(w["word"]), (w["start"] + w["end"]) / 2) for w in json.load(open(wj))["whisper_words"] if nw(w["word"])]
+        gaps = [(a + b) / 2 for a, b, q in L if q == "SP" and b - a >= .25]; cuts = []; a = gaps[0] if gaps else 0.   # cut in the middle of a pause, as a read sentence comes
+        for g_ in gaps[1:]:
+            if g_ - a >= 3.:
+                if g_ - a <= 12.: cuts.append((a, g_))
+                a = g_
+        y, sr = sf.read(f, dtype="float32", always_2d=True); y = y.mean(1)
+        if sr != SR: g_ = math.gcd(sr, SR); y = resample_poly(y, SR // g_, sr // g_).astype("f4")
+        for k, (a, b) in enumerate(cuts[::max(1, len(cuts) // per)][:per]):
+            x = y[int(a * SR):int(b * SR)]; lab = [(q, max(0., s_ - a)) for s_, e_, q in L if e_ > a and s_ < b and PH_OK(q)]; words = [w for w, t in ww if a <= t <= b]
+            if len(words) < 2 or len(lab) < 5: continue
+            oa = posteriors(x, mix=1.); c = speech_posteriors(x); n = min(len(oa), len(c)); D[(sg, sn, k)] = (oa[:n].astype("f4"), c[:n].astype("f4"), words, lab, len(x))
+        D.setdefault((sg, sn, 0), None); pickle.dump(D, open(cache, "wb"))
+    rows = []; items = [(k, v) for k, v in sorted(D.items()) if v]
+    log(f"read speech with hand timings: {len(items)} clips of {len({k[0] for k, _ in items})} people, {sum(v[4] for _, v in items) / SR / 60:.1f} minutes")
+    for nm, mix in (("the speech recogniser alone (as the speech sets are labelled)", 0.), ("0.3 of the studio's own listener", .3), ("0.6 of the studio's own (as singing is labelled)", .6), ("the studio's own listener alone", 1.)):
+        E = []; nt = npred = hit = 0; S = []
+        for _, (oa, c, words, lab, ny) in items:
+            lp = c if mix == 0 else oa if mix == 1 else mix * oa + (1 - mix) * c; lp = lp - np.logaddexp.reduce(lp, 1, keepdims=True)
+            al = align(np.zeros(ny, "f4"), [(w, None, None) for w in words], lp=lp)
+            if not al: continue
+            true = [(q, t) for q, t in lab if q not in ("SP", "AP")]; pred = [(q, t) for q, t in zip(al["ph"], al["starts"]) if q not in ("SP", "AP")]; nt += len(true); npred += len(pred); S.append(al["sure"])
+            for blk in difflib.SequenceMatcher(a=[q for q, _ in pred], b=[q for q, _ in true], autojunk=False).get_matching_blocks():
+                hit += blk.size; E += [(pred[blk.a + j][1] - true[blk.b + j][1]) * 1000 for j in range(blk.size)]
+        e = np.abs(E); r = dict(way=nm, mix=mix, clips=len(S), found=round(hit / max(1, nt), 3), right=round(hit / max(1, npred), 3), median=round(float(np.median(e)), 1), p90=round(float(np.percentile(e, 90)), 1), in20=round(float(np.mean(e <= 20)), 3), in50=round(float(np.mean(e <= 50)), 3)); rows.append(r)
+        log(f"  {nm:62s} hand-written sounds found {r['found']:.1%}, middle error {r['median']:5.1f} ms, 90% within {r['p90']:6.1f} ms, within 20 ms {r['in20']:.0%}, within 50 ms {r['in50']:.0%}")
+    json.dump(dict(clips=len(items), people=len({k[0] for k, _ in items}), minutes=round(sum(v[4] for _, v in items) / SR / 60, 1), rows=rows, when=time.strftime("%Y-%m-%d %H:%M")), open(f"{C}/align-read.json", "w"), indent=1); return rows
+
+
+PH_OK = lambda q: q in PID
+
+
 def _parts(R):
     """The bar has two parts: one voice alone (singers it never heard), and voices pulled out of a band. (clean passed, stems passed)."""
     u = R.get(UNSEEN) or R.get("unseen") or {}; k = R.get(STEM) or R.get("stem") or {}
@@ -747,6 +794,9 @@ def main():
     elif a[0] == "said":
         import corpus
         corpus.guard("sounds as said", room=1.5); said_test()
+    elif a[0] == "read":
+        import corpus
+        corpus.guard("labels of read speech against hand timings", room=1.5); read_test(int(opt("--per", 4)))
     elif a[0] == "bands": bands()
     else:
         import soundfile as sf
