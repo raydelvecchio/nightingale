@@ -166,3 +166,63 @@ Limits in use: 35 cents is where `tune=vowel` moves a note; 50 cents is the stud
 - `tune=vowel`: short for `tune=0 near=35` (or the `near` that is given). The singer's own intonation, with a guard on every note.
 - `near` is meant for `tune=vowel`. After a whole-note `tune=1` that threw a vowel 300 cents off, the nearest calm stretch can be the slide's shelf, and the note is only half cured.
 - A voice that borrows another voice's pitch (apollo) is checked once, on the finished curve; the lender is not.
+
+### What was measured (12-28, 12:35 to 13:00, load 9 to 14)
+
+His sentence with the new notes of `songs/sung_woman.song` and `songs/sung_man.song` (two lines, 20 notes) and the hook of `scores/grid.txt` (11 notes), by azure, tiger, triton and apollo, at the default pitch style (expr=1), one performance each. Every line was sung in full by `tools/neural.py` and read four ways: the studio's check as it stood (steer.py `pitches` on the sound: the middle value of 10 to 60% of each note's time; notes beyond 50 cents, worst); where each note arrives on the pitch curve the singer asked for (beyond 35 / beyond 50, worst); the same rule on the sound with a pitch tracker; and the gate's number for "autotuned" (`still` in tools/ear.py, limit 47.5%).
+
+| | tuning | check as it stood | arrives, asked curve | arrives, on the sound | still |
+| --- | --- | --- | --- | --- | --- |
+| sentence, azure | tune=1 | 6, worst 336 | 9 / 6, worst 306 | 9 / 6, worst 313 | 5% |
+| | tune=0.2 | 0, worst 37 | 4 / 4, worst 71 | 4 / 4, worst 73 | 6% |
+| | tune=0 | 1, worst 52 | 0 / 0, worst 21 | 0 / 0, worst 22 | 6% |
+| hook, azure | tune=1 | 2, worst 244 | 2 / 2, worst 258 | 2 / 2, worst 261 | 24% |
+| | tune=0.2 | 0, worst 46 | 2 / 2, worst 61 | 2 / 2, worst 59 | 26% |
+| | tune=0 | 0, worst 9 | 0 / 0, worst 11 | 0 / 0, worst 11 | 25% |
+| sentence, tiger | tune=1 | 5, worst 228 | 5 / 5, worst 220 | 5 / 5, worst 220 | 2% |
+| | tune=0.2 | 0, worst 34 | 0 / 0, worst 30 | 0 / 0, worst 31 | 7% |
+| | tune=0 | 0, worst 41 | 0 / 0, worst 24 | 0 / 0, worst 29 | 4% |
+| hook, tiger | tune=1 | 2, worst 89 | 2 / 2, worst 80 | 2 / 2, worst 81 | 9% |
+| | tune=0.2 | 1, worst 118 | 0 / 0, worst 28 | 0 / 0, worst 28 | 9% |
+| | tune=0 | 1, worst 125 | 0 / 0, worst 16 | 0 / 0, worst 16 | 10% |
+| sentence, triton | tune=1 | 4, worst 220 | 6 / 5, worst 315 | 6 / 5, worst 315 | 14% |
+| | tune=0.2 | 0, worst 29 | 2 / 2, worst 60 | 2 / 2, worst 77 | 19% |
+| | tune=0 | 2, worst 84 | 0 / 0, worst 15 | 0 / 0, worst 18 | 18% |
+| hook, triton | tune=1 | 2, worst 82 | 3 / 2, worst 77 | 3 / 3, worst 77 | 22% |
+| | tune=0.2 | 2, worst 152 | 0 / 0, worst 20 | 0 / 0, worst 26 | 21% |
+| | tune=0 | 2, worst 168 | 0 / 0, worst 14 | 0 / 0, worst 28 | 21% |
+| sentence, apollo | tune=1 | 5, worst 222 | 5 / 5, worst 220 | 5 / 5, worst 222 | 3% |
+| | tune=0.2 | 0, worst 30 | 0 / 0, worst 30 | 0 / 0, worst 34 | 6% |
+| | tune=0 | 0, worst 41 | 0 / 0, worst 24 | 0 / 0, worst 31 | 4% |
+| hook, apollo | tune=1 | 2, worst 86 | 2 / 2, worst 80 | 2 / 2, worst 78 | 20% |
+| | tune=0.2 | 1, worst 117 | 0 / 0, worst 28 | 0 / 0, worst 24 | 21% |
+| | tune=0 | 1, worst 121 | 0 / 0, worst 16 | 0 / 0, worst 14 | 21% |
+
+`tune=vowel` gave the tune=0 row in all eight: it moved no note. `tune=1 expr=0.3`, the takes he called autotuned: still 48 to 62%.
+
+What it says:
+- At tune=0 none of the 124 notes arrives more than 24 cents off. At 0.2 eight arrive more than 50 off (azure 'shake' and 'left' in both lines 64 to 71, azure's hook 'me' +61 and 'let' +57, triton 'shake' +60 and +56). At tune=1, 32.
+- The check as it stood disagrees with the arrival exactly where a note is scooped: it passes tune=0.2 on azure's sentence, where four notes settle 64 to 71 off, and it fails 'hold' on all three men's hooks at 0 and 0.2 (118 to 168), where 'hold' arrives within 28.
+- The hooks as his 5s were sung (tune=1): the man's 'hold' arrives +16. The two notes beyond 50 in each are 'me' and 'let', half-beat unstressed syllables (+80 and +74 in the man's, +258 and +248 in the woman's). A check on stressed and held notes passes both; a check on every note would fail them.
+- The reading on the sound gives the same counts as the reading on the asked curve in 23 of 24 cells, and the worst note within 17 cents. So the rule can be reimplemented on a recording.
+- Pitch movement does not change with the tuning: `still` stays within 5 points across tune=1, 0.2 and 0 in every case.
+
+How often the guard acts: the five rated voices (azure, leona, tiger, triton, apollo), his sentence and the hook, four performances each, read on the asked curve. Of 620 notes at tune=0, 10 arrive beyond 35 cents, none beyond 50, worst 48, typical 2. `tune=vowel` moved those 10 by 38 to 48 cents: tiger and apollo 'shake' about 45 flat on three of four performances, one 'night' each on tiger, triton and apollo, one triton 'shake'. azure and leona: nothing in any performance.
+
+Equal in both programs: seven scores chosen so the step moves many notes (`near=35` after tune=1 on azure and on apollo, `tune=vowel near=5` on tiger, `tune=0.5 near=20` on triton, apollo with borrowed pitch and `tune=vowel near=30` on its voice line, single lines mixing `tune=vowel`, `tune=0.5 near=20 expr=0.8` and `near=0`, `tune=vowel near=4` on azure): every file byte for byte the same from `bin/sing` and from `tools/neural.py`. With `near` at 0, the default, both still write the files of the rated path.
+
+Not verified: which tuning he hears as in key below about 100 cents. The only evidence is the 5 on the man's hook. No sound was judged here.
+
+### Doc lines for the coordinator to place
+
+GUIDE.md, the **sing** paragraph, in place of the `tune` clause:
+
+    `tune` (`vowel`: the singer's own intonation, and a note that arrives more than `near` cents from its written pitch, 35 unless given, is moved onto it whole by a smooth shift, with the slide, the drift and the vibrato left as sung; or a number 0-1: how far the middle of each whole note is pulled onto the score, the older way, which at 1 throws the vowel of a note that is half consonants up to three semitones sharp)
+
+`research/voice/notes/neural.md`, the controls line: add `near` (cents; 0 off) and `tune=vowel`; take out `pitch=curve`, which no longer exists (`pitch` is `model`, `notes` or an installed voice). `research/voice/tools/README.md` line 49 names `pitch=curve` too.
+
+GUIDE.md or vocals.md, wherever the singer's speed is described:
+
+    The singer is a C program, `bin/sing`, built from `engine/sing.c` by `setup.sh` (and again by itself whenever the source is newer). `tools/neural.py write` hands every call to it and prints who sang; it sings by itself only for `tight=1`, `--align`, a reference-clip voice, or a voice that is not installed yet, which it fetches first. `NEURAL_C=0` keeps everything in Python. The two write the same files byte for byte.
+
+Settings read from the environment: `NEURAL_THREADS` (4), `NEURAL_GPU` (the sound stage on the graphics chip: on in the loaded singer, `0` off, `1` everywhere), `NEURAL_KEEP=0` (do not use or store kept phrases), `NEURAL_LOADED=0` (do not use a loaded singer), `NEURAL_C=0`. Commands of `tools/neural.py`: `write SCORE [--again] [key=value ...]`, `serve [MINUTES]`, `flat [VOICE ...]`, `fetch VOICE`, `voices`.
