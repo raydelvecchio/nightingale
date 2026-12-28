@@ -18,6 +18,7 @@ Voices
     energy   -3..3   effort / loudness of the tone itself                                       vibrato  0..2   scale on the vibrato the pitch model sings (1 = as learned)
     tech     any of mix falsetto breathy pharyngeal vibrato glissando belt fry straight (joined with +)
     oct      whole octaves added to every note (a man reading a woman's line)                   steps    solver steps (quality against time, default 24)
+    depth    0..1    how much of the sound the flow decoder re-imagines from the smooth first guess (0 = smooth and plain, 1 = everything; default .5)
   In a score, `take body=NAME` picks the voice (ana, leo, nox, wisp, belt exist, so every vocal.py score sings unchanged), and a take may override
   breath= tension= energy= vibrato= tech= for that take alone. A word ending in ! is sung with more effort, ? with less.
 
@@ -200,7 +201,7 @@ class Data:
             C = np.zeros((it["n"], 3), "f4"); key = it["spk"] * 64 + it["ph"]
             for j, k in enumerate(("en", "br", "tilt")):
                 mu = np.array([st.get((k, int(u)), (np.nan, 1.))[0] for u in key]); sd = np.array([st.get((k, int(u)), (0., 1.))[1] for u in key])
-                zc = (it[k] - mu) / sd; zc[~np.isfinite(zc)] = 0; C[:, j] = box(np.clip(zc, -3, 3), 9)
+                zc = (it[k] - mu) / sd; zc[~np.isfinite(zc)] = 0; C[:, j] = box(np.clip(zc, -3, 3), 27)
             it["ctrl"] = C
             # where in its phoneme each frame is, and how long that phoneme lasts
             b = np.flatnonzero(np.diff(it["idx"], prepend=-1, append=-1)); pos = np.zeros((it["n"], 2), "f4")
@@ -259,8 +260,10 @@ class Flow(nn.Module):
         for b in s.b: h = b(h, c)
         return s.o(s.n(h))
 
-    def loss(s, x1, c, w):
-        t = torch.rand(len(x1), device=x1.device); x0 = torch.randn_like(x1); xt = t[:, None, None] * x1 + (1 - t[:, None, None]) * x0
+    def loss(s, x1, c, w, shallow=False):
+        t = torch.rand(len(x1), device=x1.device)
+        if shallow: t = torch.where(torch.rand_like(t) < .7, .5 + .5 * t, t)  # most of the practice goes to the half that is used when singing: refining a rough mel
+        x0 = torch.randn_like(x1); xt = t[:, None, None] * x1 + (1 - t[:, None, None]) * x0
         return (((s(xt, t, c) - (x1 - x0)) ** 2).mean(-1) * w).sum() / w.sum()
 
     @torch.no_grad()
@@ -287,10 +290,10 @@ class Acoustic(nn.Module):
 
     def loss(s, mel, mask, *a):
         c, aux = s.cond(*a); x = (mel - MMU) / MSD
-        return ((aux - x).abs().mean(-1) * mask).sum() / mask.sum(), s.flow.loss(x, c, mask)
+        return ((aux - x).abs().mean(-1) * mask).sum() / mask.sum(), s.flow.loss(x, c, mask, True)
 
     @torch.no_grad()
-    def sing(s, *a, steps=24, start=0., gen=None, aux_only=False):
+    def sing(s, *a, steps=24, start=.5, gen=None, aux_only=False):
         c, aux = s.cond(*a)
         if aux_only: return aux * MSD + MMU
         return s.flow.sample(c, NMEL, steps, aux, start, gen) * MSD + MMU
@@ -421,7 +424,7 @@ def batch_ac(D, B, T, rng):
     for b in range(B):
         it = D.items[rng.integers(len(D.items))]; n = it["n"]; a = rng.integers(0, max(1, n - T + 1)); z = min(n, a + T); L = z - a
         X["mel"][b, :L] = it["mel"][a:z]; X["mask"][b, :L] = 1; X["ph"][b, :L] = it["ph"][a:z]; X["f0"][b, :L] = it["f0"][a:z]; X["spk"][b] = it["spk"]; X["pos"][b, :L] = it["pos"][a:z]
-        X["ctrl"][b, :L] = it["ctrl"][a:z] * (rng.random(3) > .1)
+        X["ctrl"][b, :L] = it["ctrl"][a:z] * (rng.random(3) > .15) * (rng.random() > .4)  # often no expression is given at all, so "all zeros" sings naturally
         if rng.random() > .15: X["tech"][b, :L] = techvec(it["tech"][a:z])
     return {k: torch.as_tensor(v, device=DEV) for k, v in X.items()}
 
@@ -559,7 +562,7 @@ def timeline(syl, durs, lead=.45, tail=.4):
 
 
 # ---------------------------------------------------------------- voices
-VKEYS = dict(mix="", pitch="", breath=0., tension=0., energy=0., vibrato=1., tech="", oct=0., steps=24., like="")
+VKEYS = dict(mix="", pitch="", breath=0., tension=0., energy=0., vibrato=1., tech="", oct=0., steps=24., depth=.5, like="")
 BUILTIN = dict(  # the names vocal.py scores already use, sung by learned singers; replaced by better ones as more singers are trained
     ana="mix=EN-Alto-1:1", leo="mix=EN-Tenor-1|IT-Bass-2|DE-Tenor-1|ES-Bass-1|EN-Alto-1:1", wisp="mix=EN-Alto-2:1 breath=1.5 tension=-1 tech=breathy", nox="mix=IT-Bass-1|ES-Bass-1|EN-Tenor-1|EN-Alto-1:1 tension=-1 energy=-.5", belt="mix=EN-Alto-2:1 tension=1.5 energy=1.5 tech=mix",
     alto1="mix=EN-Alto-1:1", alto2="mix=EN-Alto-2:1", tenor="mix=EN-Tenor-1|DE-Tenor-1|EN-Alto-1:1", duo="mix=EN-Alto-1:.5,EN-Alto-2:.5",
@@ -656,7 +659,7 @@ def perform(syl, V, seed=1, lead=.45, stage="net", f0=None):
     tech = np.zeros((tl["n"], len(TECH)), "f4")
     for t in filter(None, V["tech"].split("+")): tech[tl["ph"] > 1, TECH.index(t)] = 1
     e, _ = spkvec(net, ck, V["mix"]); g = torch.Generator(device=DEV).manual_seed(int(seed)); T = lambda a: torch.as_tensor(a, device=DEV)[None]
-    mel = net.sing(T(tl["ph"]), T(hz), e, T(tech), T(controls(tl, V, rng)), T(tl["pos"]), steps=int(V["steps"]), gen=g)[0].cpu().numpy()
+    mel = net.sing(T(tl["ph"]), T(hz), e, T(tech), T(controls(tl, V, rng)), T(tl["pos"]), steps=int(V["steps"]), start=1 - float(os.environ.get("OWN_DEPTH", V["depth"])), gen=g, aux_only=float(os.environ.get("OWN_DEPTH", V["depth"])) <= 0)[0].cpu().numpy()
     return vocode(mel, hz), tl["lead"]
 
 

@@ -62,6 +62,41 @@
   "score": 53.1,
   "stars": 2.23
  },
+ "reskinned/control-real-singer-f1-through-bigvgan-vocoder-only": {
+  "at": "2026-12-27 22:08",
+  "evidence": 4.29,
+  "judge": "2026-12-27 18:53",
+  "score": 98.3,
+  "stars": 4.76
+ },
+ "reskinned/control-real-singer-f1-through-nsf-vocoder-only": {
+  "at": "2026-12-27 22:08",
+  "evidence": 4.19,
+  "judge": "2026-12-27 18:53",
+  "score": 98.0,
+  "stars": 4.76
+ },
+ "reskinned/control-real-singer-f1-untouched": {
+  "at": "2026-12-27 22:08",
+  "evidence": 4.22,
+  "judge": "2026-12-27 18:53",
+  "score": 98.2,
+  "stars": 4.76
+ },
+ "reskinned/control-real-singer-m3-through-bigvgan-vocoder-only": {
+  "at": "2026-12-27 22:08",
+  "evidence": 3.41,
+  "judge": "2026-12-27 18:53",
+  "score": 96.2,
+  "stars": 4.71
+ },
+ "reskinned/control-real-singer-m3-through-nsf-vocoder-only": {
+  "at": "2026-12-27 22:08",
+  "evidence": 3.52,
+  "judge": "2026-12-27 18:53",
+  "score": 96.3,
+  "stars": 4.73
+ },
  "reskinned/seed-f1-solo": {
   "at": "2026-12-27 20:33",
   "evidence": 0.84,
@@ -166,5 +201,26 @@
   "judge": "2026-12-27 18:53",
   "score": 54.1,
   "stars": 2.24
+ },
+ "voices/bruno-deep-bass-older-man": {
+  "at": "2026-12-27 22:08",
+  "evidence": -3.53,
+  "judge": "2026-12-27 18:53",
+  "score": 4.6,
+  "stars": 1.82
+ },
+ "voices/gloria-powerful-gospel-belter": {
+  "at": "2026-12-27 22:08",
+  "evidence": -4.38,
+  "judge": "2026-12-27 18:53",
+  "score": 4.1,
+  "stars": 1.64
+ },
+ "voices/wren-soft-breathy-indie-voice": {
+  "at": "2026-12-27 22:08",
+  "evidence": -5.82,
+  "judge": "2026-12-27 18:53",
+  "score": 0.4,
+  "stars": 1.56
  }
 }

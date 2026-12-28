@@ -257,11 +257,11 @@ def render(guide, out, voice, method="seed", steps=30, cfg=.7, shift=0., rnd=0, 
     return y
 
 
-def cents(x, y):
+def cents(x, y, shift=0.):
     """Pitch kept? Median error in cents over frames both sing, the share within 50 cents, and the share of guide notes still sung."""
     n = min(len(x), len(y)); a = pitch(x[:n]); b = pitch(y[:n]); both = (a > 0) & (b > 0)
     if both.sum() < 5: return dict(cents=float("nan"), within50=0., sung=0.)
-    c = 1200 * np.log2(b[both] / a[both]); o = 1200 * np.round(np.median(c) / 1200); c = c - o
+    c = 1200 * np.log2(b[both] / a[both]) - 100 * shift; o = 1200 * np.round(np.median(c) / 1200); c = c - o
     return dict(cents=float(np.mean(np.abs(c))), within50=float((np.abs(c) < 50).mean()), sung=float(both.sum() / max((a > 0).sum(), 1)), octave=int(o // 1200))
 
 

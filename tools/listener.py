@@ -302,11 +302,12 @@ def fetch(key):
             try: u, a, b, pp = jobs.get_nowait()
             except queue.Empty: return
             def one():
+                if os.path.exists(pp) and os.path.getsize(pp) == b - a + 1: return  # another copy of setup got there first
                 d = get(u, {"Range": f"bytes={a}-{b}"} if b >= a else {}).read()
                 if len(d) != b - a + 1: raise IOError("short read")
                 open(pp + ".tmp", "wb").write(d); os.replace(pp + ".tmp", pp)
             again(one); done[0] += b - a + 1
-    ts = [threading.Thread(target=work, daemon=True) for _ in range(6)]; [t.start() for t in ts]
+    ts = [threading.Thread(target=work, daemon=True) for _ in range(int(os.environ.get("LISTENER_THREADS", 6)))]; [t.start() for t in ts]
     while any(t.is_alive() for t in ts): time.sleep(20); print(f"  {key}: {done[0] / 1e9:.2f} of {tot / 1e9:.2f} GB", flush=True)
     for f in fs:
         p = f"{dest}/{f['Path']}"

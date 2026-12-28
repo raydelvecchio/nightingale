@@ -6,7 +6,7 @@ Goal: an open audio-language model (audio + a question in, words out) that says 
 
 - `tools/listener.py` is written and parses; **no model has run yet** (weights still downloading).
 - Environment: `models/listener/.venv` (Python 3.12, `mlx-audio==0.6.13`, mlx 0.33). Built with `uv venv models/listener/.venv --python 3.12` and `uv pip install --python models/listener/.venv/bin/python mlx-audio==0.6.13 soundfile numpy scipy`. `python tools/listener.py setup [moss|lfm3|qwen2]` does the same and fetches weights.
-- Weights go to `models/listener/w/NAME/`. Downloads in progress (resumable, see "Downloading"):
+- Weights go to `models/listener/w/NAME/`. Downloads resumed 22:10 with `LISTENER_THREADS=12 python3 tools/listener.py setup lfm3` and `... setup moss` (each resumes from the `FILE.parts/` pieces already on disk; rerun the same command after any drop). A model is complete when its folder has `config.json` and no `.parts` folders:
   - `LiquidAI/LFM3-Audio-2B-MLX-8bit` (2.5 GB), key `lfm3`
   - `mlx-community/MOSS-Music-8B-Thinking-4bit` (6.0 GB), key `moss`, the main candidate: trained on music, answers questions about a clip, has time markers
   - not started: `mlx-community/Qwen2-Audio-7B-Instruct-4bit` (6.6 GB), key `qwen2`; its `logits()` in listener.py is a stub to finish if it is ever fetched
@@ -39,7 +39,7 @@ ModelScope works: file list at `https://www.modelscope.cn/api/v1/models/REPO/rep
 
 - real: `singers/*.wav` (38), `auditions/reference/*.wav`
 - built formant voice: `sounds/first/{solo,low,stack}-v1-1.wav`, `~/Downloads/voice checkpoint*.wav`, `auditions/built-voice/*.wav`
-- controls made for this test (session scratch, remake if gone): macOS `say -o` in four voices, a plain sawtooth "aaah" at 220 Hz and one stepping through three notes
+- controls made for this test, in `models/listener/controls/` (not committed; remake with macOS `say -o FILE --data-format=LEI16@22050` in voices Samantha, Fred, Daniel, "Good News", and a 6 s sawtooth at 220 Hz plus one stepping through three notes)
 - neural and others: `auditions/*/*.wav`
 - the person's ratings: `auditions/ratings.json` (1 robot to 5 person). So far: real singers 5, 5; formant voice 1, 2; DiffSinger chiaki 3, 3, 1; real singer through a vocoder 1.
 
