@@ -1,6 +1,6 @@
 # Steering sung vocals (`tools/steer.py`)
 
-Running notes. A fresh agent can continue from this file alone. Last update: 2026-12-27 23:30.
+Running notes. A fresh agent can continue from this file alone. Last update: 2026-12-27 23:25.
 
 ## What this is for
 
@@ -40,7 +40,7 @@ Both engines put the vowel on the written beat in what they feed their model, so
 - Against the neural singer's own fed boundaries (167 vowel starts, 3 voices, 128 and 140 BPM): -4 ms mean, half within 7 ms; nasals +1 ± 10, stops -3 ± 7, plosives -1 ± 6, glides -6 ± 30, h -16 ± 19.
 - Consequence: a mean miss under about 10 ms is at the ruler's floor. `lock` cannot honestly claim better than that.
 
-## For the own model (timing measured at acoustic step about 6,000, 23:25)
+## For the own model (timing measured at acoustic step about 6,000, 23:15)
 
 `steer.py prove own --takes 2`: 12 test lines, 2 takes each, at 128 and 140 BPM, 576 vowel starts; the vowel start heard by the ruler against the boundary `own.timeline` fed (= the written beat). + is late.
 
@@ -59,18 +59,58 @@ Both engines put the vowel on the written beat in what they feed their model, so
 
 ## What works, with numbers
 
-- `fit`: grid.txt 128 -> 130 BPM house (key unchanged, starts move 0 to 2 ms with the groove); -> techno 136 BPM F minor (every note 4 semitones down, range C3 to C5); `--bpm 174 --key "C major"` keeps the notes (relative key) and warns on short syllables; fitting back to 128 A minor gives the original score exactly.
-- `check`: on the neural stand-in's hook: +0 ms mean, spread 7, mean miss 5, 11 of 11 timed. Pitch is read inside each vowel only (consonants are often already on the next note).
-- `from` on three rendered songs whose truth is in their song files: tempo 130.00, 140.00, 144.00 BPM (all exact); key right on 2 of 3 (A minor, F minor; the third was heard as E minor instead of A minor, the neighbouring key a fifth up, which shares 6 of 7 notes); bar line right on 2 of 3 (one was 2 beats off). So: tempo can be trusted, key and bar line need the `!` close-call warnings and a listen. Takes about 2 seconds and 0.6 GB per track.
+Own model numbers below are from its acoustic checkpoint at about step 7,000 to 7,500 (27 Dec, 23:10 to 23:25). They move a few ms with every new checkpoint.
+
+- `fit`: grid.txt 128 -> 130 BPM house (key unchanged, starts move 0 to 2 ms with the groove); -> techno 136 BPM F minor (every note 4 semitones down, range C3 to C5); `--bpm 174 --key "C major"` keeps the notes (relative key) and warns on short syllables; fitting back to 128 A minor gives the original score exactly. A line with words on the off 16ths, fitted to the house starter (swing 53): 7 of 12 starts move by up to +12.9 ms.
+- Swing and groove are the renderer's own: `place` compares every hit the renderer reports with this tool's step times. Techno section: 297 hits, -0.01 ms. House section (swing 53): 173 hits, -0.01 ms, half within 0.4 ms. In the sound itself the kick strikes -0.7 ms from its step (spread 0.4 ms), so file time and step time line up.
+- `check`: neural stand-in's hook: +0 ms mean, spread 7, mean miss 5, 11 of 11 timed. Pitch is read inside each vowel only (consonants are often already on the next note). A locked score is timed against the score it was locked from (named in its first line).
+- `lock --engine own`, hook of grid.txt at 128 BPM: mean miss 20 ms -> 10 ms in one round (spread 25 -> 14). Asked to go under 5 ms it reached 8 ms and stopped: moving a start makes the model answer 10 to 15 ms differently each time, so it does not converge further. Each syllable keeps its best start so far; the best round is kept.
+- `lock --feel late=15`: the voice then sits +12 ms behind the beat on average (spread 15 ms).
+- `from` on three rendered songs whose truth is in their song files: tempo 130.00, 140.00, 144.00 BPM (all exact); key right on 2 of 3 (the third was heard as E minor instead of A minor, the neighbouring key, 6 of 7 notes shared); bar line right on 2 of 3 (the half-time one was 2 beats off). Tempo can be trusted; key and bar line need a listen. About 2 seconds and 0.6 GB per track.
 - `prove`: see "For the own model".
 
-## Not proven yet (next steps, in order)
+## The whole chain, proven once (own model)
 
-1. `lock --engine own` on a 4-bar hook: before and after numbers. Expect little gain, since the model already sits near the ruler's floor; the use is `--feel` and fixing single syllables.
-2. `place --write NAME --short`: render through `bin/tt`, check the stem. The recipe `lead=1 level=-11` was rated 4 of 5 by the person.
-3. `harmony`, `double`, `adlibs`: written, not yet run end to end.
-4. The whole chain once (grid.txt fitted to a starter in another tempo and key, sung by the own model, locked, harmonised, placed, rendered), then two "steer test - ..." files to Downloads if the numbers are good.
-5. Swing and groove: `fit` moves syllables by the same formula the renderer uses (`steptime`), but this is only checked on paper; `place` prints the renderer's own start step against it.
+    steer.py fit scores/grid.txt starters/techno.song --out songs/steer_demo.txt      # 128 -> 136 BPM, A minor -> F minor, 20 of 55 starts moved up to 2 ms by the groove
+    steer.py harmony songs/steer_demo.txt hook third --song starters/techno.song     # hookthird: a third above in F minor; 2 long notes moved onto chord notes of bar 41
+    steer.py double songs/steer_demo.txt hook                                         # hookdouble: seed 2, 10 ms behind, starts 10 ms loose, pan 0.35, -6 dB
+    steer.py adlibs songs/steer_demo.txt hook                                         # 2 gaps: 2 beats and 1.5 beats
+    steer.py lock songs/steer_demo.txt --engine own --sound hook,hookthird,hookdouble # sings, measures, corrects -> songs/steer_demo_lock.txt, sounds/steer_demo_lock/
+    steer.py check songs/steer_demo_lock.txt steer_demo_lock hook --song starters/techno.song
+    steer.py place songs/steer_demo_lock.txt starters/techno.song --write steer_demo --short   # songs/steer_demo.song, build/steer_demo/
+    steer.py click songs/steer_demo_lock.txt steer_demo_lock hook OUT.wav --song starters/techno.song
+
+| | before lock | after lock (1 round) |
+| --- | --- | --- |
+| lead, harmony and double together (33 syllables) | mean miss 12 ms, spread 23, worst +115 | mean miss 7 ms, spread 14, worst +67; 30 of 33 timed |
+| lead alone | | -2 ms mean, spread 10, mean miss 6, worst -29 ('close'); 11 of 11 timed |
+| harmony alone | | +10 ms mean, spread 19, mean miss 10; 'don't' still 67 ms late |
+| double alone | | -3 ms mean, spread 5, mean miss 5; 9 of 11 timed |
+| lead inside the rendered song (its stem) | | -3 ms mean, spread 10, mean miss 7; 10 of 11 timed |
+
+Lead after locking: 90% of the words understood, notes 12 cents off typically, 10 of 11 within 30 cents; 'hold' (first note, F4) is sung about 107 cents sharp (reported, not fixed: pitch belongs to the model). In the song the lead sits 4.4 dB under everything else while it sings (`lead=1 level=-11`), backing voices at -17, and the render prints no `!` line once the backing track also has `lead=1` (without it the master called the mids 3 dB too loud).
+
+The same on the swung house starter with a two-bar line on off 16ths: mean miss 14 -> 5 ms, but only 9 of 12 starts were clear enough to time (six syllables under 150 ms, which `fit` warned about).
+
+Listening files saved to Downloads (own model only): "steer test - own model hook with harmony and double in the techno drop (136 BPM F minor).wav" and "steer test - own model hook alone with a click on every beat (136 BPM).wav". Not rated yet. Kept on this computer as proof: `songs/steer_demo*.txt`, `songs/steer_demo.song`, `sounds/steer_demo_lock/`, `build/steer_demo/`.
+
+## What does not work, or is not proven
+
+- `lock` does not get under about 6 to 10 ms mean miss: that is the ruler's floor plus the model answering differently every time a start moves. Single outliers stay (a harmony syllable 67 ms late).
+- About 9% of vowel starts cannot be timed (soft consonants). Starts after l r w y h are only good to 10 to 15 ms.
+- `from`: key and bar line are right 2 times of 3 on the three songs tried; untested on music not made here. Its `!` close-call lines did not fire on the two misses, so they are not a safeguard yet.
+- In a song, only the lead is timed (backing voices share one stem). The voice is measured on its stem, not in the full mix.
+- `harmony` follows the key and the chords it reads from the song's patterns; whether a harmony sounds right has not been heard by anyone.
+- `bin/tt` uses one thread per track for the second or so it renders; `steer.py` cannot cap that. Short sections only.
+- The feel table from real acapellas is not built (no labels yet).
+- `models/steer/ear.npz` is not committed; a fresh checkout needs `steer.py learn` (one minute, needs the singing set in `TEMPORARY/`).
+
+## Next steps
+
+1. When the labelled house acapellas arrive: build `models/steer/feel-house.json` (below) and `lock --feel learned`.
+2. Re-run `steer.py prove own --takes 2` at each new own-model checkpoint and update "For the own model".
+3. `from`: fix the bar line on half-time tracks (use the kick and snare pattern, not only chord changes) and test on tracks from outside.
+4. Let `lock` re-sing a single stubborn syllable with another seed instead of moving it again.
 
 ## Plan: timing feel learned from real house acapellas
 

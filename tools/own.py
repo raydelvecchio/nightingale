@@ -506,11 +506,15 @@ class Data:
         s.semb = {nm: (e[1] / (np.linalg.norm(e[1]) + 1e-9)).astype("f4") for nm, e in s.eacc.items() if nm in s.spk}; s.rng = {nm: np.median(r, 0).round(1).tolist() for nm, r in s.racc.items() if r and nm in s.spk}
         # how long real singers hold each consonant before and after a vowel, and how that shrinks when the syllable is short (fast songs):
         # log(seconds) = a + b * log(seconds of the syllable), fitted per consonant, so quick lines get quick consonants instead of squeezed vowels
-        s.durs = {}
+        # A consonant with few examples, or none at fast tempos (CH kept 134 ms at 128 BPM and made its vowel late), leans on the slope all consonants
+        # in that position share.
+        s.durs = {}; F = {}
         for k, v in s.dacc.items():
             if len(v) < 8: continue
-            x = np.log(np.clip([q[0] for q in v], .08, 3)); y = np.log(np.clip([q[1] for q in v], .02, .4)); b = float(np.clip(np.polyfit(x, y, 1)[0], 0, .7)) if len(v) >= 40 else 0.
-            s.durs[f"{k[0]}:{k[1]}"] = [float(np.median(y - b * x)), b]
+            x = np.log(np.clip([q[0] for q in v], .08, 3)); y = np.log(np.clip([q[1] for q in v], .02, .4)); F[k] = (x, y, float(np.clip(np.polyfit(x, y, 1)[0], 0, .7)) if len(v) >= 40 else None)
+        for k, (x, y, b) in F.items():
+            pool = [(len(q[0]), q[2]) for kk, q in F.items() if kk[1] == k[1] and q[2] is not None]; b0 = float(np.average([q[1] for q in pool], weights=[q[0] for q in pool])) if pool else 0.
+            b = b0 if b is None else (len(x) * b + 1500 * b0) / (len(x) + 1500); s.durs[f"{k[0]}:{k[1]}"] = [float(np.median(y - b * x)), float(b)]
 
     def pools(s):
         """Shelves to draw lessons from: (performance model or acoustic, category, invented person or not) -> clips. Clips with effects or separation
@@ -590,7 +594,8 @@ class Flow(nn.Module):
 
     @torch.no_grad()
     def sample(s, c, dim, steps=24, x1=None, start=0., gen=None, g=1.):
-        x = torch.randn(c.shape[0], c.shape[1], dim, device=c.device, generator=gen)
+        if isinstance(gen, int): x = torch.as_tensor(np.random.default_rng(gen).standard_normal((c.shape[1], dim), dtype="f4"), device=c.device)[None].expand(c.shape[0], -1, -1).clone()  # frame by frame, in order
+        else: x = torch.randn(c.shape[0], c.shape[1], dim, device=c.device, generator=gen)
         if x1 is not None and start > 0: x = start * x1 + (1 - start) * x
         ts = torch.linspace(start, 1, steps + 1, device=c.device)
         def vel(x, t):
@@ -852,7 +857,7 @@ def train(which="acoustic", steps=20000, B=16, T=256, lr=4e-4, only=None, name=N
     if ck: M.load_state_dict(ck["model"]); step = ck["step"]; ema = {k: v.to(DEV) for k, v in ck["ema"].items()}; opt.load_state_dict(ck["opt"])
     elif old: sd, ema = grow(old, M); M.load_state_dict(sd); ema = {k: v.to(DEV) for k, v in ema.items()}; step = old["step"]
     else: ema = {k: v.detach().clone() for k, v in M.state_dict().items()}
-    perf = which != "acoustic"; rng = np.random.default_rng(step + 1); log = open(f"{OWN}/logs/train-{name}.log", "a"); t0 = time.time(); step0 = step; end = step + steps; run = []; told = D.hours() + D.hours(True)
+    perf = which != "acoustic"; rng = np.random.default_rng(step + 1); log = open(f"{OWN}/logs/train-{name}.log", "a"); t0 = time.time(); step0 = step; end = step + steps; run = []; last = np.zeros(2); told = D.hours() + D.hours(True)
     def say(m): print(m, flush=True); log.write(m + "\n"); log.flush()
     sh = lambda: ", ".join(f"{c} {v:.0%}" for c, v in D.share[perf].items())
     how = "continued" if ck else f"grown from {'the model at' if grow_ else (frm or which) + ' at'} step {step}" if old else "new"
@@ -870,7 +875,7 @@ def train(which="acoustic", steps=20000, B=16, T=256, lr=4e-4, only=None, name=N
             X = batch_pi(D, B, T, rng); e = M.who(X["spk"], X["emb"], X["keep"]) if cfg.get("emb") else X["spk"]; c = M.cond(X["ph"], X["num"], e, X["tech"], X["src"]); loss = M.flow.loss(X["y"], c, X["w"]); run.append((loss.item(), 0.))
         opt.zero_grad(set_to_none=True); loss.backward(); nn.utils.clip_grad_norm_(M.parameters(), 1.); opt.step(); step += 1
         with torch.no_grad():
-            dk = min(.999, (1 + step - step0) / (10 + step - step0)) if old else min(.999, (1 + step) / (10 + step))
+            dk = .999 if old else min(.999, (1 + step) / (10 + step))  # a grown model keeps the long average it inherited
             for k, v in M.state_dict().items():
                 if v.dtype.is_floating_point: ema[k].mul_(dk).add_(v.detach(), alpha=1 - dk)
                 else: ema[k].copy_(v)
@@ -1077,13 +1082,13 @@ def sing_pitch(tl, V, seed, own=None):
     tech = np.zeros((tl["n"], len(TECH)), "f4")
     for t in filter(None, V["tech"].split("+")): tech[tl["note"] > 0, TECH.index(t)] = 1
     tech = np.maximum(tech, tl["wtech"])
-    g = torch.Generator(device=DEV).manual_seed(int(seed)); e, _ = spkvec(net, ck, f"{who}:1") if V["pitch"] or not V["ref"] else spkvec(net, ck, "", V["ref"])
+    g = int(seed); e, _ = spkvec(net, ck, f"{who}:1") if V["pitch"] or not V["ref"] else spkvec(net, ck, "", V["ref"])
     c = net.cond(torch.as_tensor(tl["ph"], device=DEV)[None], torch.as_tensor(num, device=DEV)[None], e, torch.as_tensor(tech, device=DEV)[None], _style(V, net))
     Y = net.flow.sample(c, 4, 24, gen=g)[0].cpu().numpy(); y = Y[:, 0] * PSC; C = Y[:, 1:] * (tl["note"] > 0)[:, None]
     slow = box(y, 21); y = slow + (y - slow) * V["vibrato"] * tl["vibm"]  # the vibrato control scales what moves faster than a quarter second
     # a sung note may wander, but must be the written note: `tune` pulls the settled part of each note toward it (0 = as sampled, 1 = centred exactly;
     # the slide into the note, the vibrato and the drift inside it stay), and nothing is allowed to sit more than a fifth of a semitone off
-    b = np.flatnonzero(np.diff(nf, prepend=-1e3, append=-1e3) != 0)
+    b = np.flatnonzero(np.diff(note, prepend=-1e3, append=-1e3) != 0)  # the notes as written: a rest before a note is not part of it (it was, and first notes of phrases went uncorrected)
     for a, z in zip(b[:-1], b[1:]):
         if z - a >= 6 and note[a] > 0:
             m = np.median(y[a + (z - a) // 3:z]); ex = V["tune"] * m; r = m - ex; ex += r - np.clip(r, -.2, .2)
@@ -1119,7 +1124,7 @@ def perform(syl, V, seed=1, lead=.45, stage="net", f0=None):
     tech = np.zeros((tl["n"], len(TECH)), "f4")
     for t in filter(None, V["tech"].split("+")): tech[tl["ph"] > 1, TECH.index(t)] = 1
     tech = np.maximum(tech, tl["wtech"])
-    e, _ = spkvec(net, ck, V["mix"], V["ref"]); g = torch.Generator(device=DEV).manual_seed(int(seed)); T = lambda a: torch.as_tensor(a, device=DEV)[None]
+    e, _ = spkvec(net, ck, V["mix"], V["ref"]); g = int(seed) + 7919; T = lambda a: torch.as_tensor(a, device=DEV)[None]
     mel = net.sing(T(tl["ph"]), T(hz), e, T(tech), T(controls(tl, V, live)), T(tl["pos"]), None, _style(V, net), torch.tensor([V["size"] / 12], device=DEV) if net.cfg.get("shift") else None, None, steps=int(V["steps"]), start=1 - float(os.environ.get("OWN_DEPTH", V["depth"])), gen=g, aux_only=float(os.environ.get("OWN_DEPTH", V["depth"])) <= 0, g=float(os.environ.get("OWN_SHARP", V["sharp"])))[0].cpu().numpy()
     return vocode(mel, hz), tl["lead"]
 
@@ -1308,20 +1313,29 @@ def verify(vname="ana", note="A4"):
     """Does each control do what it says? One line is sung with each control low, neutral and high (same seed), and the thing it should change is measured."""
     V0 = voice(vname); m0 = midi(note); nn_ = lambda k: f"{'CCDDEFFGGAAB'[(m0 + k) % 12]}{'#' if (m0 + k) % 12 in (1, 3, 6, 8, 10) else ''}{(m0 + k) // 12 - 1}"
     syl = phrase(f"hold:{nn_(0)}:1 me:{nn_(-2)}:1 close:{nn_(-5)}:1 to/night:{nn_(-2)}/{nn_(0)}:1/4", 100); isv = lambda ph: (ph >= 2) & (ph < 2 + len(VOWS))
+    import librosa
+    fr = librosa.mel_frequencies(n_mels=NMEL, fmin=FMIN, fmax=FMAX); cb = (fr > 300) & (fr < 5000)
     def run(**kw):
         V = dict(V0, **kw); x, lead = perform([dict(s_) for s_ in syl], V, 5); tl = timeline([dict(s_) for s_ in syl], _durs()); mel, f0, en, br, tilt = analyse(x.astype("f4")); n = min(len(mel), tl["n"]); ph = tl["ph"][:n]; v = isv(ph)
         held = np.zeros(n, bool); a = int((syl[-1]["t"] + tl["lead"] + .5) * FPS); z = int((syl[-1]["t"] + syl[-1]["d"] + tl["lead"] - .2) * FPS); held[a:z] = True; st = 69 + 12 * np.log2(np.maximum(f0[:n], 1) / 440); hv = held & (f0[:n] > 0)
         cl = [d for _, _, _, d in conlev(en[:n], ph)]
         return dict(loud=float(en[:n][v].mean()), noise=float(np.nanmean(br[:n][v])), tilt=float(tilt[:n][v].mean()), cons=float(np.mean(cl)), vib=float(100 * np.sqrt(2) * np.std(st[hv] - box(st[hv], 15))) if hv.sum() > 30 else 0.,
-                    move=float(np.std(box(en[:n], 9)[held])), contrast=tone(mel[:n], ph)[0], pitch=float(np.median(st[hv])) if hv.sum() else 0.)
+                    move=float(np.std(box(en[:n], 9)[held])), contrast=tone(mel[:n], ph)[0], pitch=float(np.median(st[hv])) if hv.sum() else 0.,
+                    centre=float(12 * np.log2((np.exp(mel[:n][v][:, cb]) * fr[cb]).sum() / np.exp(mel[:n][v][:, cb]).sum() / 1000)), who=embed(x.astype("f4")))
     tests = [("energy", (-2, 0, 2), "loud", "dB loudness of the vowels as sung (before levelling)"), ("breath", (-2, 0, 2), "noise", "dB of noise between the harmonics"), ("tension", (-2, 0, 2), "tilt", "dB brighter (2-6 kHz against 0.1-1.5 kHz)"),
              ("clarity", (-2, 0, 2), "cons", "dB consonants against their vowels"), ("vibrato", (0, 1, 2), "vib", "cents of vibrato on the held note"), ("life", (0, 1, 2), "move", "dB of loudness movement inside the held note"),
              ("sharp", (1, 1.5, 2.5), "contrast", "contrast of the vowels (ln units)"), ("oct", (-1, 0, 0), "pitch", "midi note of the held note")]
+    if _models()["acoustic"]["net"].cfg.get("shift"): tests.append(("size", (-3, 0, 3), "centre", "semitones: where the weight of the vowels' spectrum sits (0.3 to 5 kHz, against 1 kHz)"))
     rows = []
     for key, vals, what, unit in tests:
         r = [run(**{key: float(v)})[what] for v in vals]; d = r[-1] - r[0]; mono = (r[1] - r[0]) * (r[2] - r[1]) >= 0
         verdict = "works" if d > (.5 if what != "vib" else 8) and mono else "works, not evenly" if d > .5 else "backwards" if d < -.5 else "no clear effect"
         l = f"{key:8s} {' / '.join(f'{v:g}' for v in vals):12s} -> {' / '.join(f'{v:.1f}' for v in r):22s} {unit}: {verdict}"; print(l, flush=True); rows.append(l)
+    if _models()["acoustic"]["net"].cfg.get("emb"):  # a voice taken from a recording: is the result nearer to that recording's voice than to the voice it replaced?
+        for ref in sorted(glob.glob(f"{ROOT}/cast/*/ref.wav"))[:3]:
+            e = refemb(ref); a = run(ref=os.path.relpath(ref, ROOT))["who"]; b = run()["who"]
+            if a is not None and b is not None:
+                l = f"ref      {os.path.basename(os.path.dirname(ref)):12s} -> similarity of the take to that recording's voice {float(a @ e):.2f} (the same line in {vname}'s voice: {float(b @ e):.2f}): {'works' if a @ e > b @ e + .1 else 'no clear effect'}"; print(l, flush=True); rows.append(l)
     open(f"{OWN}/logs/verify.log", "a").write(f"# {time.strftime('%F %T')} {vname} acoustic step {_models()['acoustic']['step']}\n" + "\n".join(rows) + "\n"); return rows
 
 

@@ -474,7 +474,7 @@ def check(path, st=None, only=None, song_path=None, tol=20., cents=30., words=Tr
         print(f"  timing  {told(t)}")
         if t:
             for r in rows:
-                if r["ok"] and abs(r["ms"] - push) > tol_ * (1.5 if r["soft"] else 1): warn(f"{nm}: '{r['word']}' on beat {num(round(r['beat'], 3))} opens {abs(r['ms']):.0f} ms {'late' if r['ms'] > 0 else 'early'} (allowed {tol_ * (1.5 if r['soft'] else 1):.0f} ms)")
+                if r["ok"] and abs(r["ms"] - push) > tol_ * (1.5 if r["soft"] else 1): warn(f"{nm}: '{r['word']}' on beat {num(round(r['beat'], 3))} opens {abs(r['ms'] - push):.0f} ms {'late' if r['ms'] > push else 'early'}{' of where the feel puts it' if push else ''} (allowed {tol_ * (1.5 if r['soft'] else 1):.0f} ms)")
             if abs(t["mean"] - push) > tol / 2: warn(f"{nm}: the whole take sits {abs(t['mean']):.0f} ms {'behind' if t['mean'] > 0 else 'ahead of'} the beat")
             if t["n"] < .6 * t["of"]: warn(f"{nm}: only {t['n']} of {t['of']} vowel starts were clear enough to time: the words may be mushy")
         else: warn(f"{nm}: no vowel start could be timed: is this the take of this score?")

@@ -26,7 +26,7 @@ Where things go
     data-record/cache/            listings fetched from the sources (no audio)
 
 Rules built in: only files a site offers as a download; no stream recording, no logins; at most
-3 connections from the job (one is left for looking around), a pause between requests, back off on
+4 connections from the job, a pause between requests, back off on
 errors; stop when TEMPORARY/web reaches 120 GB; archives are unpacked into their own folder and only
 audio and text are kept; nothing downloaded is ever run.
 """
@@ -59,11 +59,17 @@ CACHE = os.path.join(REC, 'cache')
 VENV = os.path.join(ROOT, 'models', 'gather', '.venv')
 UA = 'nightingale-gather/0.1 (music research collector)'
 CAP_BYTES = 120 * 10**9          # stop when TEMPORARY/web holds this much
-JOB_CONNECTIONS = 3              # the job's share of the 4 allowed connections
+JOB_CONNECTIONS = int(os.environ.get('GATHER_CONNECTIONS') or 2)   # this process's share of the 4 allowed connections
 AUDIO_EXT = {'mp3', 'flac', 'wav', 'ogg', 'oga', 'aif', 'aiff', 'm4a', 'opus', 'wma'}
 LOSSLESS = {'flac', 'wav', 'aif', 'aiff'}
 TEXT_EXT = {'txt', 'md', 'lrc', 'rtf'}
-PLAN = ['ccmixter', 'stems', 'jamendo', 'archive', 'fma', 'soundcloud', 'packs']
+# `all` runs the lanes side by side, each lane's sources one after another. The numbers add up to 4:
+# every host here answers slowly, so the lanes do not take speed from each other.
+LANES = [
+    ('voices', 2, ['ccmixter']),
+    ('tracks', 1, []),
+]
+MINE = ('ccmixter', 'stems', 'jamendo', 'archive', 'fma', 'soundcloud', 'packs')   # record files this tool owns
 
 STOP = threading.Event()
 
@@ -282,7 +288,7 @@ def download(url, dest, referer=None, max_bytes=None, headers=None, tries=40):
                     ctype = (r.headers.get('Content-Type') or '').lower()
                     with open(part, 'ab' if have else 'wb') as f:
                         while True:
-                            chunk = r.read(262144)
+                            chunk = r.read(32768)
                             if not chunk:
                                 break
                             f.write(chunk)
@@ -495,11 +501,12 @@ class Progress:
         el = max(1.0, time.time() - self.t0)
         d['MB_per_s'] = round(d['bytes_this_run'] / el / 1e6, 2)
         d['GB_under_TEMPORARY_web'] = round(BUDGET.bytes / 1e9, 2)
-        tmp = os.path.join(REC, 'progress.json.tmp')
+        name = 'progress-%s.json' % (d.get('source') or 'none')
+        tmp = os.path.join(REC, name + '.tmp')
         try:
             with open(tmp, 'w') as f:
                 json.dump(d, f, indent=1)
-            os.replace(tmp, os.path.join(REC, 'progress.json'))
+            os.replace(tmp, os.path.join(REC, name))
         except OSError:
             pass
 
@@ -627,6 +634,7 @@ def run_source(source, tasks, args, workers=3):
                     if STOP.is_set():
                         break
             PROG.write()
+            write_queue(every=600)
     except SourceDown as e:
         stopped = 'source down: %s' % e
     except KeyboardInterrupt:
@@ -782,9 +790,12 @@ def _secs(ps):
         return None
 
 
-def cc_pick(up):
-    """Which files of an upload to fetch: every voice file (best format), the text, and one full
-    mix when it has the same length as a voice file (a truth pair for the separator)."""
+def cc_pick(up, big=False):
+    """Which files of an upload to fetch: every voice file, the text, and one full mix when it has
+    the same length as a voice file (a truth pair for the separator). The site answers at 10 to
+    20 KB a second, so the first pass takes the smallest format of each take and leaves files over
+    40 MB (zips over 60 MB); `--big` takes those and the lossless copies too."""
+    cap_file, cap_zip = (400e6, 600e6) if big else (40e6, 60e6)
     extra = up.get('upload_extra') if isinstance(up.get('upload_extra'), dict) else {}
     up_types = set((extra.get('ccud') or '').split(','))
     up_is_pell = 'acappella' in up_types
@@ -824,21 +835,15 @@ def cc_pick(up):
     alts = [d for d in voice if d['alt']]
     main = [d for d in voice if not d['alt']]
     if alts and main:
-        first = main[0]
-        best = None
-        for d in alts:
-            if d['ext'] in LOSSLESS and d['size'] <= 250e6 and first['ext'] not in LOSSLESS:
-                best = d
-                break
-        if best:
-            main = [best] + main[1:]
+        same = sorted([main[0]] + alts, key=lambda d: d['size'] or 1e12)
+        main = (same if big else same[:1]) + main[1:]
     elif alts and not main:
-        main = alts[:1]
+        main = alts if big else sorted(alts, key=lambda d: d['size'] or 1e12)[:1]
     for d in main:
-        if d['size'] <= 400e6:
+        if d['size'] <= cap_file:
             picks.append(dict(d, kind='acapella'))
     for d in out:
-        if d['ext'] == 'zip' and d['size'] <= 600e6:
+        if d['ext'] == 'zip' and d['size'] <= cap_zip:
             names = [n for n in d['zipdir'] if ext_of(n) in AUDIO_EXT and '__MACOSX' not in n]
             wanted = [n for n in names if RE_VOICE.search(n) or (d['role'] == 'voice' and not RE_NOT_VOICE.search(n))]
             if wanted or (d['role'] == 'voice' and not d['zipdir']):
@@ -846,10 +851,10 @@ def cc_pick(up):
         elif d['ext'] in TEXT_EXT and d['size'] <= 2e6:
             picks.append(dict(d, kind='text'))
     vsecs = [d['secs'] for d in picks if d['kind'] == 'acapella' and d['secs']]
-    mixes = [d for d in out if d['role'] == 'mix' and d['ext'] in AUDIO_EXT and d['secs'] and d['size'] <= 250e6
+    mixes = [d for d in out if d['role'] == 'mix' and d['ext'] in AUDIO_EXT and d['secs'] and d['size'] <= cap_file
              and any(abs(d['secs'] - v) <= 2 for v in vsecs)]
     if mixes:
-        mixes.sort(key=lambda d: (d['ext'] not in LOSSLESS, d['f'].get('file_order') or 0))
+        mixes.sort(key=lambda d: d['size'] or 1e12)
         picks.append(dict(mixes[0], kind='stems'))
     return picks
 
@@ -864,7 +869,7 @@ def cc_tasks(args):
     for i in range(0, len(order), 20):
         for up in details.get(order[i:i + 20]):
             meta = cc_meta(up)
-            picks = cc_pick(up)
+            picks = cc_pick(up, args.big)
             group_has_mix = any(p['kind'] == 'stems' for p in picks)
             for p in picks:
                 f = p['f']
@@ -959,9 +964,7 @@ def style_rank(r):
 
 def build_queue():
     rows = []
-    for name in sorted(os.listdir(REC)):
-        if not name.endswith('.jsonl') or name in ('queue.jsonl', 'failed.jsonl'):
-            continue
+    for name in ['%s.jsonl' % m for m in MINE]:
         for r in read_jsonl(os.path.join(REC, name)):
             if not r.get('path') or r.get('kind') not in ('acapella', 'stems', 'track'):
                 continue
@@ -985,6 +988,21 @@ def build_queue():
     return len(rows)
 
 
+_queue_at = [0.0]
+
+
+def write_queue(every=0):
+    if every and time.time() - _queue_at[0] < every:
+        return
+    _queue_at[0] = time.time()
+    try:
+        n = build_queue()
+        if not every:
+            log('queue.jsonl rewritten:', n, 'files')
+    except OSError as e:
+        log('queue not written:', e)
+
+
 def job_alive():
     try:
         with open(os.path.join(REC, 'gather.lock')) as f:
@@ -998,8 +1016,8 @@ def job_alive():
 def status():
     print('%-11s %7s %8s %8s %9s %9s %7s   %s' % ('source', 'files', 'hours', 'GB', 'acapella', 'stems', 'track', 'on disk GB'))
     tot = [0, 0.0, 0.0]
-    for name in sorted(os.listdir(REC)) if os.path.isdir(REC) else []:
-        if not name.endswith('.jsonl') or name in ('queue.jsonl', 'failed.jsonl'):
+    for name in ['%s.jsonl' % m for m in MINE]:
+        if not os.path.exists(os.path.join(REC, name)):
             continue
         n = secs = size = disk = 0
         kinds = {}
@@ -1027,14 +1045,17 @@ def status():
         print('failed attempts:', ', '.join('%s %d' % kv for kv in sorted(fails.items())))
     pid = job_alive()
     print('job:', 'running, pid %d' % pid if pid else 'not running')
-    try:
-        with open(os.path.join(REC, 'progress.json')) as f:
-            p = json.load(f)
-        print('last progress (%s): source %s, new %s, skipped %s, failed %s, %.2f GB this run, %s MB/s, doing %s %s' % (
-            p.get('updated'), p.get('source'), p.get('new_files'), p.get('skipped'), p.get('failed'),
-            (p.get('bytes_this_run') or 0) / 1e9, p.get('MB_per_s'), len(p.get('doing') or []), p.get('note') or ''))
-    except (OSError, ValueError):
-        pass
+    for name in sorted(os.listdir(REC)):
+        if not re.match(r'progress-\w+\.json$', name):
+            continue
+        try:
+            with open(os.path.join(REC, name)) as f:
+                p = json.load(f)
+            print('progress %s (%s): new %s, skipped %s, failed %s, %.3f GB this run, %s MB/s, in flight %s. %s' % (
+                p.get('source'), p.get('updated'), p.get('new_files'), p.get('skipped'), p.get('failed'),
+                (p.get('bytes_this_run') or 0) / 1e9, p.get('MB_per_s'), len(p.get('doing') or []), p.get('note') or ''))
+        except (OSError, ValueError):
+            pass
 
 
 # ---------------------------------------------------------------- main
@@ -1051,6 +1072,44 @@ def take_lock():
             f.write('%d %s\n' % (os.getpid(), now()))
 
 
+def run_all(args):
+    """The one background job: every lane at once, each lane's sources in order, each source a fresh
+    process, so a source added to LANES while the job runs is picked up without a restart."""
+    me = os.path.abspath(__file__)
+    done, running = {}, {}
+    lanes, read_at = LANES, 0
+    while True:
+        asked = STOP.is_set() or os.path.exists(os.path.join(REC, 'STOP'))
+        if time.time() - read_at > 60:
+            read_at = time.time()
+            try:
+                lanes = json.loads(subprocess.run([sys.executable, me, 'plan'], capture_output=True, text=True).stdout)
+            except ValueError:
+                pass
+        for lane, conns, sources in lanes:
+            child = running.get(lane)
+            if child and child[1].poll() is None:
+                if STOP.is_set():
+                    child[1].terminate()
+                continue
+            if child:
+                log('all: %s ended with code %s' % (child[0], child[1].returncode))
+                if child[1].returncode == 3:
+                    asked = True
+                    open(os.path.join(REC, 'STOP'), 'w').write('disk limit reached %s\n' % now())
+                running.pop(lane)
+            nxt = next((x for x in sources if x not in done.setdefault(lane, [])), None)
+            if nxt and not asked:
+                done[lane].append(nxt)
+                env = dict(os.environ, GATHER_PARENT=str(os.getpid()), GATHER_CONNECTIONS=str(conns))
+                log('all: lane %s starts %s with %d connections' % (lane, nxt, conns))
+                running[lane] = (nxt, subprocess.Popen([sys.executable, me, nxt] + (['--retry'] if args.retry else []), env=env))
+        if not running:
+            break
+        time.sleep(5)
+    log('all: ended;', '; '.join('%s: %s' % (k, ' '.join(v)) for k, v in done.items()))
+
+
 def main():
     import argparse
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
@@ -1058,13 +1117,15 @@ def main():
     ap.add_argument('--limit', type=int, default=0)
     ap.add_argument('--dry', action='store_true')
     ap.add_argument('--retry', action='store_true')
+    ap.add_argument('--big', action='store_true', help='also take large and lossless files left out of the first pass')
+    ap.add_argument('--nolock', action='store_true', help='for testing one source with --limit while the job runs')
     args = ap.parse_args()
     os.makedirs(REC, exist_ok=True)
     os.makedirs(CACHE, exist_ok=True)
     if args.what == 'status':
         return status()
     if args.what == 'plan':
-        return print(' '.join(PLAN))
+        return print(json.dumps(LANES))
     if args.what == 'queue':
         return print('queue.jsonl:', build_queue(), 'files')
     if args.what == 'setup':
@@ -1073,36 +1134,15 @@ def main():
         return subprocess.check_call(['uv', 'pip', 'install', '--python', os.path.join(VENV, 'bin', 'python'), 'yt-dlp'])
     signal.signal(signal.SIGTERM, lambda *a: STOP.set())
     os.makedirs(TEMP, exist_ok=True)
-    take_lock()
+    if not args.nolock:
+        take_lock()
     if args.what == 'all':
-        done = []
-        while not STOP.is_set() and not os.path.exists(os.path.join(REC, 'STOP')):
-            plan = subprocess.run([sys.executable, os.path.abspath(__file__), 'plan'], capture_output=True, text=True).stdout.split()
-            nxt = next((s for s in plan if s not in done), None)
-            if not nxt:
-                break
-            done.append(nxt)
-            log('all: starting', nxt)
-            env = dict(os.environ, GATHER_PARENT=str(os.getpid()))
-            cmd = [sys.executable, os.path.abspath(__file__), nxt] + (['--retry'] if args.retry else [])
-            child = subprocess.Popen(cmd, env=env)
-            while child.poll() is None:
-                if STOP.is_set():
-                    child.terminate()
-                time.sleep(2)
-            log('all: %s ended with code %s' % (nxt, child.returncode))
-            if child.returncode == 3:
-                break
-        log('all: done', ' '.join(done))
-        return
+        return run_all(args)
     if args.what not in SOURCES:
         sys.exit('unknown source %r; known: %s' % (args.what, ' '.join(SOURCES)))
     BUDGET.used()
     stopped = SOURCES[args.what](args)
-    try:
-        log('queue.jsonl rewritten:', build_queue(), 'files')
-    except OSError as e:
-        log('queue not written:', e)
+    write_queue()
     sys.exit(3 if stopped and stopped.startswith('disk limit') else 0)
 
 

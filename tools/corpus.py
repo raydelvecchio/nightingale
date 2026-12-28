@@ -343,8 +343,9 @@ FPS = 100; HOPC = SR // FPS
 _rm = {}
 
 
-def pitch_of(x):
-    """Sung pitch in Hz, 100 times a second, 0 where there is none. RMVPE (made for voices inside music) when its weights are here, else pyworld."""
+def pitch_of(x, conf=False):
+    """Sung pitch in Hz, 100 times a second, 0 where there is none. RMVPE (made for a voice inside music) when its weights are here, else pyworld.
+    With conf=True also how sure it is of a voice in each frame (0-1), which works on a full mix too."""
     import torch
     n = len(x) // HOPC + 1; ck = f"{ROOT}/models/skin/ckpt/rmvpe.pt"; src = f"{ROOT}/models/skin/seed-vc/modules/rmvpe.py"
     if os.path.exists(ck) and os.path.exists(src):
@@ -353,11 +354,18 @@ def pitch_of(x):
             sp = importlib.util.spec_from_file_location("rmvpe_mod", src); mod = importlib.util.module_from_spec(sp); sp.loader.exec_module(mod); torch.set_num_threads(int(THREADS))
             _rm["m"] = mod.RMVPE(ck, is_half=False, device="cpu")
         import librosa
-        y = librosa.resample(np.asarray(x, "f4"), orig_sr=SR, target_sr=16000); f = np.concatenate([_rm["m"].infer_from_audio(torch.from_numpy(y[a:a + 16000 * 60]), thred=.03) for a in range(0, len(y), 16000 * 60)])
+        m = _rm["m"]; y = librosa.resample(np.asarray(x, "f4"), orig_sr=SR, target_sr=16000); F = []; Cf = []
+        for a in range(0, len(y), 16000 * 30):
+            seg = y[a:a + 16000 * 30]
+            if len(seg) < 1600: break
+            hid = m.mel2hidden(m.mel_extractor(torch.from_numpy(seg).float().unsqueeze(0), center=True)).squeeze(0).cpu().numpy(); k = len(seg) // 160
+            F.append(m.decode(hid, thred=.03)[:k]); Cf.append(hid.max(1)[:k])
+        f = np.concatenate(F) if F else np.zeros(0); c = np.concatenate(Cf) if Cf else np.zeros(0)
     else:
         import pyworld
-        f, _ = pyworld.harvest(np.asarray(x, "f8"), SR, f0_floor=70, f0_ceil=1100, frame_period=10)
-    f = np.pad(np.asarray(f, "f4"), (0, max(0, n - len(f))))[:n]; f[(f < 60) | (f > 1400)] = 0; return f
+        f, _ = pyworld.harvest(np.asarray(x, "f8"), SR, f0_floor=70, f0_ceil=1100, frame_period=10); c = (f > 0).astype("f4")
+    f = np.pad(np.asarray(f, "f4"), (0, max(0, n - len(f))))[:n]; c = np.pad(np.asarray(c, "f4"), (0, max(0, n - len(c))))[:n]; f[(f < 60) | (f > 1400)] = 0
+    return (f, c) if conf else f
 
 
 def _runs(mask):
@@ -422,6 +430,192 @@ def look(stem, rest=None, f0=None, n=4096):
     return {k: (round(x, 1) if isinstance(x, float) and k not in ("voiced", "gap_share", "flat", "jumps") else x) for k, x in m.items()}
 
 
+# ---------------------------------------------------------------- the track around the voice: tempo, beats, bars, key
+# Measured on the whole track before the voice is taken out. House and techno keep one tempo from start to end, so the grid is one tempo and
+# one starting point fitted to every kick in the track; it then also holds in the breakdowns, where the kick is silent and most singing happens.
+NOTE = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+MAJ = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]); MIN = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
+EH = 220; EFPS = SR / EH
+
+
+def _envs(y):
+    """How sharply the low end (kick), the middle (clap, snare) and the top (hats) rise, about 200 times a second."""
+    from scipy.signal import butter, sosfilt
+    out = []
+    for lo, hi in ((30, 150), (150, 4000), (7000, 16000)):
+        z = sosfilt(butter(4, [lo, hi], "bandpass", fs=SR, output="sos"), y); n = len(z) // EH; e = np.sqrt((z[:n * EH].reshape(n, EH) ** 2).mean(1)); e = e / (np.percentile(e, 95) + 1e-9)
+        out.append(np.clip(np.diff(np.log(e + .02), prepend=np.log(e[0] + .02)), 0, None))
+    return out
+
+
+def grid(x, lo=85., hi=178.):
+    """Tempo and beat grid of a track. Returns dict: bpm, t0 (time of a downbeat, seconds), steady (does one tempo hold), err_ms (how far kicks sit from the grid),
+    bar_sure (how clearly the bar start stands out, 1 = no evidence), and the function is exact to a few ms on a kick drum."""
+    y = x.mean(1) if x.ndim > 1 else x; ek, em, eh = _envs(y); e = ek + .5 * em; n = len(e); t = np.arange(n) / EFPS
+    nf = 1 << int(np.ceil(np.log2(n * 16))); E = np.abs(np.fft.rfft(e - e.mean(), nf)); fq = np.arange(len(E)) * EFPS / nf
+    at = lambda f: np.interp(f, fq, E); cand = np.arange(lo, hi, .01); sc = at(cand / 60) + .5 * at(cand / 30) + .25 * at(cand / 15) + .25 * at(cand / 120); bpm = float(cand[np.argmax(sc)])
+    fine = np.arange(bpm - .05, bpm + .05, .0005); bpm = float(fine[np.argmax(at(fine / 60) + .5 * at(fine / 30))]); per = 60 / bpm
+    def phase(env, a, b, centre=None, span=None):
+        """Where in the beat the env peaks, between seconds a and b: the shift that puts most of it on the grid."""
+        d = np.arange(0, per, 1 / EFPS / 4) if centre is None else centre + np.arange(-span, span, 1 / EFPS / 4); k = np.arange(int(a / per) + 1, int(b / per) - 1)
+        if len(k) < 4: return None, 0.
+        v = np.array([np.interp(k * per + q, t, env).mean() for q in d]); i = int(np.argmax(v)); return float(d[i]), float(v[i] / (np.median(v) + 1e-9))
+    # kicks land on the beat; a bass on the off-beat rises more slowly and a hat is not in this band
+    d0, sure = phase(ek, 0, n / EFPS)
+    if d0 is None: return dict(bpm=None)
+    # does one grid hold everywhere? follow the kick through the track in windows of 16 beats
+    res = []
+    for a in np.arange(0, n / EFPS - 16 * per, 8 * per):
+        d, s_ = phase(ek, a, a + 16 * per, d0, .045)
+        if d is not None and s_ > 3: res.append((a + 8 * per, d - d0))
+    steady = False; err = None
+    if len(res) >= 6:
+        r = np.array(res); sl, ic = np.polyfit(r[:, 0], r[:, 1], 1)  # a slope means the tempo is a hair off: correct it and the start
+        if abs(sl) < 2e-4: bpm = float(bpm / (1 + sl)); per = 60 / bpm; d0 = float(d0 + ic)
+        rr = r[:, 1] - (sl * r[:, 0] + ic); err = float(np.percentile(np.abs(rr), 80) * 1000); steady = bool(err < 12 and abs(sl) < 2e-4)
+    # which beat starts the bar: the big changes of a track (a drop, a breakdown, a new part) happen on bar starts, and mostly every 8 or 16 bars
+    k = np.arange(int(d0 / per) + 1 if d0 < 0 else 0, int((n / EFPS - d0) / per) - 1); bt = d0 + k * per; nb = len(bt) - 1
+    if nb < 40: return dict(bpm=round(bpm, 3), t0=round(d0 % per, 4), steady=steady, err_ms=err, bar_sure=1., beat_sure=round(sure, 2))
+    S = np.abs(spec(y, 2048, 1024)) ** 2; ed = [1]
+    while ed[-1] < S.shape[1]: ed.append(min(S.shape[1], int(ed[-1] * 1.5) + 2))
+    B = np.log(np.stack([S[:, a:b].sum(1) for a, b in zip(ed[:-1], ed[1:])], 1) + 1e-9); ft = (np.arange(len(B)) * 1024 + 1024) / SR
+    V = np.stack([B[(ft >= bt[i]) & (ft < bt[i + 1])].mean(0) if ((ft >= bt[i]) & (ft < bt[i + 1])).any() else B[0] for i in range(nb)])
+    nov = np.zeros(nb)
+    for i in range(8, nb - 8): nov[i] = np.abs(V[i:i + 8].mean(0) - V[i - 8:i].mean(0)).sum()
+    pk = [i for i in range(9, nb - 9) if nov[i] == nov[i - 4:i + 5].max()]; pk = sorted(pk, key=lambda i: -nov[i])[:max(8, nb // 48)]
+    vote = np.zeros(4)
+    for i in pk: vote[i % 4] += nov[i]
+    b0 = int(np.argmax(vote)); bar_sure = float(vote[b0] / (np.sort(vote)[-2] + 1e-9)); t0 = bt[b0]
+    while t0 - 4 * per >= 0: t0 -= 4 * per
+    return dict(bpm=round(bpm, 3), t0=round(float(t0), 4), steady=steady, err_ms=None if err is None else round(err, 1), bar_sure=round(min(bar_sure, 99.), 2), beat_sure=round(sure, 2))
+
+
+def key_of(x):
+    """The key a listener would name, from which notes sound longest (Krumhansl). Returns (name, how sure 0-1)."""
+    from scipy.signal import resample_poly
+    y = resample_poly((x.mean(1) if x.ndim > 1 else x).astype("f4"), 1, 4); sr = SR // 4; n = 8192; S = np.abs(spec_sr(y, n, 2048)) ** 2; fr = np.arange(S.shape[1]) * sr / n; ok = (fr > 55) & (fr < 2000)
+    pc = np.round(12 * np.log2(fr[ok] / 261.626)).astype(int) % 12; ch = np.zeros(12)
+    P = S[:, ok] / (S[:, ok].sum(1, keepdims=True) + 1e-12)
+    for c in range(12): ch[c] = P[:, pc == c].sum()
+    best = sorted(((float(np.corrcoef(np.roll(p, r), ch)[0, 1]), r, mi) for r in range(12) for mi, p in ((0, MAJ), (1, MIN))), reverse=True)
+    return f"{NOTE[best[0][1]]} {'minor' if best[0][2] else 'major'}", round(best[0][0], 3)
+
+
+def spec_sr(x, n, hop):
+    from scipy.signal import stft
+    return stft(x, nperseg=n, noverlap=n - hop, window="hann", padded=False, boundary=None)[2].T
+
+
+def beat_pos(t, g):
+    """A moment against the grid: (beat in the bar 0-4, ms away from the nearest sixteenth, late is positive)."""
+    per = 60 / g["bpm"]; b = (t - g["t0"]) / per; s = b * 4; return round(float(b % 4), 3), round(float((s - round(s)) * per / 4 * 1000), 1)
+
+
+# ---------------------------------------------------------------- the record: every source file, what it is, what was taken from it
+AUDIO = (".mp3", ".aiff", ".aif", ".wav", ".m4a", ".flac", ".ogg", ".aac", ".opus", ".wma")
+HOME = os.path.expanduser("~")
+TAKES = ("neural test", "skin test", "muse test", "own model", "cast", "steer test", "acapella check", "voice checkpoint", "voice test")  # the studio's own listening files
+PRUNE = {"Library", "node_modules", "Applications", "Pictures", "Public", ".Trash", "__pycache__", "site-packages", "TEMPORARY", "data-record"}
+
+
+def records(name):
+    """The record of one source as {key: line}. One JSON line per source file, kept in data-record/NAME.jsonl."""
+    R = {}
+    try:
+        for l in open(f"{REC}/{name}.jsonl"):
+            if l.strip(): r = json.loads(l); R[r["key"]] = r
+    except FileNotFoundError: pass
+    return R
+
+
+def records_save(name, R):
+    os.makedirs(REC, exist_ok=True)
+    with open(f"{REC}/{name}.jsonl.tmp", "w") as f:
+        for r in R.values(): f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    os.replace(f"{REC}/{name}.jsonl.tmp", f"{REC}/{name}.jsonl")
+
+
+def seconds_of(path):
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path], capture_output=True, text=True)
+    try: return float(r.stdout.strip())
+    except ValueError: return 0.
+
+
+def _audio_under(top, skip=()):
+    for d, dirs, files in os.walk(top):
+        dirs[:] = [q for q in dirs if not q.startswith(".") and q not in PRUNE and not q.endswith((".photoslibrary", ".app", ".musiclibrary", ".venv")) and os.path.join(d, q) not in skip and "voice memo" not in q.lower()]
+        for f in files:
+            if f.lower().endswith(AUDIO) and not f.startswith("."): yield os.path.join(d, f)
+
+
+def scan(quiet=False):
+    """Find the music on this computer. ~/Music is taken into the record (data-record/library.jsonl); other folders with music are only counted
+    and listed (data-record/other-folders.json) until someone confirms them. Nothing is opened for writing, moved or copied."""
+    R = records("library"); skip = {f"{HOME}/Music/Nightingale", ROOT}; seen = set(); new = 0; names = {}
+    for r in R.values():
+        if r.get("status") != "gone": names.setdefault((r.get("name_key"), round(r.get("seconds", 0) / 3)), r["key"])
+    for p in sorted(_audio_under(f"{HOME}/Music", skip)):
+        try: st = os.stat(p)
+        except OSError: continue
+        key = hashlib.sha1(p.encode()).hexdigest()[:12]; seen.add(key); r = R.get(key)
+        if r and r.get("bytes") == st.st_size and r.get("mtime") == int(st.st_mtime): continue
+        sec = seconds_of(p); nk = re.sub(r"[^a-z0-9]+", " ", re.sub(r"^\d+[\s._-]+", "", os.path.splitext(os.path.basename(p))[0].lower())).strip()
+        r = dict(key=key, path=p, bytes=st.st_size, mtime=int(st.st_mtime), seconds=round(sec, 1), name_key=nk, status="new", found=time.strftime("%Y-%m-%d %H:%M")); new += 1
+        if sec < 60: r["status"] = "skip: shorter than a minute"
+        elif sec > 1200: r["status"] = "skip: longer than 20 minutes (a mix of many tracks)"
+        elif any(os.path.basename(p).lower().startswith(t) for t in TAKES): r["status"] = "skip: one of the studio's own takes"
+        else:
+            dup = names.get((nk, round(sec / 3)))
+            if dup and dup != key: r["status"] = f"skip: same track as {dup}"
+            else: names[(nk, round(sec / 3))] = key
+        R[key] = r
+    for k, r in R.items():
+        if k not in seen and r.get("status") in ("new",): r["status"] = "gone"
+    records_save("library", R)
+    # everything else under the home folder: counted, not touched
+    other = {}
+    for top in sorted(os.listdir(HOME)):
+        d = f"{HOME}/{top}"
+        if top.startswith(".") or top in PRUNE or top == "Music" or not os.path.isdir(d): continue
+        for p in _audio_under(d, skip):
+            if any(os.path.basename(p).lower().startswith(t) for t in TAKES): continue
+            try:
+                if os.path.getsize(p) < 1_500_000: continue  # under about a minute of audio
+            except OSError: continue
+            k = os.path.dirname(p); other[k] = other.get(k, 0) + 1
+    other = {k.replace(HOME, "~"): v for k, v in sorted(other.items(), key=lambda q: -q[1]) if v >= 5}; jsave(f"{REC}/other-folders.json", other)
+    if not quiet:
+        st = {}
+        for r in R.values(): k = "skip: a second copy of a track already listed" if r["status"].startswith("skip: same track") else r["status"]; st[k] = st.get(k, 0) + 1
+        todo = [r for r in R.values() if r["status"] in ("new", "ranked")]
+        log(f"Music folder: {len(R)} audio files in the record, {new} new or changed. To process: {len(todo)} tracks, {sum(r['seconds'] for r in todo) / 3600:.1f} hours.")
+        for k, v in sorted(st.items(), key=lambda q: -q[1]): log(f"  {v:5d}  {k}")
+        if other: log(f"Other folders with 5 or more music files (not touched; listed in data-record/other-folders.json): {len(other)} folders, {sum(other.values())} files")
+    return R
+
+
+# ---------------------------------------------------------------- where someone sings: a cheap first look at a whole track
+def activity(x):
+    """Per 10 ms: the sung pitch a voice-in-music model hears in the full mix, and how sure it is. Light: no separation."""
+    return pitch_of(x.mean(1) if x.ndim > 1 else x, conf=True)
+
+
+def regions(f0, conf, sure=.5, least=4., pad=1.5, join=4., most=45.):
+    """Stretches of a track with singing, as (start, end) in seconds: where the model is sure of a voice at least a third of the time over 3 s."""
+    v = ((conf > sure) & (f0 > 0)).astype("f4"); d = np.convolve(v, np.ones(300) / 300, "same") > .3; R = [[a / FPS, b / FPS] for a, b in _runs(d)]; M = []
+    for a, b in R:
+        if M and a - M[-1][1] < join: M[-1][1] = b
+        else: M.append([a, b])
+    out = []
+    for a, b in M:
+        if b - a < least: continue
+        a, b = max(0., a - pad), min(len(f0) / FPS, b + pad)
+        while b - a > most * 1.3:  # long stretches are cut where the voice is least present, so memory stays small
+            w = v[int((a + most * .6) * FPS):int((a + most) * FPS)]; k = int(np.argmin(np.convolve(w, np.ones(100) / 100, "same"))) / FPS + a + most * .6; out.append((round(a, 2), round(k, 2))); a = k
+        out.append((round(a, 2), round(b, 2)))
+    return out
+
+
 # ---------------------------------------------------------------- command line
 def main():
     a = sys.argv[1:]
@@ -430,6 +624,7 @@ def main():
         if a[1:2] == ["build"]: truth_build()
         elif a[1:2] == ["run"]: truth_run(a[2:]); truth_report()
         else: truth_report()
+    elif a[0] == "scan": scan()
     elif a[0] == "sep":
         nm = a[a.index("--chain") + 1] if "--chain" in a else CHAIN; x = read(a[1]); v = chain(x, nm); save(f"{a[2]}-vocals.wav", v); log(f"voice written to {a[2]}-vocals.wav by {nm}")
     else: print(__doc__)

@@ -163,8 +163,8 @@ Per voice, per take and per word: singer or a mix of singers, style and its amou
 | 11 | Voices from a description, and an index of real singers | `tools/cast.py` | speaking voices liked. Now indexing the real singers our model learns from |
 | 12 | A model that listens and says what is wrong | `tools/listener.py` | paused (decision 5) |
 | 13 | Auditions page | `./nightingale audition` | in daily use |
-| 14 | House vocals as training data, and an aligner | `tools/corpus.py`, `tools/align.py` | starting |
-| 15 | Steering and matching a track | `tools/steer.py` | starting |
+| 14 | House vocals as training data, and an aligner | `tools/corpus.py`, `tools/align.py`, `tools/gather.py` | truth test built (36 mixes with known voices); separators being compared; the web collector is fetching |
+| 15 | Steering and matching a track | `tools/steer.py` | working on our own model: a score is re-fitted to a track's tempo, key and swing, gets harmony and a double, and is locked to the beat. Lead vowels land within 6 to 7 ms of the beat on average, measured with a timing ruler that is itself right to 6.5 ms on real singers. Reading a track's key and bar line was right on 2 of 3 songs. Two takes sent, not rated |
 
 ## How a test is judged
 
