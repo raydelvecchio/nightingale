@@ -69,10 +69,10 @@ TEXT_EXT = {'txt', 'md', 'lrc', 'rtf'}
 # `all` runs the lanes side by side, each lane's sources one after another. The numbers add up to 4:
 # every host here answers slowly, so the lanes do not take speed from each other.
 LANES = [          # 'SOURCE:TEXT' takes only that source's parts whose name holds TEXT (names: gather.py forecast)
-    ('acapellas', 3, ['ccmixter']),
+    ('acapellas', 4, ['ccmixter']),
     ('tracks', 1, ['jamendo:voice tag', 'archive:tagged vocal', 'jamendo', 'archive']),
-    ('singers', 1, ['sets', 'stems:voice of each song', 'gtsinger-more:first 60', 'packs', 'stems', 'gtsinger-more']),
-    ('accents', 1, ['speech:first 20 minutes', 'speech']),
+    ('voices', 1, ['sets', 'stems:voice of each song', 'speech:first 20 minutes', 'packs', 'gtsinger-more:first 60',
+                   'speech', 'stems', 'gtsinger-more']),
 ]
 MINE = ('ccmixter', 'packs', 'gtsinger-more', 'speech', 'sets', 'stems', 'jamendo', 'archive', 'fma', 'soundcloud')   # record files this tool owns
 
@@ -1639,7 +1639,7 @@ def gts_tasks(args):
     log('gtsinger-more: %d clips beyond the %d per singer already taken by the model\'s downloader: %s' % (
         len(rows), GTS_OTHER_CAP, ', '.join('%s %d' % (k[1], v) for k, v in sorted(per.items()))))
     PROG.set(candidates={'%d %s' % k: v for k, v in sorted(per.items())})
-    for _, fn, it, singer, sex, code in rows:
+    for (_, _, _, more), fn, it, singer, sex, code in rows:
         url = GTS_BASE + fn
         dest = os.path.join(TEMP, 'gtsinger', *fn.split('/'))
         tech = [t[:-5] for t in ('mix_tech', 'falsetto_tech', 'breathy_tech', 'pharyngeal_tech', 'vibrato_tech', 'glissando_tech')
@@ -1841,7 +1841,7 @@ def build_queue():
             rows.append(((kind_rank, wide, voice_rank if kind_rank == 3 else 0, rap, r.get('tier', 9) if kind_rank == 3 else 0,
                           style_rank(r), sure_rank), r))
     rows.sort(key=lambda x: x[0])
-    tmp = os.path.join(REC, 'queue.jsonl.tmp')
+    tmp = os.path.join(REC, 'queue.jsonl.%d.tmp' % os.getpid())
     with open(tmp, 'w') as f:
         for i, (_, r) in enumerate(rows):
             f.write(json.dumps({

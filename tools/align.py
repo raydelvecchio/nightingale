@@ -248,7 +248,7 @@ def train(hold=None, steps=4000, B=24, Tn=384, lr=2e-3):
         ok = yt >= 0; a_ = float((out_.argmax(-1)[ok] == yt[ok]).float().mean()); run = float(loss) if step == 1 else .98 * run + .02 * float(loss); acc = a_ if step == 1 else .98 * acc + .02 * a_
         if step % 100 == 0: log(f"  step {step}/{steps}  loss {run:.3f}  frames right {acc:.0%}  {(time.time() - t0) / step:.2f} s/step")
         if step % 1000 == 0 or step == steps:
-            path = CK.replace(".pt", "-hold.pt") if hold else CK; torch.save(dict(net={k: v.detach().cpu() for k, v in m.state_dict().items()}, hold=hold, steps=step, hours=hrs), path + ".tmp"); os.replace(path + ".tmp", path)
+            path = CK.replace(".pt", "-hold.pt") if hold else CK.replace(".pt", "-new.pt"); torch.save(dict(net={k: v.detach().cpu() for k, v in m.state_dict().items()}, hold=hold, steps=step, hours=hrs), path + ".tmp"); os.replace(path + ".tmp", path)
     log(f"aligner saved: {os.path.relpath(path, ROOT)}")
 
 
@@ -268,7 +268,7 @@ def _report(name, E):
 
 def test(hold=None, n=250):
     """Boundary error on clips the aligner never saw. With --hold, on a singer it never heard at all."""
-    path = CK.replace(".pt", "-hold.pt") if hold else CK; sig = heldout(); rng = np.random.default_rng(2); R = {}
+    new = CK.replace(".pt", "-new.pt"); path = CK.replace(".pt", "-hold.pt") if hold else new if os.path.exists(new) else CK; sig = heldout(); rng = np.random.default_rng(2); R = {}
     if hold is None:
         import torch
         hold_s = torch.load(path, map_location="cpu").get("hold")
@@ -319,6 +319,7 @@ def main():
     opt = lambda k, d=None: a[a.index(k) + 1] if k in a and a.index(k) + 1 < len(a) else d
     if a[0] == "train": train(hold=opt("--hold"), steps=int(opt("--steps", 4000)))
     elif a[0] == "test": test(hold=opt("--hold") if "--hold" in a else None)
+    elif a[0] == "adopt": os.replace(CK.replace(".pt", "-new.pt"), CK); log(f"the newly trained aligner is now the one in use ({os.path.relpath(CK, ROOT)})")
     else:
         import soundfile as sf
         y, sr = sf.read(a[0], dtype="float32", always_2d=True); y = y.mean(1)
