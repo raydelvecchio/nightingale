@@ -215,42 +215,56 @@ def _pick(top, p_top, p_en):
     return "en", float(max(p_en, 1 - p_top) if top != "en" else p_top)
 
 
-def hear(y, lang=None):
+HEAR = dict(drop=os.environ.get("CORPUS_STT_DROP", "1") == "1", temps=(0.,), prompt=None)   # how speech-to-text is asked; set by measurement, see notes/data.md
+
+
+def _keep(seg):
+    """Is a stretch speech-to-text wrote down worth keeping? Not when it says itself that it is probably not speech, or when the text repeats
+    (the usual ways it goes wrong on singing: words made up over a held note or over an instrumental gap)."""
+    return not (seg.get("no_speech", 0) > .6 and seg.get("logp", 0) < -1.) and seg.get("comp", 1.) <= 2.4
+
+
+def hear(y, lang=None, stt=None, opts=None, raw=False):
     """Words with times and how sure the listener is of each. y: mono 44.1 kHz. Returns (words [(text, start, end, probability)], language, its probability).
     A language given by the caller (the source states it) is used as it is. Words that were not in the language heard show up as low probabilities
-    and as sounds the aligner cannot place."""
+    and as sounds the aligner cannot place. stt: "cpu" or "mlx" (default: the setting); opts: changes to HEAR; raw: also return the segments."""
     from scipy.signal import resample_poly
-    z = resample_poly(np.asarray(y, "f4"), 160, 441).astype("f4"); z = z / (np.abs(z).max() + 1e-9) * .7; p_top = 1.
-    if _stt() == "mlx" and not _W.get("mlx-broken"):
-        try: return _hear_mlx(z, lang)
-        except Exception as e: _W["mlx-broken"] = True; print(f"! speech-to-text on the graphics chip failed ({str(e)[:120]}); this job goes on with the processor's", flush=True)
-    from faster_whisper import WhisperModel
-    name = os.environ.get("CORPUS_WHISPER", "small")
-    if name not in _W: _W[name] = WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=int(THREADS))
-    if lang is None:
-        lang = "en"
-        try: top, p_top, allp = _W[name].detect_language(z); lang, p_top = _pick(top, p_top, dict(allp).get("en", 0.))
-        except Exception: pass
-    seg, info = _W[name].transcribe(z, language=lang, beam_size=5, temperature=0., condition_on_previous_text=False, word_timestamps=True, vad_filter=False)
-    W = [(w.word.strip(), float(w.start), float(w.end), float(w.probability)) for s in seg for w in (s.words or []) if w.word.strip()]
-    return W, lang, float(p_top)
+    o = {**HEAR, **(opts or {})}; z = resample_poly(np.asarray(y, "f4"), 160, 441).astype("f4"); z = z / (np.abs(z).max() + 1e-9) * .7; p_top = 1.; segs = None
+    if (stt or _stt()) == "mlx" and not _W.get("mlx-broken"):
+        try: segs, lang, p_top = _hear_mlx(z, lang, o)
+        except Exception as e:
+            if stt: raise
+            _W["mlx-broken"] = True; print(f"! speech-to-text on the graphics chip failed ({str(e)[:120]}); this job goes on with the processor's", flush=True)
+    if segs is None:
+        from faster_whisper import WhisperModel
+        name = os.environ.get("CORPUS_WHISPER", "small")
+        if name not in _W: _W[name] = WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=int(THREADS))
+        if lang is None:
+            lang = "en"
+            try: top, p_top, allp = _W[name].detect_language(z); lang, p_top = _pick(top, p_top, dict(allp).get("en", 0.))
+            except Exception: pass
+        seg, info = _W[name].transcribe(z, language=lang, beam_size=5, temperature=list(o["temps"]) if len(o["temps"]) > 1 else o["temps"][0], condition_on_previous_text=False, word_timestamps=True, vad_filter=False, initial_prompt=o["prompt"])
+        segs = [dict(no_speech=float(s.no_speech_prob), comp=float(s.compression_ratio), logp=float(s.avg_logprob), words=[(w.word.strip(), float(w.start), float(w.end), float(w.probability)) for w in (s.words or []) if w.word.strip()]) for s in seg]
+    W = [tuple(w) for s in segs if not o["drop"] or _keep(s) for w in s["words"]]
+    return (W, lang, float(p_top), segs) if raw else (W, lang, float(p_top))
 
 
-def _hear_mlx(z, lang):
-        import subprocess, soundfile as sf
-        w = _W.get("mlx")
-        if w is None or w.poll() is not None:
-            os.makedirs(f"{ROOT}/TEMPORARY/corpus/tmp", exist_ok=True)
-            w = _W["mlx"] = subprocess.Popen([MLXPY, os.path.abspath(__file__), "mlxhear", TURBO], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(f"{ROOT}/TEMPORARY/corpus/tmp/mlx-hear.log", "a"), text=True)
-        f = f"{ROOT}/TEMPORARY/corpus/tmp/hear-{os.getpid()}.wav"; sf.write(f, z, 16000, subtype="FLOAT"); w.stdin.write(json.dumps(dict(file=f, lang=lang)) + "\n"); w.stdin.flush()
-        while True:
-            l = w.stdout.readline()
-            if not l: raise RuntimeError("the MLX speech-to-text helper stopped (see TEMPORARY/corpus/tmp/mlx-hear.log)")
-            if l.startswith("@@"): r = json.loads(l[2:]); break
-        try: os.remove(f)
-        except OSError: pass
-        if r.get("error"): raise RuntimeError(f"MLX speech-to-text: {r['error']}")
-        return [tuple(q) for q in r["words"]], r["lang"], float(r["p"])
+def _hear_mlx(z, lang, o):
+    """Through the helper process (Whisper large-v3-turbo on the graphics chip). Returns (segments, language, its probability)."""
+    import subprocess, soundfile as sf
+    w = _W.get("mlx")
+    if w is None or w.poll() is not None:
+        os.makedirs(f"{ROOT}/TEMPORARY/corpus/tmp", exist_ok=True)
+        w = _W["mlx"] = subprocess.Popen([MLXPY, os.path.abspath(__file__), "mlxhear", TURBO], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(f"{ROOT}/TEMPORARY/corpus/tmp/mlx-hear.log", "a"), text=True)
+    f = f"{ROOT}/TEMPORARY/corpus/tmp/hear-{os.getpid()}.wav"; sf.write(f, z, 16000, subtype="FLOAT"); w.stdin.write(json.dumps(dict(file=f, lang=lang, temps=list(o["temps"]), prompt=o["prompt"])) + "\n"); w.stdin.flush()
+    while True:
+        l = w.stdout.readline()
+        if not l: raise RuntimeError("the MLX speech-to-text helper stopped (see TEMPORARY/corpus/tmp/mlx-hear.log)")
+        if l.startswith("@@"): r = json.loads(l[2:]); break
+    try: os.remove(f)
+    except OSError: pass
+    if r.get("error"): raise RuntimeError(f"MLX speech-to-text: {r['error']}")
+    return r["segs"], r["lang"], float(r["p"])
 
 
 def mlx_hear_worker(model):
@@ -264,9 +278,10 @@ def mlx_hear_worker(model):
             if lang is None:
                 m = ModelHolder.get_model(model, mx.float16); mel = log_mel_spectrogram(z, n_mels=m.dims.n_mels, padding=N_SAMPLES)
                 _, pr = m.detect_language(pad_or_trim(mel, N_FRAMES, axis=-2).astype(mx.float16)); top = max(pr, key=pr.get); lang, p = _pick(top, float(pr[top]), float(pr.get("en", 0.)))
-            r = mlx_whisper.transcribe(z, path_or_hf_repo=model, language=lang, temperature=0., condition_on_previous_text=False, word_timestamps=True, verbose=None)
-            W = [(w["word"].strip(), float(w["start"]), float(w["end"]), float(w["probability"])) for s in r["segments"] for w in s.get("words", []) if w["word"].strip()]
-            out = dict(words=W, lang=lang, p=p)
+            t = tuple(q.get("temps") or (0.,)); r = mlx_whisper.transcribe(z, path_or_hf_repo=model, language=lang, temperature=t if len(t) > 1 else t[0], condition_on_previous_text=False, word_timestamps=True, verbose=None, initial_prompt=q.get("prompt"))
+            S = [dict(no_speech=float(s.get("no_speech_prob", 0.)), comp=float(s.get("compression_ratio", 1.)), logp=float(s.get("avg_logprob", 0.)),
+                      words=[(w["word"].strip(), float(w["start"]), float(w["end"]), float(w["probability"])) for w in s.get("words", []) if w["word"].strip()]) for s in r["segments"]]
+            out = dict(segs=S, lang=lang, p=p)
         except Exception as e: out = dict(error=f"{type(e).__name__}: {e}")
         sys.stdout.write("@@" + json.dumps(out) + "\n"); sys.stdout.flush()
 

@@ -1,5 +1,5 @@
 """Steering: makes a sung vocal follow a track, the way a producer places a voice. It works on score text, rendered takes and song files, so it serves every singer (own.py, neural.py).
-steer.py say "WORDS" [--who "a latina woman, soft and breathy"] [--song SONG [--bar N] | --bpm N --key "A minor"] [--bars 2] [--feel chant|sung] [--seed N] [--takes 3] [--once] [--sing] [--out NAME]
+steer.py say "WORDS" [--who "a latina woman, soft and breathy"] [--song SONG [--bar N] | --bpm N --key "A minor"] [--bars 2] [--feel chant|sung] [--seed N] [--takes 3] [--once] [--rules] [--sing] [--out NAME]
                                                             ask in words, get a line a singer can sing: rhythm on the grid, notes in the key, a voice cast from the description; --sing sings and checks it
 steer.py cast "a low husky man"                             only the casting: which singer and settings, what is honoured, approximated or not possible yet
 steer.py study                                              learn how the listener's records place syllables (numbers only) from TEMPORARY/steer/labels/library.jsonl
@@ -7,7 +7,7 @@ steer.py fit SCORE SONG [--out NEW] [--half] [--straight] [--snap] [--range A3-E
 steer.py fit SCORE --bpm N --key "X minor" [--swing N]                                   the same without a song
 steer.py from AUDIO [--dry]                                 any track (wav, aiff, mp3): tempo, every beat and bar line, key, loud and quiet parts; writes the numbers and a score to start from
 steer.py check SCORE [SET] [SOUND] [--song SONG] [--tol 20] [--fast] [--each]           a sung take against its score: where every vowel opens against the beat (ms), every note (cents), the words heard
-steer.py lock SCORE [--engine own|neural] [--tol 10] [--feel late=12|early=8|human=15] [--sound A,B] [--voice V] [--rounds 5]
+steer.py lock SCORE [--engine own|neural] [--tol 10] [--feel late=12|early=8|human=15|learned] [--sound A,B] [--voice V] [--rounds 5]
                                                             sing, measure, move each syllable's start (its end stays), sing again, until the vowels open on the beat; writes SCORE_lock
 steer.py harmony SCORE SOUND third|fifth|octave|low [--song SONG] [--bar N]             a second voice that follows the key, and the song's chords when a song is given
 steer.py double SCORE SOUND [--wide]                        the same line sung again a few ms and cents apart, to the side (--wide: one each side)
@@ -538,6 +538,10 @@ def lock(path, engine, tol=10., feel="", only=None, out=None, rounds=5, voice=No
     if set(names) - set(src.sounds()): raise ValueError(f"{rel(path)} has no sound '{', '.join(set(names) - set(src.sounds()))}'. Sounds: {', '.join(src.sounds())}")
     out = out or f"{ROOT}/songs/{re.sub(r'[^A-Za-z0-9]+', '_', setname(path))}_lock.txt"; st = setname(out)
     if os.path.abspath(out) == os.path.abspath(path): raise ValueError("that would overwrite the score: give another name with --out")
+    if feel == "learned":  # sit where the listener's records sit, when they say it clearly enough
+        f_ = (habits() or {}).get("feel")
+        if not f_ or not f_["sure"]: raise ValueError("the listener's records do not say clearly enough yet how far from the grid their singers sit (see `steer.py study`): give a number, as in --feel late=10")
+        feel = f"late={f_['ms']}" if f_["ms"] > 0 else f"early={-f_['ms']}"
     F = dict(p.split("=") for p in feel.split(",") if p)
     if set(F) - {"late", "early", "human"}: raise ValueError("feel is late=MS, early=MS or human=MS")
     push = float(F.get("late", 0)) - float(F.get("early", 0)); loose = float(F.get("human", 0)); plan = {}; shift = {}; kept = {}; step = {}
@@ -967,7 +971,7 @@ LATE = dict(CH=.025)  # sounds after which the own model's vowel opens late (`st
 MW = [1, .2, .45, .2, .95, .2, .45, .2, 1, .2, .45, .2, .95, .2, .45, .2]  # how strong each 16th of the bar is for a stressed syllable: the four beats, then the 8ths between, then the 16ths
 WW = [.1, .9, 1, .9, .3, .9, 1, .9, .15, .9, 1, .9, .3, .9, 1, .9]  # and how well a weak syllable sits there: between the beats, never on the one
 STEPS = (1, 2, 3, 4, 6, 8)  # 16ths from one syllable to the next
-IOI = dict(chant={0: [.30, .55, .05, .10, 0, 0], 2: [.05, .45, .15, .25, .07, .03]}, sung={0: [.10, .55, .10, .20, .05, 0], 2: [0, .25, .15, .35, .15, .10]})  # the rules: weak syllables on 16ths and 8ths, stressed ones longer
+IOI = dict(chant={0: [.30, .55, .05, .10, 0, 0], 2: [0, .50, .15, .25, .07, .03]}, sung={0: [.10, .55, .10, .20, .05, 0], 2: [0, .25, .15, .35, .15, .10]})  # the rules: weak syllables on 16ths and 8ths, stressed ones longer
 HABITS = f"{ROOT}/models/steer/lines.json"; LABELS = f"{ROOT}/TEMPORARY/steer/labels/library.jsonl"
 
 
@@ -1003,8 +1007,19 @@ def wordsof(text):
     return out
 
 
+def habits(fresh=True):
+    """The tables learned from the listener's records, or None. They are learned again by themselves when the label file has grown by a tenth or by 20 clips since."""
+    import json
+    T = json.load(open(HABITS)) if os.path.exists(HABITS) else None
+    if fresh and os.path.exists(LABELS) and os.path.getsize(LABELS):
+        n = sum(1 for l in open(LABELS) if l.strip())
+        if T is None or T.get("version") != 2 or n >= max(T.get("read", 0) + 20, 1.1 * T.get("read", 0)): T = study(quiet=True)
+    return T if T and T.get("version") == 2 else None
+
+
 def rate(syl, o, sp, feel, L, table=None):
-    """How good a rhythm is, in parts from 0 to 1. o: the 16th step where each syllable starts, then where the last one ends. None when a syllable is shorter than its sounds can be sung."""
+    """How good a rhythm is, in parts from 0 to 1. o: the 16th step where each syllable starts, then where the last one ends. None when a syllable is shorter than its sounds can be sung,
+    or a stressed syllable would last only a 16th (at house tempo a 16th is too short to land its note)."""
     N = len(syl); ln = [o[i + 1] - o[i] for i in range(N)]; st = []; need = []; first = next((i for i, y in enumerate(syl) if y["stress"] == 2), 0)
     def strong(i):
         w = MW[o[i] % 16]
@@ -1012,6 +1027,7 @@ def rate(syl, o, sp, feel, L, table=None):
             if (o[i] + k) % 4 == 0 and o[i + 1] > o[i] + k: w = max(w, .9 * MW[(o[i] + k) % 16])
         return w
     for i, y in enumerate(syl):
+        if y["stress"] == 2 and ln[i] < 2: return None
         st += [strong(i)] * 2 if y["stress"] == 2 else [.5 + .5 * strong(i)] if y["stress"] == 1 else [WW[o[i] % 16] * (1 if ln[i] <= 2 or i == N - 1 else .5 if ln[i] == 3 else .2)]  # a weak syllable is short
         c = sum(CDUR[x] for x in y["co"]) + (sum(CDUR[x] + LATE.get(x, 0) for x in syl[i + 1]["on"]) if i + 1 < N else 0); d = ln[i] * sp
         if d < .07 + .5 * c: return None
@@ -1019,23 +1035,46 @@ def rate(syl, o, sp, feel, L, table=None):
     inword = [ln[i] <= 4 for i, y in enumerate(syl) if y["k"] < y["of"] - 1]
     shape = [min(1., ln[-1] / (4 if feel == "chant" else 8)), 1. if o[N - 1] >= L - 16 else .4, 1. if o[first] % 16 == 0 else .75 if strong(first) > .6 else .4, sum(inword) / len(inword) if inword else 1., min(1., (L - o[N]) / 2)]
     out = dict(stress=sum(st) / len(st), singable=sum(need) / N * min(need) ** .5, shape=sum(shape) / len(shape))
-    if table and table.get("pos"):
-        p = table["pos"]; q = table.get("ioi", {}); out["records"] = (sum(p[o[i] % 16] / max(p) for i in range(N)) / N + (sum(q.get(str(min(x, 16)), 0) / max(q.values()) for x in ln[:-1]) / max(1, N - 1) if q else 0)) / (2 if q else 1)
+    if table: out["records"] = near_records(syl, o, table)
     return out
 
 
-def tune(syl, feel, allowed, rng, last, like=None, semi=None):
-    """Scale steps from the home note for each syllable. A chant sits on the home note and lifts its stressed syllables; a sung line moves by step and leans on the notes of the home chord."""
-    N = len(syl); near = lambda k: min(allowed, key=lambda a: (abs(a - k), a < k)); d = []
-    if like:  # the answer: the same tune, its peak moved for a sung line, ending where it was told to
-        d = list(like); top = max(d)
-        if feel == "sung" and near(top + 1) != top and rng.random() < .7: d = [near(top + 1) if x == top else x for x in d]
-    elif feel == "chant":
-        semi = semi or {k: 2 * k for k in allowed}; ups = [k for k in allowed if semi[k] >= 3] or [k for k in allowed if semi[k] >= 2]; dn = max((k for k in allowed if semi[k] <= -2), default=None)  # a chant lifts by a third or more, never by a semitone
+def near_records(syl, o, table):
+    """How close a written rhythm sits to the records' own habits, 0 to 1: how often they start a stressed or a weak syllable on that part of the beat, and how often they space syllables
+    that far apart, each against the records' favourite."""
+    N = len(syl); b = table["beat4"]; sb = table.get("stress4") or {}; q = table["ioi"]; a = []
+    for i, y in enumerate(syl): h = sb.get("strong" if y["stress"] == 2 else "weak") or b; a.append(h[o[i] % 4] / max(h))
+    s = [q.get(str(min(o[i + 1] - o[i], 8)), 0) / max(q.values()) for i in range(N - 1)]
+    return (sum(a) / N + (sum(s) / len(s) if s else 1.)) / 2
+
+
+SHAPES = dict(chant="one note, stressed syllables lifted", step="moves by step, leaning on the home chord", fall="starts high and comes down to its last note", arch="rises to a peak past the middle and comes back", walk="moves the way the records' singers move from note to note")
+
+
+def tune(syl, shape, allowed, rng, last, ln, like=None, semi=None, table=None, mode="minor", same=False):
+    """Scale steps from the home note for each syllable, in one of the SHAPES. A weak syllable only a 16th long repeats the note before it: it is too short to land a note of its own."""
+    N = len(syl); near = lambda k: min(allowed, key=lambda a: (abs(a - k), a < k)); d = []; semi = semi or {k: 2 * k for k in allowed}; top = max((k for k in allowed if semi[k] <= 7), default=0)
+    if like:  # the answer: the same tune, ending where it is told to (and, for a line that moves, its peak moved)
+        d = list(like); pk = max(d)
+        if same: return d
+        if shape in ("step", "walk") and near(pk + 1) != pk and rng.random() < .7: d = [near(pk + 1) if x == pk else x for x in d]
+    elif shape == "chant":
+        ups = [k for k in allowed if semi[k] >= 3] or [k for k in allowed if semi[k] >= 2]; dn = max((k for k in allowed if semi[k] <= -2), default=None)  # a chant lifts by a third or more, never by a semitone
         lift = min(ups, key=lambda k: abs(k - int(rng.choice([2, 2, 2, 4, 3])))) if ups else None
         for i, y in enumerate(syl):
             if lift is not None: d.append((lift if rng.random() < .6 else 0) if y["stress"] == 2 else 0 if rng.random() < .7 or dn is None else dn if rng.random() < .5 else d[-1] if d else 0)
-            else: d.append(0 if y["stress"] == 2 or dn is None or rng.random() < .4 else dn)  # no room above: the weak syllables drop instead
+            else: d.append(0 if y["stress"] == 2 or dn is None or rng.random() < .4 else dn)
+    elif shape == "fall":
+        for i in range(N): d.append(near(round(top + (last - top) * i / max(1, N - 1) + (.6 if syl[i]["stress"] == 2 else 0))))
+    elif shape == "arch":
+        pk = max(1, int(round((N - 1) * float(rng.choice([.5, .6, .7]))))); bot = min((k for k in allowed if semi[k] >= -5), default=0)  # from the low end of a fifth under the home note, up, and back
+        for i in range(N): d.append(near(round(bot + (top - bot) * i / pk if i <= pk else top + (last - top) * (i - pk) / max(1, N - 1 - pk))))
+    elif shape == "walk" and table:  # drawn from the records' own counts of how far singers move between two syllables; stressed syllables go to the scale steps the records use most
+        lp = table["leaps"]; ks = [int(k) for k in lp if abs(int(k)) <= 5]; pw = [lp[str(k)] for k in ks]; pw = [x / sum(pw) for x in pw]; fav = sorted(allowed, key=lambda k: -table["steps"][mode][semi[k] % 12])[:4]; cur = int(rng.choice(fav)); inv = {v: k for k, v in semi.items()}
+        for i, y in enumerate(syl):
+            want = semi[cur] + int(rng.choice(ks, p=pw)); cur = min(allowed, key=lambda k: abs(semi[k] - want))
+            if y["stress"] == 2 and rng.random() < .5: cur = min(fav, key=lambda k: abs(k - cur))
+            d.append(cur)
     else:
         cur = near(int(rng.choice([0, 2, 4])))
         for i, y in enumerate(syl):
@@ -1044,28 +1083,34 @@ def tune(syl, feel, allowed, rng, last, like=None, semi=None):
             d.append(cur)
     d[-1] = near(last)
     if N > 1 and abs(d[-2] - d[-1]) > 2: d[-2] = near(d[-1] + (1 if d[-2] > d[-1] else -1))
+    for i in range(1, N - 1):
+        if ln[i] < 2 and syl[i]["stress"] != 2: d[i] = d[i - 1]
     return d
 
 
-def rate_tune(syl, o, d, notes, C, at, last):
-    """How good a tune is, 0 to 1: stressed syllables are not sung under their neighbours, it moves by step, stays in a small range, uses few notes, ends where it should, and its long notes belong to the song's chord."""
+def rate_tune(syl, o, d, notes, C, at, last, table=None, mode="minor", t=0):
+    """How good a tune is, 0 to 1: stressed syllables are not sung under their neighbours, it moves by step, stays in a small range, uses few notes, ends where it should, its long notes
+    belong to the song's chord, and (once the records are studied) it uses the scale steps and the moves between notes that they use."""
     N = len(syl); acc = [d[i] >= max(d[max(0, i - 1)], d[min(N - 1, i + 1)]) - (0 if 0 < i < N - 1 else 9) for i, y in enumerate(syl) if y["stress"] == 2]
     mv = [abs(a - b) <= 2 for a, b in zip(d, d[1:])]; span = max(notes) - min(notes); parts = [sum(acc) / len(acc) if acc else 1., sum(mv) / len(mv) if mv else 1., min(1., 7 / max(span, 1)), min(1., 4 / len(set(d))), 1. if d[-1] == last else .5]
     if C:
         long = [(i, {n % 12 for s in range(at + o[i], at + o[i + 1]) for n in C.get(s, ())}) for i in range(N) if o[i + 1] - o[i] >= 4]; long = [(i, pc) for i, pc in long if pc]
         if long: parts.append(sum(notes[i] % 12 in pc for i, pc in long) / len(long))
+    if table:
+        lp = table["leaps"]; sp_ = table["steps"][mode]; parts.append((sum(lp.get(str(max(-12, min(12, b - a))), 0) for a, b in zip(notes, notes[1:])) / max(1, N - 1) / max(lp.values()) + sum(sp_[(n - t) % 12] for n in notes) / N / max(sp_)) / 2)
     return sum(parts) / len(parts)
 
 
-def lines(text, bpm, key, bars=2, feel=None, seed=1, span=(57., 69.), reg=0, C=None, at=0, n=700, once=False, usual=None):
+def lines(text, bpm, key, bars=2, feel=None, seed=1, span=(57., 69.), reg=0, C=None, at=0, n=700, once=False, usual=None, rules=False):
     """Candidate lines for the words, best first. Each: score (0-100), its parts, steps (where each syllable starts on the 16th grid, then where the last ends), midi notes of the line and of
-    its answer. A stated score: 35% stress on strong or pushed places, 25% every syllable long enough for its sounds, 15% shape (held end, room to breathe, starts on the bar), 25% tune;
-    when the listener's records have been studied, 15% of it is how close the rhythm is to theirs."""
-    import numpy as np, json
+    its answer, and the shape of its tune. A stated score: 35% stress on strong or pushed places, 25% every syllable long enough for its sounds, 15% shape (held end, room to breathe, starts
+    on the bar), 25% tune; once the listener's records are studied, 15% of it is how close the rhythm sits to their habits and the tune is also rated on their scale steps and moves.
+    The rules that protect the words are never traded: no syllable shorter than its sounds, no stressed syllable on a lone 16th, weak 16ths on a repeated note."""
+    import numpy as np
     syl = wordsof(text); N = len(syl); L = 16 * int(bars); sp = 15 / bpm; rng = np.random.default_rng(int(seed)); feel = feel or ("chant" if N / int(bars) >= 4.5 else "sung")
     if feel not in IOI: raise ValueError("a feel is chant or sung")
-    table = json.load(open(HABITS)) if os.path.exists(HABITS) else None
-    lo, hi = span[0] + 1.5, span[1] - 1; t, _ = tonic(key); target = (lo + hi) / 2 + 3 * reg - (1.5 if feel == "chant" else 2.5)  # the comfortable part of the range: its two ends are where a singer strains
+    table = None if rules else habits()
+    lo, hi = span[0] + 1.5, span[1] - 1; t, mode = tonic(key); target = (lo + hi) / 2 + 3 * reg - (1.5 if feel == "chant" else 2.5)  # the comfortable part of the range: its two ends are where a singer strains
     pick = lambda pc: min((m for m in range(int(math.ceil(lo)), int(hi) + 1) if m % 12 == pc), key=lambda m: abs(m - target), default=None)
     home_ = pick(t); fifth = pick((t + 7) % 12); what = "the key note"
     if home_ is None or (fifth is not None and abs(fifth - target) + 1 < abs(home_ - target)): home_ = fifth; what = "the fifth of the key, which sits better in this singer's range than the key note"
@@ -1074,10 +1119,13 @@ def lines(text, bpm, key, bars=2, feel=None, seed=1, span=(57., 69.), reg=0, C=N
     if reg and usual:  # low or high was asked: every note stays under (or over) where this singer usually sings
         keep = [k for k in allowed if (degree(home_, k, key) <= round(usual) - 1 if reg < 0 else degree(home_, k, key) >= round(usual))]; allowed = keep if len(keep) >= 2 and 0 in keep else allowed
     semi = {k: degree(home_, k, key) - home_ for k in allowed}; first = next((i for i, y in enumerate(syl) if y["stress"] == 2), 0); R = {}
+    W = {f: {k: list(v) for k, v in IOI[f].items()} for f in IOI}[feel]
+    if table:  # the records' own spacing, mixed half and half into the rule for weak syllables; stressed ones keep the rule (an 8th or longer)
+        q = [table["ioi"].get(str(s), 0) for s in STEPS]; W[0] = [(a + b / sum(q)) / 2 for a, b in zip(W[0], q)]; W[0] = [x / sum(W[0]) for x in W[0]]
     for _ in range(n):
         o = [0] * N; o[first] = int(rng.choice([0, 0, 0, 0, 0, 2, 4, -1, 8]))
         for i in range(first - 1, -1, -1): o[i] = o[i + 1] - int(rng.choice([1, 2, 2, 2] if feel == "chant" else [2, 2, 4]))
-        for i in range(first, N - 1): o[i + 1] = o[i] + int(rng.choice(STEPS, p=IOI[feel][2 if syl[i]["stress"] else 0]))
+        for i in range(first, N - 1): o[i + 1] = o[i] + int(rng.choice(STEPS, p=W[2 if syl[i]["stress"] else 0]))
         end = min(L - 2 + min(o[0], 0), o[-1] + int(rng.choice([4, 6, 8] if feel == "chant" else [8, 12, 16])))
         if o[0] < -8 or end - o[-1] < 2 or o[-1] > L - 3: continue
         o = tuple(o) + (end,)
@@ -1085,16 +1133,26 @@ def lines(text, bpm, key, bars=2, feel=None, seed=1, span=(57., 69.), reg=0, C=N
             r = rate(syl, o, sp, feel, L, table)
             if r: R[o] = r
     if not R: raise ValueError(f"{N} syllables do not fit in {bars} bar{'s' * (int(bars) != 1)} at {num(bpm)} BPM without gabbling: give it more bars (--bars {int(bars) * 2})")
-    wr = (lambda r: (.30 * r["stress"] + .20 * r["singable"] + .15 * r["shape"] + .15 * r["records"]) / .8) if table and table.get("pos") else (lambda r: (.35 * r["stress"] + .25 * r["singable"] + .15 * r["shape"]) / .75)
-    out = []
-    for o in sorted(R, key=lambda o: -wr(R[o]))[:40]:
-        best = None
-        for _ in range(8):
-            last = int(rng.choice([k for k in allowed if 2 <= semi[k] <= 7] or [allowed[-1]])) if not once else 0; d = tune(syl, feel, allowed, rng, last, semi=semi); notes = [degree(home_, k, key) for k in d]; q = rate_tune(syl, o, d, notes, C, at, min(allowed, key=lambda a: abs(a - last)))
-            if best is None or q > best[0]: best = (q, d, notes)
-        q, d, notes = best; d2 = tune(syl, feel, allowed, rng, 0, like=d, semi=semi); r = dict(R[o], tune=q); tot = (.75 if "records" not in r else .8) * wr(r) + (.25 if "records" not in r else .2) * q
-        out.append(dict(score=round(100 * tot), parts={k: round(100 * v) for k, v in r.items()}, steps=o, notes=notes, answer=None if once else [degree(home_, k, key) for k in d2]))
-    out.sort(key=lambda c: -c["score"]); return dict(syl=syl, feel=feel, home=home_, homeis=what, bars=int(bars), learned=bool(table and table.get("pos")), table=table, cands=out)
+    wr = (lambda r: (.30 * r["stress"] + .20 * r["singable"] + .15 * r["shape"] + .15 * r["records"]) / .8) if table else (lambda r: (.35 * r["stress"] + .25 * r["singable"] + .15 * r["shape"]) / .75)
+    shapes = (["chant", "fall", "arch"] if feel == "chant" else ["step", "fall", "arch"]) + (["walk"] if table else []); out = []
+    same = bool(table) and table["repeat"]["same_notes"] > .5  # do the records' repeated lines keep their notes? then so does the answer
+    for o in sorted(R, key=lambda o: -wr(R[o]))[:30]:
+        ln = [o[i + 1] - o[i] for i in range(N)]
+        for shape in shapes:
+            best = None
+            for _ in range(5):
+                lows = [k for k in allowed if -5 <= semi[k] <= -2]  # a falling line comes down under the home note, and its answer comes home
+                last = 0 if once else min(lows) if shape == "fall" and lows else int(rng.choice([k for k in allowed if 2 <= semi[k] <= 7] or [allowed[-1]])); d = tune(syl, shape, allowed, rng, last, ln, semi=semi, table=table, mode=mode); notes = [degree(home_, k, key) for k in d]
+                q = rate_tune(syl, o, d, notes, C, at, min(allowed, key=lambda a: abs(a - last)), table, mode, t)
+                if best is None or q > best[0]: best = (q, d, notes)
+            q, d, notes = best; d2 = tune(syl, shape, allowed, rng, 0, ln, like=d, semi=semi, same=same); r = dict(R[o], tune=q); tot = (.8 if table else .75) * wr(r) + (.2 if table else .25) * q
+            out.append(dict(score=round(100 * tot), parts={k: round(100 * v) for k, v in r.items()}, steps=o, notes=notes, answer=None if once else [degree(home_, k, key) for k in d2], shape=shape))
+    out.sort(key=lambda c: -c["score"]); a = []  # the first candidates each have another shape of tune and, where there is one nearly as good, another rhythm
+    for strict in (True, False):
+        for c in out:
+            if c not in a and c["shape"] not in {x["shape"] for x in a} and (not strict or (c["steps"] not in {x["steps"] for x in a} and c["score"] >= out[0]["score"] - 4)): a.append(c)
+    b = [c for c in out if c not in a]
+    return dict(syl=syl, feel=feel, home=home_, homeis=what, bars=int(bars), learned=bool(table), table=table, cands=a + b, same=same)
 
 
 def drawn(syl, o):
@@ -1209,12 +1267,12 @@ def cast(who, info=None):
     return dict(singer=singer, sex=c["sex"], asked=sex, reg=reg, range=c["range"], hz=c.get("hz"), what=S[singer].get("what") or f"a real {c['sex']}", voice=text, ok=ok, near=near, no=no, step=info["step"])
 
 
-def say(text, who="", song_path=None, bar=None, bpm=None, key=None, bars=2, feel=None, seed=1, takes=1, do_sing=False, out=None, once=False):
+def say(text, who="", song_path=None, bar=None, bpm=None, key=None, bars=2, feel=None, seed=1, takes=1, do_sing=False, out=None, once=False, rules=False):
     """Words in, a line a singer can sing out: a score in the studio's format with a rhythm on the grid, notes in the key, a voice cast from a description, the line answered by a varied
     repeat. With do_sing the own model sings it and it is checked. Returns the numbers."""
     import numpy as np
     G = song(song_path) if song_path else None; bpm = float(G["bpm"] if G else bpm or 128); key = G["key"] if G else key or "A minor"; who_ = cast(who); C = chords(G) if G else None; b0 = home(G, bar)[0] if G else 1
-    R = lines(text, bpm, key, bars, feel, seed, tuple(who_["range"]), who_["reg"], C, (b0 - 1) * 16, once=once, usual=69 + 12 * math.log2(who_["hz"] / 440) if who_["hz"] else None); syl, cands, L = R["syl"], R["cands"][:max(1, int(takes))], 16 * R["bars"]
+    R = lines(text, bpm, key, bars, feel, seed, tuple(who_["range"]), who_["reg"], C, (b0 - 1) * 16, once=once, usual=69 + 12 * math.log2(who_["hz"] / 440) if who_["hz"] else None, rules=rules); syl, cands, L = R["syl"], R["cands"][:max(1, int(takes))], 16 * R["bars"]
     name = re.sub(r"[^a-z0-9]+", "_", " ".join(re.findall(r"[A-Za-z']+", text)[:4]).lower()).strip("_")[:28] or "line"; out = out or f"{ROOT}/songs/{name}.txt"; out = out if out.endswith(".txt") else f"{ROOT}/songs/{out}.txt"; st = setname(out)
     print(f"\"{text}\": {len(syl)} syllables as a {R['feel'] if R['feel'] == 'chant' else 'sung line'} over {R['bars']} bar{'s' * (R['bars'] != 1)} at {num(bpm)} BPM in {key}" + ("" if once else f", answered by a varied repeat ({2 * R['bars']} bars in all)") + (f"; made for bar {b0} of {rel(song_path)}" if G else ""))
     print(f"voice   {who_['what']} ({who_['singer']}), who sings {note(round(who_['range'][0]))} to {note(round(who_['range'][1]))}; the line sits around {note(R['home'])}, {R['homeis']}")
@@ -1222,13 +1280,13 @@ def say(text, who="", song_path=None, bar=None, bpm=None, key=None, bars=2, feel
         for r in rows: print(f"  {head:<13}{r}")
     for r in who_["no"]: print(f"! cannot yet    {r}")
     if not who: print("  no description was given: the first English woman the model has learned sings")
-    print(f"ranked  by a score out of 100: stress on strong or pushed places, every syllable long enough for its sounds, shape (held end, breath, start on the bar), tune" + (", and how close the rhythm is to the listener's records" if R["learned"] else "; rules only, the listener's records are not studied yet"))
+    print(f"ranked  by a score out of 100: stress on strong or pushed places, every syllable long enough for its sounds, shape (held end, breath, start on the bar), tune" + (f", and how close rhythm and tune sit to the listener's records ({R['table']['read']} clips studied {R['table']['made']})" if R["learned"] else "; rules only" + (" (asked)" if rules else ", the listener's records are not studied yet")))
     head = [f"written by tools/steer.py say for the words: {text}", f"voice asked for: {who or 'none'}. Sung by {who_['singer']} of the own model. Rhythm and notes were written by rule" + (" and the listener's records" if R["learned"] else "") + f", {R['feel']}, seed {seed}",
             "beat 4 is the first beat of the line, so the file starts one bar before it: place it one bar early"]
     body = [f"bpm {num(bpm)}", f"key {key}", f"voice who {who_['voice']}"]; short = []
     for k, c in enumerate(cands):
         nm = "line" if k == 0 else f"line{k + 1}"; o = c["steps"]; ln = [(o[i + 1] - o[i]) * 15 / bpm for i in range(len(syl))]; ns = c["notes"] + (c["answer"] or [])
-        print(f"{k + 1}. {nm}: {c['score']} of 100 ({', '.join(f'{a} {b}' for a, b in c['parts'].items())})\n   rhythm  {drawn(syl, o)}   (the last one held {num((o[-1] - o[-2]) / 4)} beat{'s' * (o[-1] - o[-2] != 4)})\n   notes   {' '.join(note(m) for m in c['notes'])}" + ("" if once else f"\n   answer  {' '.join(note(m) for m in c['answer'])}") + f"\n   range   {note(min(ns))} to {note(max(ns))}, {max(ns) - min(ns)} semitones")
+        print(f"{k + 1}. {nm}: {c['score']} of 100 ({', '.join(f'{a} {b}' for a, b in c['parts'].items())})\n   rhythm  {drawn(syl, o)}   (the last one held {num((o[-1] - o[-2]) / 4)} beat{'s' * (o[-1] - o[-2] != 4)})\n   tune    {c['shape']}: {SHAPES[c['shape']]}\n   notes   {' '.join(note(m) for m in c['notes'])}" + ("" if once else f"\n   answer  {' '.join(note(m) for m in c['answer'])}") + f"\n   range   {note(min(ns))} to {note(max(ns))}, {max(ns) - min(ns)} semitones")
         for i, y in enumerate(syl):
             need = .09 + sum(CDUR[x] for x in y["co"]) + (sum(CDUR[x] + LATE.get(x, 0) for x in syl[i + 1]["on"]) if i + 1 < len(syl) else 0)
             if ln[i] < need - .005 and k == 0: short.append(f"'{y['word'].split('/')[y['k']]}' gets {ln[i] * 1000:.0f} ms where its sounds want {need * 1000:.0f} ms")
@@ -1238,7 +1296,7 @@ def say(text, who="", song_path=None, bar=None, bpm=None, key=None, bars=2, feel
         tmp = out[:-4] + "_straight.txt"; os.replace(out, tmp); fit(tmp, song_path, out=out); os.remove(tmp)
     else: print(f"wrote   {rel(out)}  (sings into sounds/{st}/)")
     for s in short: print(f"! tight: {s}; the singer will hurry it")
-    res = dict(path=out, set=st, cast=who_, cands=cands, feel=R["feel"])
+    tb = habits(fresh=False); res = dict(path=out, set=st, cast=who_, cands=cands, feel=R["feel"], syl=syl, near=[near_records(syl, c["steps"], tb) for c in cands] if tb else None)
     if not do_sing:
         print(f"next    steer.py say ... --sing, or: python tools/own.py write {rel(out)} --out {st}; steer.py lock {rel(out)}" + (f"; steer.py place {rel(out)[:-4]}_lock.txt {rel(song_path)} --bar {max(1, b0 - 1)} --write NAME --short" if G else "")); return res
     sing("own", out); import soundfile as sf, warnings
@@ -1257,44 +1315,77 @@ def say(text, who="", song_path=None, bar=None, bpm=None, key=None, bars=2, feel
     print("could not honour: " + ("; ".join([*who_["no"], *[n.split(":")[0] + " (approximated)" for n in who_["near"]], *([f"{bad} thing{'s' * (bad != 1)} in the take marked ! above"] if bad else [])]) or "nothing: all that was asked is in the take")); return res
 
 
-def study(path=None):
-    """Learn how the listener's own records place sung syllables, as numbers only: where in the bar they start, how long they last, how lines repeat, which scale steps and leaps they use,
-    how far ahead of or behind the grid they sit. No line of any record is kept: a singer's melody is theirs."""
-    import json, numpy as np
+def study(path=None, quiet=False):
+    """Learn how the listener's own records place sung syllables, as counts only: where in the beat and the bar they start, how far apart, how far from the grid, which scale steps and
+    moves between notes they use against each track's key, how phrases run, repeat and answer. No line of any record is kept, and no word: a singer's melody and words are theirs.
+    Every clip counts by how sure it is: half when its labels come from an aligner under its bar; nothing on the grid from a clip whose tempo is unsure; nothing on bar position from a
+    clip whose bar line is unsure. Safe to run again as the file grows; appends one line to research/voice/LOG.md each time."""
+    import json, numpy as np, time
     path = path or LABELS
     if not os.path.exists(path) or not os.path.getsize(path): raise ValueError(f"no labels yet in {rel(path)}: the data agent writes one line per separated clip there")
-    pos = np.zeros(16); ioi = {}; ln = {}; off = [[] for _ in range(16)]; deg = np.zeros(12); leap = {}; ph = []; rep = [0, 0]; clips = 0; secs = 0.; keyed = 0; worded = 0
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import phones
+    phones.say("the"); D = phones._d; R = []
     for raw in open(path):
         try: J = json.loads(raw)
         except ValueError: continue
-        S = [s for s in J.get("syllables", []) if len(s) >= 2]; bpm = float(J.get("bpm") or 0)
-        if not S or not bpm: continue
-        clips += 1; secs += float(S[-1][1]) - float(S[0][0]); sp = 15 / bpm; t0 = float(J.get("first_bar") or 0); p = [(float(s[0]) - t0) / sp for s in S]; q = [int(round(x)) for x in p]; worded += bool(J.get("words")); prev = None; cur = []
-        k = tonic(J["key"])[0] if J.get("key") else None; keyed += k is not None
+        if J.get("bpm") and len(J.get("syllables") or []) >= 2: R.append(J)
+    if not R: raise ValueError(f"{rel(path)} holds no clip with a tempo and syllables")
+    beat4 = np.zeros(4); pos = np.zeros(16); ioi = {}; st4 = dict(strong=np.zeros(4), weak=np.zeros(4)); steps = dict(minor=np.zeros(12), major=np.zeros(12)); leaps = {}; cont = dict(fall=0., rise=0., level=0.); rep = dict(same=0., part=0., new=0.)
+    same_notes = [0., 0.]; psyl = []; pbeats = []; secs = 0.; nT = nB = 0; Z = []
+    for J in R:
+        S = J["syllables"]; bpm = float(J["bpm"]); sp = 15 / bpm; t0 = float(J.get("first_bar") or 0); w = 1. if J.get("labels_ok") else .5; T_ = J.get("tempo_sure", "high") == "high"; B_ = T_ and J.get("bar_sure", "high") == "high"; nT += T_; nB += B_
+        secs += float(S[-1][1]) - float(S[0][0]); words = [re.sub(r"[^a-z']", "", str(x).lower()) for x in (J.get("words") or [])]; k, md = tonic(J["key"]) if J.get("key") else (None, None)
+        p = [(float(s[0]) - t0) / sp for s in S]; q = [int(round(x)) for x in p]; wi = [s[4] if len(s) > 4 and s[4] is not None and s[4] < len(words) else None for s in S]; stress = [None] * len(S); i = 0
+        while i < len(S):  # is each syllable a stressed or a weak one? from its word, as the dictionary stresses it
+            j = i + 1
+            while j < len(S) and wi[i] is not None and wi[j] == wi[i]: j += 1
+            pat = [int(x[-1]) for x in D[words[wi[i]]][0] if x[-1].isdigit()] if wi[i] is not None and words[wi[i]] in D else []
+            if len(pat) == j - i:
+                for a in range(i, j): stress[a] = "weak" if (len(pat) == 1 and words[wi[i]] in WEAK) or (len(pat) > 1 and pat[a - i] == 0) else "strong"
+            i = j
+        cuts = [0] + [i for i in range(1, len(S)) if float(S[i][0]) - float(S[i - 1][1]) > 60 / bpm] + [len(S)]; prevw = prevn = None
+        for a, b in zip(cuts, cuts[1:]):  # phrases: runs of syllables with less than a beat of silence inside
+            if b - a < 3: continue
+            m = [S[i][3] for i in range(a, b) if S[i][3]]; wl = [words[wi[i]] for i in range(a, b) if wi[i] is not None and (i == a or wi[i] != wi[i - 1])]; psyl.append(b - a); pbeats.append((float(S[b - 1][1]) - float(S[a][0])) * bpm / 60)
+            if len(m) >= 3: cont["fall" if m[-1] - m[0] <= -2 else "rise" if m[-1] - m[0] >= 2 else "level"] += w
+            if prevw and wl:
+                kind = "same" if wl == prevw else "part" if len(set(wl) & set(prevw)) / len(set(wl) | set(prevw)) >= .5 else "new"; rep[kind] += w
+                if kind != "new" and prevn and m: same_notes[1] += w; same_notes[0] += w * (len(m) == len(prevn) and sum(x == y for x, y in zip(m, prevn)) >= .8 * len(m))
+            prevw, prevn = wl, m
+        z = 0j
         for i, s in enumerate(S):
-            pos[q[i] % 16] += 1; off[q[i] % 16].append((p[i] - q[i]) * sp * 1000); d = max(1, min(16, int(round((float(s[1]) - float(s[0])) / sp)))); ln[d] = ln.get(d, 0) + 1
-            m = s[3] if len(s) > 3 and s[3] else None; m0 = S[i - 1][3] if i and len(S[i - 1]) > 3 and S[i - 1][3] else None
-            if m and k is not None: deg[int(round(m - k)) % 12] += 1
-            gap = i and (float(s[0]) - float(S[i - 1][1])) / sp > 4
-            if i and not gap:
-                x = min(16, q[i] - q[i - 1]); ioi[x] = ioi.get(x, 0) + 1; cur.append(x)
-                if m and m0: j = int(max(-12, min(12, round(m - m0)))); leap[j] = leap.get(j, 0) + 1
-            if gap or i == len(S) - 1:
-                if cur: ph.append(len(cur) + 1); rep[1] += 1; rep[0] += cur == prev; prev = cur
-                cur = []
-    if not clips: raise ValueError(f"{rel(path)} holds no clip with a tempo and syllables")
-    allo = np.concatenate([np.array(o) for o in off if o]); T = dict(clips=clips, minutes=round(secs / 60, 1), syllables=int(pos.sum()), pos=[round(float(x), 4) for x in pos / pos.sum()], ioi={str(k): round(v / sum(ioi.values()), 4) for k, v in sorted(ioi.items())} if ioi else {},
-             length={str(k): round(v / sum(ln.values()), 4) for k, v in sorted(ln.items())}, late_ms=[round(float(np.median(o)), 1) if len(o) >= 5 else None for o in off], late_all=round(float(np.median(allo)), 1), late_spread=round(float(allo.std()), 1),
-             steps=[round(float(x), 4) for x in deg / deg.sum()] if deg.sum() else None, leaps={str(k): round(v / sum(leap.values()), 4) for k, v in sorted(leap.items())} if leap else {}, phrase_syllables=round(float(np.median(ph)), 1) if ph else None, repeats=round(rep[0] / rep[1], 3) if rep[1] else None, keyed=keyed, worded=worded)
-    os.makedirs(os.path.dirname(HABITS), exist_ok=True); json.dump(T, open(HABITS, "w"))
-    top = sorted(range(16), key=lambda i: -pos[i])[:4]; name = lambda i: f"{i // 4 + 1}{['', 'e', '&', 'a'][i % 4]}"
-    print(f"studied {clips} clips, {T['minutes']} minutes of singing, {T['syllables']} syllables: numbers only, kept in {rel(HABITS)}")
-    print(f"  starts  most often on {', '.join(f'{name(i)} ({pos[i] / pos.sum():.0%})' for i in top)}; on a beat {pos[::4].sum() / pos.sum():.0%}, on the 8th between {pos[2::4].sum() / pos.sum():.0%}, on a 16th {pos[1::2].sum() / pos.sum():.0%}")
-    if ioi: print("  spacing " + ", ".join(f"{k} 16th{'s' * (k != 1)} {v / sum(ioi.values()):.0%}" for k, v in sorted(ioi.items(), key=lambda kv: -kv[1])[:5]) + (f"; a phrase has {T['phrase_syllables']:.0f} syllables in the middle case, and {T['repeats']:.0%} of phrases repeat the rhythm of the one before" if ph else ""))
-    print(f"  feel    singers sit {T['late_all']:+.0f} ms from the grid in the middle case, spread {T['late_spread']:.0f} ms")
-    if T["steps"]: print("  notes   scale steps from the key note, most used: " + ", ".join(f"{i} semitone{'s' * (i != 1)} up ({deg[i] / deg.sum():.0%})" for i in sorted(range(12), key=lambda i: -deg[i])[:5]))
-    else: print("! the labels carry no key: which scale steps the singers use cannot be learned (asked of the data agent)")
-    if not worded: print("! the labels carry no words: which syllables are stressed where cannot be learned (asked of the data agent)")
+            near_ = i and float(s[0]) - float(S[i - 1][1]) <= 60 / bpm
+            if T_:
+                beat4[q[i] % 4] += w; z += np.exp(2j * np.pi * (p[i] - q[i]))
+                if stress[i]: st4[stress[i]][q[i] % 4] += w
+                if near_: x = min(8, max(1, q[i] - q[i - 1])); ioi[x] = ioi.get(x, 0) + w
+            if B_: pos[q[i] % 16] += w
+            if s[3] and k is not None: steps[md][int(round(s[3] - k)) % 12] += w
+            if near_ and s[3] and S[i - 1][3]: x = int(max(-12, min(12, round(s[3] - S[i - 1][3])))); leaps[x] = leaps.get(x, 0) + w
+        if T_: Z.append((z, len(S), sp * 1000))
+    norm = lambda v: [round(float(x), 4) for x in np.asarray(v) / max(1e-9, float(np.sum(v)))]; share = lambda d: {str(k): round(v / max(1e-9, sum(d.values())), 4) for k, v in sorted(d.items())}; feel = None
+    if len(Z) >= 10:  # how far from the 16th grid the vowels open: the direction all of them lean together, and how sure that is (the clips drawn again 300 times)
+        rg = np.random.default_rng(1); zs = np.array([a for a, _, _ in Z]); ns = np.array([b for _, b, _ in Z]); ms = float(np.average([c for _, _, c in Z], weights=ns)); lean = lambda ix: float(np.angle(zs[ix].sum()) / (2 * np.pi) * ms)
+        bs = [lean(rg.integers(0, len(Z), len(Z))) for _ in range(300)]; lo_, hi_ = np.percentile(bs, [5, 95]); r_ = float(abs(zs.sum()) / ns.sum())
+        feel = dict(ms=round(lean(np.arange(len(Z))), 1), lo=round(float(lo_), 1), hi=round(float(hi_), 1), pull=round(r_, 3), sure=bool(hi_ - lo_ < 16 and r_ >= .05 and sum(bool(J.get("labels_ok")) for J in R) >= .5 * len(R)))
+    T = dict(version=2, read=len(R), made=time.strftime("%m-%d %H:%M"), minutes=round(secs / 60, 1), used=dict(all=len(R), tempo=int(nT), bar=int(nB), labels_ok=sum(bool(J.get("labels_ok")) for J in R)), beat4=norm(beat4) if beat4.sum() else [.25] * 4,
+             pos=norm(pos) if pos.sum() else None, ioi=share(ioi) if ioi else {"2": 1.}, stress4={k: norm(v) for k, v in st4.items()} if min(v.sum() for v in st4.values()) >= 50 else None,
+             steps={m_: norm(v) if v.sum() else [1 / 12] * 12 for m_, v in steps.items()}, leaps=share(leaps) if leaps else {"0": 1.}, contour={k: round(v / max(1e-9, sum(cont.values())), 3) for k, v in cont.items()},
+             repeat=dict({k: round(v / max(1e-9, sum(rep.values())), 3) for k, v in rep.items()}, same_notes=round(same_notes[0] / same_notes[1], 3) if same_notes[1] else 0., counted=round(sum(rep.values()) * 2)),
+             phrase_syllables=float(np.median(psyl)) if psyl else None, phrase_beats=round(float(np.median(pbeats)), 1) if pbeats else None, feel=feel)
+    os.makedirs(os.path.dirname(HABITS), exist_ok=True); json.dump(T, open(HABITS, "w")); u = T["used"]; b4 = T["beat4"]; lp = T["leaps"]; g = lambda *ks: sum(lp.get(str(k), 0) for k in ks); top = lambda v: ", ".join(f"+{i} ({v[i]:.0%})" for i in sorted(range(12), key=lambda i: -v[i])[:5])
+    said = [f"studied {u['all']} clips, about {T['minutes']:.0f} minutes of singing: counts only, kept in {rel(HABITS)}",
+            f"  rests on  tempo sure in {u['tempo']} of {u['all']} clips (everything on the grid uses only those); bar line sure in {u['bar']} (bar positions use only those); labels that passed the aligner's bar: {u['labels_ok']} (the others count half)",
+            f"  starts    on the beat {b4[0]:.0%}, on the 8th between {b4[2]:.0%}, on the 16ths {b4[1] + b4[3]:.0%}" + (f"; stressed syllables on the beat {T['stress4']['strong'][0]:.0%}, weak ones {T['stress4']['weak'][0]:.0%}" if T["stress4"] else "") + (f"; beats 1 to 4 of the bar take {', '.join(f'{sum(T['pos'][4 * i:4 * i + 4]):.0%}' for i in range(4))}" if T["pos"] else ""),
+            "  spacing   " + ", ".join(f"{k} 16th{'s' * (k != '1')} {v:.0%}" for k, v in sorted(T["ioi"].items(), key=lambda kv: -kv[1])[:5]),
+            f"  moves     same note {g(0):.0%}, a semitone or a tone {g(-2, -1, 1, 2):.0%}, a third {g(-4, -3, 3, 4):.0%}, wider {1 - g(*range(-4, 5)):.0%}",
+            f"  notes     semitones above the key note, most used: minor keys {top(T['steps']['minor'])}; major keys {top(T['steps']['major'])}",
+            f"  phrases   {T['phrase_syllables']:.0f} syllables over {T['phrase_beats']} beats in the middle case; they end lower than they start {T['contour']['fall']:.0%}, higher {T['contour']['rise']:.0%}, level {T['contour']['level']:.0%}" if psyl else "  phrases   none long enough to count",
+            f"  repeats   of {T['repeat']['counted']} phrases that follow another in a clip: the same words {T['repeat']['same']:.0%}, half or more of them {T['repeat']['part']:.0%}, new words {T['repeat']['new']:.0%}; a repeated line keeps its notes {T['repeat']['same_notes']:.0%} of the time",
+            (f"  feel      vowels lean {abs(feel['ms']):.0f} ms {'behind' if feel['ms'] > 0 else 'ahead of'} the 16th grid (between {feel['lo']:+.0f} and {feel['hi']:+.0f} ms, 9 times in 10)" + ("" if feel["sure"] else ": not used. Most labels come from an aligner that did not pass its own test, and an aligner that marks vowels a little late or early looks exactly like this" if feel["hi"] - feel["lo"] < 16 and feel["pull"] >= .05 else f": too loose to use (pull {feel['pull']:.2f} where 1 is all on one spot)")) if feel else "  feel      too few clips with a sure tempo"]
+    print(said[0] if quiet else "\n".join(said))
+    open(f"{ROOT}/research/voice/LOG.md", "a").write(f"- {T['made']} [steering] Studied the listener's records for the line writer (steer.py study): {u['all']} clips read, about {T['minutes']:.0f} minutes; counts only, no words and no melodies kept. Grid counts rest on the {u['tempo']} clips with a sure tempo, bar positions on the {u['bar']} with a sure bar line, {u['labels_ok']} clips have labels that passed the aligner's bar (the rest count half). "
+                                               + " ".join(s.strip().replace("  ", " ") + "." for s in said[2:]) + "\n")
     return T
 
 
@@ -1337,7 +1428,7 @@ def main(a):
     elif c == "from" and pos: track(pos[0] if os.path.exists(pos[0]) else f"{ROOT}/{pos[0]}", o.get("out"), not o.get("dry"))
     elif c == "click" and len(pos) >= 4: click(find(pos[0]), pos[1], pos[2], pos[3], find(o["song"], ("songs", "starters")) if o.get("song") else None)
     elif c == "prove": prove(pos[0] if pos else "own", o.get("voice"), tuple(int(b) for b in o.get("bpm", "128,140").split(",")), int(o.get("oct", 0)), int(o["lines"]) if o.get("lines") else None, int(o.get("takes", 1)))
-    elif c == "say" and pos: say(pos[0], o.get("who") or "", find(o["song"], ("songs", "starters")) if o.get("song") else None, o.get("bar"), o.get("bpm"), o.get("key"), int(o.get("bars", 2)), o.get("feel") if o.get("feel") is not True else None, int(o.get("seed", 1)), int(o.get("takes", 3)), bool(o.get("sing")), o.get("out"), bool(o.get("once")))
+    elif c == "say" and pos: say(pos[0], o.get("who") or "", find(o["song"], ("songs", "starters")) if o.get("song") else None, o.get("bar"), o.get("bpm"), o.get("key"), int(o.get("bars", 2)), o.get("feel") if o.get("feel") is not True else None, int(o.get("seed", 1)), int(o.get("takes", 3)), bool(o.get("sing")), o.get("out"), bool(o.get("once")), bool(o.get("rules")))
     elif c == "cast" and pos:
         w = cast(pos[0]); print(f"{w['what']} ({w['singer']}), who sings {note(round(w['range'][0]))} to {note(round(w['range'][1]))}; model at step {w['step']}\n  voice who {w['voice']}")
         for h, rows in (("  honoured     ", w["ok"]), ("  approximated ", w["near"]), ("! cannot yet    ", w["no"])):
