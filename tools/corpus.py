@@ -301,6 +301,13 @@ def truth_measure(stem, voice, band, labels=None):
     for k, (lo, hi) in BANDS.items(): m[f"left_{k}"] = dB(D["leak"][:, (hz >= lo) & (hz < hi)].sum() / pv)
     m["gap"] = dB(D["ps"][gapb].sum() / max(1, gapb.sum()) / (D["pv"][actb].sum() / max(1, actb.sum()))) if gapb.sum() >= 4 else None
     m["under"] = dB(D["leak"][actb].sum() / (D["pv"][actb].sum() + 1e-20))  # band left while the voice sounds
+    # what this measurement reads when there is certainly no band: the same split against the band moved 7.3 s, which cannot be in the stem.
+    # Chance alone gives it something (the stem's own errors look a little like any band); only what stands above that is real leftover band
+    D0 = decompose(s, v, np.roll(b, int(7.3 * SR))); qb = (lv < top - 40).reshape(Tn, tb).all(1); pa = D["pv"][actb].sum() / max(1, actb.sum()) + 1e-20
+    m["left_floor"] = dB(D0["leak"].sum() / pv); m["left_net"] = dB(max(0., D["leak"].sum() - D0["leak"].sum()) / pv + 1e-10)
+    m["under_net"] = dB(max(0., D["leak"][actb].sum() - D0["leak"][actb].sum()) / (D["pv"][actb].sum() + 1e-20) + 1e-10)
+    if qb.sum() >= 4: m["between"] = dB(max(0., D["leak"][qb].sum() - D0["leak"][qb].sum()) / qb.sum() / pa + 1e-10)  # band left where the voice is silent or only ringing
+    for k, (lo, hi) in BANDS.items(): m[f"net_{k}"] = dB(max(0., D["leak"][:, (hz >= lo) & (hz < hi)].sum() - D0["leak"][:, (hz >= lo) & (hz < hi)].sum()) / pv + 1e-10)
     a = float(np.dot(s, v) / (np.dot(v, v) + 1e-20)); m["sdr"] = dB(np.dot(v, v) * a * a / (np.sum((s - a * v) ** 2) + 1e-20))
     if labels:
         tc = (np.arange(Tn) + .5) * tb * hop / SR; cons = np.zeros(Tn, bool); br = np.zeros(Tn, bool)
@@ -330,19 +337,31 @@ def truth_run(names, only=None):
         _sep.clear()
 
 
+def truth_remeasure():
+    """Measure every saved stem again (after the measurement itself was changed); no separation is run."""
+    S = jload(f"{T}/set.json", [])
+    for f in sorted(glob.glob(f"{T}/stems/*/result.json")):
+        res = jload(f); d = os.path.dirname(f)
+        for it in S:
+            if it["id"] not in res or not os.path.exists(f"{d}/{it['id']}.flac"): continue
+            m = truth_measure(read(f"{d}/{it['id']}.flac"), read(f"{T}/voice/{it['id']}.wav"), read(f"{T}/band/{it['id']}.wav"), it["labels"]); m["time"] = res[it["id"]].get("time", 0); res[it["id"]] = m
+        jsave(f, res); log(f"measured again: {os.path.basename(d)} ({len(res)} stems)")
+
+
 def truth_report():
     S = {s["id"]: s for s in jload(f"{T}/set.json", [])}; rows = []
-    cols = ["left", "under", "gap", "left_kick", "left_bass", "left_mid", "left_hat", "lost", "cons_kept", "breath_kept", "art", "sdr"]
+    cols = ["left_net", "under_net", "between", "gap", "net_kick", "net_bass", "net_mid", "net_hat", "lost", "cons_kept", "breath_kept", "art", "sdr", "left", "left_floor"]
     for f in sorted(glob.glob(f"{T}/stems/*/result.json")):
         R = jload(f); nm = os.path.basename(os.path.dirname(f))
         if len(R) < len(S): nm += f" ({len(R)}/{len(S)})"
         med = lambda c, q=50: (lambda v: float(np.percentile(v, q)) if v else float("nan"))([r[c] for r in R.values() if r.get(c) is not None])
         sp = sum(S[i]["seconds"] for i in R if i in S) / max(1e-9, sum(r["time"] for r in R.values()))
-        rows.append((med("left"), nm, [med(c) for c in cols], med("left", 90), med("gap", 90), sp))
+        rows.append((med("left_net"), nm, [med(c) for c in cols], med("left_net", 90), med("between", 90), sp))
     log("Truth test: what each separator leaves of the band and takes from the voice (median over the mixes, dB).")
-    log("left, under, gap, kick, bass, mid, hat: band left in the stem, under the voice level (more negative = cleaner). lost: voice removed. kept: consonants and breaths that survive (0 = all).")
-    log(f"{'chain':28s}" + "".join(f"{c.replace('left_', ''):>8s}" for c in cols) + "  left90  gap90  x real time")
-    for _, nm, v, l90, g90, sp in sorted(rows): log(f"{nm:28s}" + "".join(f"{x:8.1f}" for x in v) + f"{l90:8.1f}{g90:7.1f}{sp:8.1f}")
+    log("left_net, under_net (while the voice sounds), between (where it is silent), kick, bass, mid, hat: band left in the stem, dB under the voice (more negative = cleaner), above what chance gives (left_floor).")
+    log("gap: everything left where the true voice is silent. lost: voice removed. kept: consonants and breaths that survive (0 = all). art: sound that is neither voice nor band.")
+    log(f"{'chain':28s}" + "".join(f"{c.replace('left_', 'l_').replace('net_', '').replace('breath_', 'br_').replace('under_', 'u_'):>8s}" for c in cols) + "   net90   btw90  x real time")
+    for _, nm, v, l90, g90, sp in sorted(rows): log(f"{nm:28s}" + "".join(f"{x:8.1f}" for x in v) + f"{l90:8.1f}{g90:8.1f}{sp:8.1f}")
     return rows
 
 
@@ -523,10 +542,10 @@ EH = 220; EFPS = SR / EH
 
 def _envs(y):
     """How sharply the low end (kick), the middle (clap, snare) and the top (hats) rise, about 200 times a second."""
-    from scipy.signal import butter, sosfilt
+    from scipy.signal import butter, sosfiltfilt
     out = []
     for lo, hi in ((30, 150), (150, 4000), (7000, 16000)):
-        z = sosfilt(butter(4, [lo, hi], "bandpass", fs=SR, output="sos"), y); n = len(z) // EH; e = np.sqrt((z[:n * EH].reshape(n, EH) ** 2).mean(1)); e = e / (np.percentile(e, 95) + 1e-9)
+        z = sosfiltfilt(butter(4, [lo, hi], "bandpass", fs=SR, output="sos"), y); n = len(z) // EH; e = np.sqrt((z[:n * EH].reshape(n, EH) ** 2).mean(1)); e = e / (np.percentile(e, 95) + 1e-9)
         out.append(np.clip(np.diff(np.log(e + .02), prepend=np.log(e[0] + .02)), 0, None))
     return out
 
@@ -543,9 +562,15 @@ def grid(x, lo=85., hi=178.):
         d = np.arange(0, per, 1 / EFPS / 4) if centre is None else centre + np.arange(-span, span, 1 / EFPS / 4); k = np.arange(int(a / per) + 1, int(b / per) - 1)
         if len(k) < 4: return None, 0.
         v = np.array([np.interp(k * per + q, t, env).mean() for q in d]); i = int(np.argmax(v)); return float(d[i]), float(v[i] / (np.median(v) + 1e-9))
-    # kicks land on the beat; a bass on the off-beat rises more slowly and a hat is not in this band
-    d0, sure = phase(ek, 0, n / EFPS)
-    if d0 is None: return dict(bpm=None)
+    # which moment of the beat is the kick? The low end can rise just as sharply on the off-beat (an off-beat bass), so every clear peak of the
+    # low end is a candidate, and the one where the middle of the spectrum hits too (the body of a kick, a clap or snare on 2 and 4) wins
+    dq = np.arange(0, per, 1 / EFPS / 4); kb = np.arange(2, int(n / EFPS / per) - 2)
+    if len(kb) < 8: return dict(bpm=None)
+    fold = lambda env: np.array([np.interp(kb * per + q, t, env).mean() for q in dq]); fk, fm = fold(ek), fold(em); w = max(1, int(.012 * EFPS * 4))
+    fmx = np.array([np.take(fm, np.arange(i - w, i + w + 1), mode="wrap").max() for i in range(len(dq))])
+    cand_i = [i for i in range(len(dq)) if fk[i] == np.take(fk, np.arange(i - 40, i + 41), mode="wrap").max() and fk[i] > .35 * fk.max()]
+    scq = sorted(((fk[i] / fk.max() + fmx[i] / (fm.max() + 1e-9), i) for i in cand_i), reverse=True); d0 = float(dq[scq[0][1]])
+    sure = float(fk[scq[0][1]] / (np.median(fk) + 1e-9)) * (1. if len(scq) < 2 else min(1., (scq[0][0] - scq[1][0]) / .25))
     # does one grid hold everywhere? follow the kick through the track in windows of 16 beats
     res = []
     for a in np.arange(0, n / EFPS - 16 * per, 8 * per):
@@ -556,6 +581,13 @@ def grid(x, lo=85., hi=178.):
         r = np.array(res); sl, ic = np.polyfit(r[:, 0], r[:, 1], 1)  # a slope means the tempo is a hair off: correct it and the start
         if abs(sl) < 2e-4: bpm = float(bpm / (1 + sl)); per = 60 / bpm; d0 = float(d0 + ic)
         rr = r[:, 1] - (sl * r[:, 0] + ic); err = float(np.percentile(np.abs(rr), 80) * 1000); steady = bool(err < 12 and abs(sl) < 2e-4)
+    # the exact start of the kick: the average shape of the sound around every beat that has one, at 1 ms; the grid sits where it rises fastest
+    kv = np.interp(kb * per + d0, t, ek); ks = kb[kv > .5 * np.percentile(kv, 75)]; wn = int(.035 * SR); acc = np.zeros(2 * wn); na = 0; ay = np.abs(y)
+    for k_ in ks:
+        c_ = int(round((d0 + k_ * per) * SR))
+        if c_ - wn >= 0 and c_ + wn <= len(ay): acc += ay[c_ - wn:c_ + wn]; na += 1
+    if na >= 8:
+        sm = np.convolve(acc / na, np.ones(44) / 44, "same"); dd = np.diff(sm)[220:-220]; d0 += (int(np.argmax(dd)) + 220 - wn) / SR
     # which beat starts the bar: the big changes of a track (a drop, a breakdown, a new part) happen on bar starts, and mostly every 8 or 16 bars
     k = np.arange(int(d0 / per) + 1 if d0 < 0 else 0, int((n / EFPS - d0) / per) - 1); bt = d0 + k * per; nb = len(bt) - 1
     if nb < 40: return dict(bpm=round(bpm, 3), t0=round(d0 % per, 4), steady=steady, err_ms=err, bar_sure=1., beat_sure=round(sure, 2))
@@ -631,6 +663,11 @@ def _audio_under(top, skip=()):
             if f.lower().endswith(AUDIO) and not f.startswith("."): yield os.path.join(d, f)
 
 
+def kind_of(name_key):
+    """A file that says it is an acapella is taken as one: no separation, but every check still applies."""
+    return "acapella" if re.search(r"\bac+ap+el+a\b|\ba cap+el+a\b|\bacap\b|\bvocals? only\b", name_key) else "track"
+
+
 def scan(quiet=False):
     """Find the music on this computer. ~/Music is taken into the record (data-record/library.jsonl); other folders with music are only counted
     and listed (data-record/other-folders.json) until someone confirms them. Nothing is opened for writing, moved or copied."""
@@ -643,7 +680,7 @@ def scan(quiet=False):
         key = hashlib.sha1(p.encode()).hexdigest()[:12]; seen.add(key); r = R.get(key)
         if r and r.get("bytes") == st.st_size and r.get("mtime") == int(st.st_mtime): continue
         sec = seconds_of(p); nk = re.sub(r"[^a-z0-9]+", " ", re.sub(r"^\d+[\s._-]+", "", os.path.splitext(os.path.basename(p))[0].lower())).strip()
-        r = dict(key=key, path=p, bytes=st.st_size, mtime=int(st.st_mtime), seconds=round(sec, 1), name_key=nk, status="new", found=time.strftime("%Y-%m-%d %H:%M")); new += 1
+        r = dict(key=key, path=p, bytes=st.st_size, mtime=int(st.st_mtime), seconds=round(sec, 1), name_key=nk, kind=kind_of(nk), status="new", found=time.strftime("%Y-%m-%d %H:%M")); new += 1
         if sec < 60: r["status"] = "skip: shorter than a minute"
         elif sec > 1200: r["status"] = "skip: longer than 20 minutes (a mix of many tracks)"
         elif any(os.path.basename(p).lower().startswith(t) for t in TAKES): r["status"] = "skip: one of the studio's own takes"
@@ -891,7 +928,8 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
             tier, why = grade(m, False, wp, "en"); cid = f"{key}-{n:03d}"; n += 1; used += cb - ca
             c = dict(id=cid, src=src, origin=origin, track=key, region=ri, at=round(a + ca, 3), seconds=round(len(y) / SR, 3), tier=tier, why=why, chain=chain_name if kind == "track" else "acapella", checks=m,
                      text=" ".join(q[0] for q in cw), heard=cw, words_sure=round(wp, 3), lang="en", tuning_cents=round(tune * 100), f0=[int(round(q)) for q in fc], labels="none", made=time.strftime("%Y-%m-%d %H:%M"))
-            if tier is not None: save(f"{d}/c{n - 1:03d}.wav", y); label_clip(c, y, ctx)
+            if tier is not None:
+                y = y.copy(); k = int(.008 * SR); y[:k] *= np.linspace(0, 1, k); y[-k:] *= np.linspace(1, 0, k); save(f"{d}/c{n - 1:03d}.wav", y); label_clip(c, y, ctx)
             if c["tier"] is None: no(c["why"][0] if c["why"] else "dropped", cb - ca)
             jsave(f"{d}/c{n - 1:03d}.json", c); clips.append(c)
         if b - a - used > 1: no("between phrases, or phrases too short or too long to cut", b - a - used)
@@ -987,7 +1025,7 @@ def run(once=False, limit=None, rank_only=False):
             if os.path.exists(STOP): break
             if not os.path.exists(r["path"]): r["status"] = "gone"; continue
             try:
-                o = take(r); done_now += 1; batch["n"] += 1; batch["dry"] += o["kept"]["dry"]; batch["wet"] += o["kept"]["wet"]; batch["t"] += o["compute_s"]
+                o = take(r, kind=r.get("kind") or kind_of(r.get("name_key", ""))); done_now += 1; batch["n"] += 1; batch["dry"] += o["kept"]["dry"]; batch["wet"] += o["kept"]["wet"]; batch["t"] += o["compute_s"]
                 for k, v in o["rejected"].items(): batch["rej"][k] = batch["rej"].get(k, 0) + v
                 log(f"track {did + batch['n']}: {o['sung_done'] / 60:.1f} min with singing -> kept {o['kept']['dry'] / 60:.1f} min voice-only, {o['kept']['wet'] / 60:.1f} min for pitch and timing; {o['compute_s'] / 60:.0f} min of computing")
             except Exception as e:
@@ -1000,6 +1038,29 @@ def run(once=False, limit=None, rank_only=False):
         if not todo: time.sleep(600)
     try: os.remove(f"{REC}/corpus.lock")
     except OSError: pass
+
+
+def pilot(n_rank=60, n_take=8, most=100.):
+    """The first look, for the listener's ears: look for singing in a sample of the library, take the clearest stretches of the tracks with the most
+    singing through the chain, and write the six samples. Everything it does is in the record, so the full run later skips nothing and repeats nothing."""
+    if _locked(): log("! another corpus job is already running (data-record/corpus.lock)"); return
+    R = scan(quiet=True); new = sorted([r for r in R.values() if r["status"] == "new" and (r.get("kind") or kind_of(r.get("name_key", ""))) == "track"], key=lambda r: r["key"])[:max(0, n_rank - sum(1 for r in R.values() if r["status"] in ("ranked", "done")))]
+    t0 = time.time(); sec = 0.
+    for i, r in enumerate(new):
+        try: rank(r); sec += r["seconds"]
+        except Exception as e: r["status"] = f"skip: cannot be read ({str(e)[:60]})"
+        if i % 10 == 9 or i == len(new) - 1: records_save("library", R); log(f"  {i + 1}/{len(new)} tracks looked at")
+    if new: logline(f"Pilot, first look: {len(new)} library tracks ({sec / 3600:.1f} hours) checked for singing without separation in {(time.time() - t0) / 60:.0f} minutes ({sec / max(1e-9, time.time() - t0):.0f} times faster than real time); {sum(1 for r in new if r.get('sung', 0) >= 8)} have singing, {sum(r.get('sung', 0) for r in new) / 3600:.2f} hours of it.")
+    top = sorted([r for r in R.values() if r["status"] == "ranked" and r.get("sung", 0) >= 20 and not r.get("regions_done")], key=lambda r: -r["sung"])[:n_take]
+    for r in top:
+        try: o = take(r, most=most); log(f"track: {o['sung_done'] / 60:.1f} min of singing taken -> {o['kept']['dry']:.0f} s voice-only, {o['kept']['wet']:.0f} s for pitch and timing; {o['compute_s'] / 60:.1f} min of computing")
+        except Exception as e: r["status"] = f"failed: {type(e).__name__}: {str(e)[:120]}"; log(f"! a track failed and was set aside: {type(e).__name__}: {str(e)[:120]}")
+        records_save("library", R)
+    did = [r for r in R.values() if r.get("regions_done")]
+    if top: logline(f"Pilot, chain {CHAIN}: {len(top)} tracks, {sum(r['sung_done'] for r in top) / 60:.1f} minutes of singing taken -> {sum(r['kept']['dry'] for r in top) / 60:.1f} minutes pass as voice-only, {sum(r['kept']['wet'] for r in top) / 60:.1f} minutes kept for pitch and timing only, in {sum(r['compute_s'] for r in top) / 60:.0f} minutes of computing.")
+    try: os.remove(f"{REC}/corpus.lock")
+    except OSError: pass
+    return did
 
 
 def _batch_log(b):
@@ -1030,7 +1091,7 @@ def samples(src="library", n_sec=20.):
     two worst it still keeps. Written to ~/Downloads without any name of a track; which clips they are stays in data-record/acapella-check.json."""
     W = []
     for d in sorted(glob.glob(f"{H}/{src}/*/")):
-        C = sorted([c for c in (jload(j) for j in glob.glob(f"{d}c*.json")) if c and c.get("tier") == "dry"], key=lambda c: c["at"]); i = 0
+        C = sorted([c for c in (jload(j) for j in glob.glob(f"{d}c*.json")) if c and c.get("tier") == "dry" and c.get("chain") != "acapella"], key=lambda c: c["at"]); i = 0
         while i < len(C):
             j = i; tot = 0.
             while j < len(C) and tot < n_sec - 4: tot += C[j]["seconds"]; j += 1
@@ -1066,11 +1127,13 @@ def main():
             only = None
             if "--only" in a: i = a.index("--only"); lo, hi = a[i + 1].split("-"); only = set(range(int(lo), int(hi) + 1)); a = a[:i] + a[i + 2:]
             truth_run(a[2:], only); truth_report()
+        elif a[1:2] == ["remeasure"]: truth_remeasure(); truth_report()
         elif a[1:2] == ["calibrate"]: truth_calibrate(float(a[2]) if len(a) > 2 else -30.)
         else: truth_report()
     elif a[0] == "check": check_file(a[1], a[a.index("--mix") + 1] if "--mix" in a else None)
     elif a[0] == "scan": scan()
     elif a[0] == "run": run(once="--once" in a, limit=int(a[a.index("--limit") + 1]) if "--limit" in a else None, rank_only="--rank" in a)
+    elif a[0] == "pilot": pilot(*(int(q) for q in a[1:4]))
     elif a[0] == "status": status()
     elif a[0] == "samples": samples()
     elif a[0] == "export": log(f"{export(confirmed='--confirmed' in a)} clips handed to the own model")

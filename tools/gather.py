@@ -1187,7 +1187,10 @@ MUSDB_PAGE = 'https://zenodo.org/records/3338373'
 def musdb_tasks(args):
     parts = sorted((p, n, u) for p, n, u in hf_files(MUSDB_REPO) if p.startswith('musdb18hq_part_'))
     rz = RemoteZip([(u, n) for _, n, u in parts], 'stems/musdb18hq.entries.json')
-    entries = [e for e in rz.entries() if e['name'].rsplit('/', 1)[-1] in ('vocals.wav', 'mixture.wav')]
+    # voice and mix for the test half (truth pairs); for the train half the voice alone, unless --big:
+    # the line is slow and a second 3 GB of mixes buys nothing the test half does not already give
+    entries = [e for e in rz.entries() if e['name'].endswith('/vocals.wav')
+               or (e['name'].endswith('/mixture.wav') and (args.big or '/test/' in '/' + e['name']))]
     # the test half first (the truth test for the separator), voice before mix
     entries.sort(key=lambda e: ('/test/' not in '/' + e['name'], e['name'].rsplit('/', 1)[0], e['name'].endswith('mixture.wav')))
     log('stems: MUSDB18-HQ, %d voice and mix files wanted, %.1f GB to fetch (%.1f GB unpacked) of the %.1f GB archive' % (
@@ -1204,7 +1207,8 @@ def musdb_tasks(args):
                'licence': 'as the dataset states: non-commercial, research and education only; single tracks carry their own terms',
                'tags': ['musdb18hq', subset], 'bpm': None, 'language': None, 'sex': None, 'notes': None,
                'has_voice': 'yes', 'kind': 'stems', 'role': 'voice' if fname == 'vocals.wav' else 'mix',
-               'voice_only': 'stated' if fname == 'vocals.wav' else 'no', 'has_mix': fname == 'vocals.wav',
+               'voice_only': 'stated' if fname == 'vocals.wav' else 'no',
+               'has_mix': fname == 'vocals.wav' and (args.big or subset == 'test'),
                'group': 'musdb18hq:%s/%s' % (subset, song)}
         yield key, 'stems musdb %s/%s' % (subset, fname), (lambda e=e, dest=dest, rec=rec: (rz.get(e, dest), [finish_file(dest, rec)])[1])
 

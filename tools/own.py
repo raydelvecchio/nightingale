@@ -946,7 +946,9 @@ def timeline(syl, durs, lead=.45, tail=.4):
     for i, y in enumerate(syl):
         nx = syl[i + 1] if i + 1 < len(syl) and abs(syl[i + 1]["t"] - y["t"] - y["d"]) < .02 else None
         pv = syl[i - 1] if i and abs(syl[i - 1]["t"] + syl[i - 1]["d"] - y["t"]) < .02 else None  # consonants before a vowel are sung in the time of the syllable before: a long note after a short one must not take the short one's vowel
-        on = [cd(c, "on", min(y["d"], pv["d"]) if pv else y["d"]) for c in y["on"]]; co = [max(.05, cd(c, "co", y["d"] if nx else max(y["d"], 1.))) for c in y["co"]]; nxo = sum(cd(c, "on", min(nx["d"], y["d"])) for c in nx["on"]) if nx else 0
+        on = [cd(c, "on", min(y["d"], pv["d"]) if pv else y["d"]) for c in y["on"]]; co = [max(.05, cd(c, "co", y["d"] if nx else max(y["d"], 1.))) for c in y["co"]]
+        nxo = sum(cd(c, "on", min(nx["d"], y["d"])) for c in nx["on"]) if nx else 0
+        if not nx and co and y["co"][-1] in STOPS: co[-1] = min(.22, co[-1] * float(os.environ.get("OWN_FINLEN", FINLEN)))  # a stop that ends a phrase: people take 105 ms over it (40 to 190), the all-positions fit gives 81
         room = y["d"] - sum(co) - nxo; q = 1.
         if room < .07: q = max(.5, (y["d"] - .07) / max(1e-3, sum(co) + nxo)); room = max(.045, y["d"] - (sum(co) + nxo) * q)  # a crowded syllable gives up vowel before it gives up consonants
         y["_q"] = q; qp = syl[i - 1].get("_q", 1.) if i and abs(syl[i - 1]["t"] + syl[i - 1]["d"] - y["t"]) < .02 else 1.
@@ -969,9 +971,14 @@ def timeline(syl, durs, lead=.45, tail=.4):
         if z > a: seq.append((a, z, p, i, m))
         cur = max(cur, z)
     seq.append((cur, T, "SP", -1, 0))
-    ph = np.zeros(n, "i8"); idx = np.zeros(n, "i2"); note = np.zeros(n, "f4"); vel = np.zeros(n, "f4"); k = 0; wc = np.zeros((n, 4), "f4"); vibm = np.ones(n, "f4"); wtech = np.zeros((n, len(TECH)), "f4")
-    for a, z, p, i, m in seq:
+    ph = np.zeros(n, "i8"); idx = np.zeros(n, "i2"); note = np.zeros(n, "f4"); vel = np.zeros(n, "f4"); k = 0; wc = np.zeros((n, 4), "f4"); vibm = np.ones(n, "f4"); wtech = np.zeros((n, len(TECH)), "f4"); fin = np.zeros(n, "f4")
+    wend = set(); c = 0  # syllables that end a word
+    for i, y in enumerate(syl):
+        c += 1
+        if c >= y.get("word", "").count("/") + 1 or i + 1 == len(syl) or syl[i + 1].get("word") != y.get("word"): wend.add(i); c = 0
+    for q, (a, z, p, i, m) in enumerate(seq):
         A, Z = fr(a), fr(z); ph[A:Z] = PID[p]; idx[A:Z] = k; k += 1
+        if i in wend and p in CONS and q + 1 < len(seq) and seq[q + 1][3] != i: fin[A:Z] = 1. if seq[q + 1][2] in ("SP", "AP") else .5  # the last consonant of a word: before a rest, or before the next word
         if i >= 0:
             note[A:Z] = m; vel[A:Z] = syl[i]["vel"]
             for kk, v in syl[i].get("ctl", {}).items():
@@ -982,11 +989,11 @@ def timeline(syl, durs, lead=.45, tail=.4):
     b = np.flatnonzero(np.diff(idx, prepend=-1, append=-1)); pos = np.zeros((n, 2), "f4")
     for a, z in zip(b[:-1], b[1:]): pos[a:z, 0] = (np.arange(z - a) + .5) / (z - a); pos[a:z, 1] = math.log(z - a) / 4
     for j in range(3): wc[:, j] = box(wc[:, j], 9)
-    return dict(ph=ph, pos=pos, note=note, vel=vel, lead=lead, n=n, seq=seq, wc=wc, vibm=box(vibm, 9), wtech=wtech)
+    return dict(ph=ph, pos=pos, note=note, vel=vel, lead=lead, n=n, seq=seq, wc=wc, vibm=box(vibm, 9), wtech=wtech, fin=fin)
 
 
 # ---------------------------------------------------------------- voices
-VKEYS = dict(mix="", pitch="", breath=0., tension=0., energy=0., vibrato=1., tech="", oct=0., steps=24., depth=.5, life=1., clarity=0., sharp=1., tune=.7, style="", like="", ref="", size=0.)
+VKEYS = dict(mix="", pitch="", breath=0., tension=0., energy=0., vibrato=1., tech="", oct=0., steps=24., depth=.5, life=1., clarity=0., sharp=1., tune=.7, style="", like="", ref="", size=0., ending=0.)
 BUILTIN = dict(  # the names vocal.py scores already use, sung by learned singers; replaced by better ones as more singers are trained
     ana="mix=EN-Alto-1:1", leo="mix=EN-Tenor-1|IT-Bass-2|DE-Tenor-1|ES-Bass-1|EN-Alto-1:1", wisp="mix=EN-Alto-2:1 breath=1.5 tension=-1 tech=breathy", nox="mix=IT-Bass-1|ES-Bass-1|EN-Tenor-1|EN-Alto-1:1 tension=-1 energy=-.5", belt="mix=EN-Alto-2:1 tension=1.5 energy=1.5 tech=mix",
     alto1="mix=EN-Alto-1:1", alto2="mix=EN-Alto-2:1", tenor="mix=EN-Tenor-1|DE-Tenor-1|EN-Alto-1:1", duo="mix=EN-Alto-1:.5,EN-Alto-2:.5",
@@ -1030,6 +1037,7 @@ def _models():
 
 
 VOWID = {PID[p] for p in VOWS}
+STOPS = set("P B T D K G".split()); FINLEN = 1.3
 DURFIT = 2  # 2: consonants with few fast examples share the slope of the others (CH was kept at 134 ms at 128 BPM)
 def _durs():
     ck = _models().get("acoustic") or {}; d = ck.get("durs", {})
@@ -1123,7 +1131,7 @@ def controls(tl, V, live):
     plus the voice's own settings, the score's accents and each word's own wishes) and, on consonants, how firmly they are made (`clarity`)."""
     n = tl["n"]; C = np.zeros((n, 4), "f4"); C[:, :3] = np.asarray(live, "f4") * V["life"]; sung = tl["ph"] > 1; cons = tl["ph"] >= 2 + len(VOWS)
     C[:, 0] += V["energy"] + 1.2 * tl["vel"]; C[:, 1] += V["breath"]; C[:, 2] += V["tension"] + .6 * tl["vel"]; C[:, :3] += tl["wc"][:, :3]
-    C[:, 3] = (V["clarity"] + tl["wc"][:, 3]) * cons
+    C[:, 3] = (V["clarity"] + tl["wc"][:, 3]) * cons + V["ending"] * tl["fin"]
     return np.clip(C, -3.5, 3.5) * sung[:, None]
 
 
