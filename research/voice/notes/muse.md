@@ -22,7 +22,7 @@ ModelScope file list at `https://www.modelscope.cn/api/v1/models/ORG/NAME/repo/f
 
 Weights in `models/muse/checkpoints/`:
 - done, sha256 verified: `vae/`, `Qwen3-Embedding-0.6B/`, `acestep-v15-turbo/` (from ModelScope `ACE-Step/Ace-Step1.5`)
-- downloading: `acestep-v15-base/model.safetensors` (4.79 GB, ModelScope `ACE-Step/acestep-v15-base`; sha256 4177f600501a6d4bd81cadaa0abac557ffd15c54e5c8cb52053cdb24a0844d6b). Needed for lego/extract/complete (single-track vocals).
+- done, sha256 verified: `acestep-v15-base/` (4.79 GB, ModelScope `ACE-Step/acestep-v15-base`). Needed for lego/extract/complete (single-track vocals).
 - not downloaded: `acestep-5Hz-lm-1.7B/model.safetensors` (3.7 GB, the "thinking" LM; small files are there). Without it muse runs the DiT alone (`thinking=False`).
 
 ## Commands
@@ -42,6 +42,24 @@ Weights in `models/muse/checkpoints/`:
 - Words: only 3 of 10 takes contain a whole pass of the lyric; many takes hum or sing other syllables. So takes must be generated in numbers and ranked.
 - A cappella by prompt does NOT work with turbo: every take had a full backing (the non-voice part within 0-4 dB of the mix) whatever the caption said.
   The voice has to be pulled out with the separator (second-pass bleed about -45 dB on a clean stem), or made with the base model's vocals-only tasks.
+
+## Guide-driven cover (turbo, `task_type="cover"`, source `sounds/grid/hook-v1-1.wav` padded to 6 bars, 2 seeds each)
+
+Experiment scripts and outputs are in `models/muse/exp/` (`exp2.py`, logs, `out/g-*-voc.wav`), because the scratchpad was wiped once.
+
+MLX decoder, `audio_cover_strength` sweep (melody = share of the guide's sung time within half a semitone of it, any octave):
+
+| strength | melody | median pitch error | timing lag | words | non-voice in output |
+| --- | --- | --- | --- | --- | --- |
+| 1.0 | 15%, 34% | 550, 190 cents | -40 ms | 80%, 80% | -21, -11 dB |
+| 0.7 | 14%, 17% | 530, 330 cents | -50, -40 ms | 100%, 47% | -15 dB |
+| 0.4 | 8%, 1% | 580, 660 cents | -180, -290 ms | 19%, 70% | -10, -36 dB |
+
+Reading: the cover keeps **timing and phrasing** (voice sings during 90-97% of the guide's sung time, within about 40 ms) and mostly the words,
+and the output is **almost a cappella** (a solo-vocal source gives a solo-vocal result), but it does **not keep the notes**: the 5 Hz semantic codes carry rhythm, not exact pitch.
+`cover_noise_strength` (start the diffusion from the guide's own latents, which is what should keep pitch) is ignored by the MLX decoder;
+it only exists in the PyTorch decoder, so `muse.py` loads PyTorch/MPS (`use_mlx_dit=False`) when `--noise` > 0. That sweep is running next.
+`models/muse/checkpoints/acestep-v15-base/model.safetensors` is complete and sha256-verified (base model: lego / extract / complete).
 
 ## Next steps
 

@@ -157,7 +157,7 @@ def to_nsf(m):
     return torch.from_numpy(np.log(np.maximum(A @ np.exp(np.asarray(m, "f8")), 1e-5))).float()
 
 
-def seed(x, ref, steps=30, cfg=.7, shift=0., rnd=0, ref_s=12., voc="bigvgan"):
+def seed(x, ref, steps=30, cfg=.7, shift=0., rnd=0, ref_s=12., voc="bigvgan", temp=1.):
     """Seed-VC singing conversion: whisper hears the words, the pitch curve is passed through, the reference gives the voice."""
     import torchaudio
     model, semantic, camp, rm = seed_models(); torch.manual_seed(rnd)
@@ -179,7 +179,7 @@ def seed(x, ref, steps=30, cfg=.7, shift=0., rnd=0, ref_s=12., voc="bigvgan"):
         win = SR // HOP * 30 - m2.size(2); ov = 16; out = []; done = 0; prev = None
         while done < cond.size(1):
             c = torch.cat([prompt, cond[:, done:done + win]], 1); last = done + win >= cond.size(1)
-            v = model.cfm.inference(c, torch.LongTensor([c.size(1)]).to(DEV), m2, style, None, steps, inference_cfg_rate=cfg)[:, :, m2.size(-1):]
+            v = model.cfm.inference(c, torch.LongTensor([c.size(1)]).to(DEV), m2, style, None, steps, temperature=temp, inference_cfg_rate=cfg)[:, :, m2.size(-1):]
             w = nsf(to_nsf(v[0].float().cpu().numpy()), np.pad(fg[done:done + v.size(2)], (0, max(0, v.size(2) - len(fg[done:])))))  if voc == "nsf" else bigvgan(v[0].float())
             if prev is not None: k = ov * HOP; fo = np.cos(np.linspace(0, np.pi / 2, k)) ** 2; w[:k] = w[:k] * (1 - fo) + prev * fo
             if last: out.append(w); break

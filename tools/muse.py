@@ -193,22 +193,23 @@ def passes(W, lyric):
 
 # ---------- the model ----------
 
-def engine(model="acestep-v15-turbo"):
+def engine(model="acestep-v15-turbo", mlx=True):
+    """ACE-Step 1.5, loaded once. The MLX decoder is the fast one; starting from the guide's own sound (noise > 0) only exists in the PyTorch one."""
     global _ace
-    if "_ace" in globals() and _ace[0] == model: return _ace[1]
+    if "_ace" in globals() and _ace[0] == (model, mlx): return _ace[1]
     if not os.path.exists(f"{M}/checkpoints/{model}/model.safetensors"): raise ValueError(f"model {model} is not in models/muse/checkpoints; run: muse.py setup")
     from acestep.handler import AceStepHandler
     h = AceStepHandler(); t = time.time()
-    msg, ok = h.initialize_service(project_root=M, config_path=model, device="auto")
+    msg, ok = h.initialize_service(project_root=M, config_path=model, device="auto", use_mlx_dit=mlx)
     if not ok: raise ValueError(f"ACE-Step did not start: {msg}")
-    log(f"model ready in {time.time() - t:.0f}s"); _ace = (model, h); return h
+    log(f"model ready in {time.time() - t:.0f}s"); _ace = ((model, mlx), h); return h
 
 
 def generate(caption, lyrics, bpm, key, seconds, seeds, model="acestep-v15-turbo", steps=None, src=None, task="text2music", strength=1., ref=None, noise=0.):
     """Takes from ACE-Step 1.5: a list of stereo arrays at 44.1k."""
     import librosa
     from acestep.inference import GenerationParams, GenerationConfig, generate_music
-    h = engine(model); turbo = "turbo" in model; out = f"{M}/out"; os.makedirs(out, exist_ok=True)
+    h = engine(model, mlx=noise <= 0); turbo = "turbo" in model; out = f"{M}/out"; os.makedirs(out, exist_ok=True)
     from acestep.constants import TASK_INSTRUCTIONS
     p = GenerationParams(task_type=task, instruction=TASK_INSTRUCTIONS[task], caption=caption, lyrics=lyrics, vocal_language="en", bpm=int(round(bpm)), keyscale=keyname(key), timesignature="4", duration=float(seconds),
                          inference_steps=steps or (8 if turbo else 50), shift=3. if turbo else 1., thinking=False, use_cot_metas=False, use_cot_caption=False, use_cot_language=False,

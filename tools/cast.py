@@ -186,6 +186,7 @@ LEX = dict(
     power=dict(powerful=1, belter=1, belting=1, belt=1, big=.7, loud=.8, strong=.8, energetic=.6, gospel=.7, anthem=.7, epic=.7, aggressive=.7, angry=.6, rock=.4, soaring=.7,
                soft=-.8, gentle=-.7, quiet=-.8, intimate=-.7, whisper=-1, whispery=-1, breathy=-.5, hushed=-.9, delicate=-.6, tender=-.5, fragile=-.6))
 AGES = dict(child=8, kid=9, childlike=9, teen=16, teenage=16, teenager=16, adolescent=15, young=23, youthful=20, girl=20, boy=20, adult=32, middle=45, mature=50, older=60, old=70, elderly=74, aged=70, grandmother=72, grandfather=72, veteran=58)
+NUMW = dict(ten=10, twelve=12, fifteen=15, sixteen=16, eighteen=18, twenty=20, thirty=30, forty=40, fifty=50, sixty=60, seventy=70, eighty=80)
 DEC = dict(teens=13, twenties=20, thirties=30, forties=40, fifties=50, sixties=60, seventies=70, eighties=80)
 STOP = set("a an the and or of in on at to for with from by is are was her his their she he it its this that very quite little bit some slightly voice vocal vocals singer singing sings sing who as but not no so like sounding sounds sound style styled tone toned timbre accent accented year years old aged age late early mid".split())
 words = lambda t: re.findall(r"[a-z0-9]+", t.lower().replace("hyper-pop", "hyperpop").replace("r&b", "rnb").replace("mezzo-soprano", "mezzo").replace("high-pitched", "high").replace("low-pitched", "low"))
@@ -199,7 +200,7 @@ def want(text):
     if a: o["age"] = int(a[1])
     elif d: o["age"] = DEC[d[2]] + dict(early=2, mid=5, late=8).get(d[1], 5)
     else:
-        g = [AGES[k] for k in w if k in AGES]; o["age"] = g[0] if g else None
+        g = [NUMW[k] for k in w if k in NUMW] + [AGES[k] for k in words(re.sub(r"years?[- ]old", "", text.lower())) if k in AGES]; o["age"] = g[0] if g else None
     r = [REG.index(dict(contralto="alto", countertenor="alto").get(k, k)) for k in w if dict(contralto="alto", countertenor="alto").get(k, k) in REG and not (k == "bass" and ("drop" in w or "music" in w))]
     if r: o["reg"] = float(r[0]); o["sex"] = o["sex"] or ("female" if r[0] >= 3 else "male")
     elif o["sex"] or "high" in w or "low" in w or "deep" in w:
@@ -347,15 +348,15 @@ def fit(m, w, sex):
     """How well a measured take answers the description (higher is better), with the misses spelled out. Used to choose between takes and written into voice.json."""
     t = traits(m, sex); s = 0.; miss = []
     if w["reg"] is not None:
-        pos = place(m["pitch"]["median_hz"], "lively"); d = pos - w["reg"]; s -= 1.5 * max(0, abs(d) - .5)
+        pos = place(m["pitch"]["median_hz"], "lively"); d = pos - w["reg"]; s -= 3 * max(0, abs(d) - .4)
         if abs(d) > 1: miss.append(f"asked for {regname(w['reg'], sex)}, the pitch sits {'higher' if d > 0 else 'lower'}: median {m['pitch']['median']} is {regname(pos, sex)} territory")
     for k in ("bright", "breathy", "rough", "power"):
         if abs(w[k]) > .25:
             s += w[k] * float(np.clip(t[k], -2, 2))
             if w[k] * t[k] < -.5: miss.append(f"asked for {'more' if w[k] > 0 else 'less'} {k}, measures {'less' if w[k] > 0 else 'more'} than most real voices")
-    return s, miss
+    return s - 1.5 * len(miss), miss
 
-def takes(desc, n, lang, text, seed, heat, say_=say):
+def takes(desc, n, lang, text, seed, heat, say_=say, early=True):
     """Design n takes of one description; each comes back tidied and measured: dict(x, sr, m, score, miss, ok, heard, seed)."""
     w = want(desc); sex = w["sex"]; ins = instruct(desc, w); md = model(DESIGN); out = []
     for i in range(n):
@@ -371,6 +372,7 @@ def takes(desc, n, lang, text, seed, heat, say_=say):
             c["score"], c["miss"] = fit(m, w, sex or ("female" if m["pitch"]["median_hz"] > 165 else "male")); c["score"] += min(0, (m["clean"]["snr_db"] - 45) / 15) - 4 * lost + (same - .7); c["ok"] = not c["why"]; c["lost"] = round(lost, 2); c["same"] = round(same, 2)
             p = m["pitch"]; say_(f"  take {i + 1}: {p['median']} ({p['low']}-{p['high']}) tilt {m['brightness']['tilt_db']} hnr {m['breathiness']['hnr_db']} h1h2 {m['breathiness']['h1h2_db']} snr {m['clean']['snr_db']:.0f} decay {m['clean']['decay_ms']} lost {lost:.2f} same {same:.2f} fit {c['score']:+.2f}" + ("" if c["ok"] else "  REFUSED: " + "; ".join(c["why"])))
         out.append(c)
+        if i >= 2 and sum(k["ok"] and not k["miss"] and k["score"] > .5 for k in out) >= (2 if early else 99): break  # two clean takes that answer the description are enough
     return out, w, ins
 
 def design(name, desc, n=6, lang="english", text=None, seed=0, heat=.9):
@@ -385,7 +387,7 @@ def design(name, desc, n=6, lang="english", text=None, seed=0, heat=.9):
 def audition(desc, n=4, lang="english", text=None, seed=None, heat=.95):
     """Several different voices for one description: more takes than asked for are made, the clean ones kept, and the n furthest apart as speakers chosen."""
     text = text or LINES.get(lang, [None])[0]; seed = int(time.time()) % 9000 if seed is None else seed; slug = "-".join(words(desc)[:5]) or "voice"; d = f"{CAST}/_auditions/{slug}"
-    say(f"auditioning: {desc}"); c, w, ins = takes(desc, n * 2, lang, text, seed, heat); good = sorted((k for k in c if k["ok"]), key=lambda k: -k["score"])
+    say(f"auditioning: {desc}"); c, w, ins = takes(desc, n * 2, lang, text, seed, heat, early=False); good = sorted((k for k in c if k["ok"]), key=lambda k: -k["score"])
     if not good: raise SystemExit("no take was clean enough to clone: try again")
     E = [embed(k["x"], k["sr"]) for k in good]; pick_ = [0]
     while len(pick_) < min(n, len(good)):  # furthest-point: each next option is the one least like those already chosen
@@ -405,6 +407,261 @@ def keep_option(slug, i, name):
                                made=dict(how="designed from the description, chosen at an audition", model=DESIGN, told=j["told"], seed=j["seed"], heat=j["heat"], heard=j["heard"], on=time.strftime("%Y-%m-%d")))); say(line(v)); return v
 
 
+
+# ---------------------------------------------------------------- real voices: any clean recording
+def take_in(name, x, sr, info, force=False):
+    """A recording becomes a voice if some 6 to 13 s of it are clean enough to clone. Returns the voice, or the reasons it was refused."""
+    why = []
+    for a, b in window(x, sr):
+        y = tidy(x[a:b], sr); m = measure(y, sr, info.get("kind"))
+        if m["clean"]["ok"] or force: return keep(name, y, sr, dict(info, made=dict(info.get("made", {}), cut=[round(a / sr, 2), round(b / sr, 2)])), m), []
+        why = m["clean"]["why"]
+    return None, why
+
+def add(name, path, desc="", force=False, **k):
+    x, sr = load(path); w = want(desc); info = dict(description=desc, sex=k.get("sex") or w["sex"], age=int(k["age"]) if k.get("age") else w["age"], kind=k.get("kind"), lang=k.get("lang"), text=k.get("text"), made=dict(how="a recording", file=os.path.basename(path), on=time.strftime("%Y-%m-%d")))
+    v, why = take_in(name, x, sr, info, force)
+    if not v: raise SystemExit(f"'{path}' is not clean enough to clone: " + "; ".join(why) + ". A cloning model copies noise and the room with the voice. (force=1 keeps it anyway.)")
+    if not v["text"]:
+        y, r = load(f"{CAST}/{name}/ref.wav"); v["text"] = heard(y, r, v.get("lang")); json.dump(v, open(f"{CAST}/{name}/voice.json", "w"), indent=1, ensure_ascii=False)
+    say(line(v)); return v
+
+
+# ---------------------------------------------------------------- new singers from existing ones
+def blend(new, parts, n=4, lang=None, text=None, seed=0, heat=.9):
+    """Mix voices as speaker embeddings. The cloning model (Qwen3-TTS Base) turns a reference into one vector that says who is speaking; a weighted mean of several
+    vectors is a speaker in between, and the model speaks the reference line as that person. The result is checked with a different embedding (CAM++) against every source."""
+    import mlx.core as mx
+    tot = sum(w for _, w in parts); parts = [(a, w / tot) for a, w in parts]; V = [get(a) for a, _ in parts]; lang = lang or V[0].get("lang") or "english"; text = text or LINES.get(lang, LINES["english"])[0]
+    md = model(CLONE); E = []
+    for a, _ in parts: x, sr = load(ref(a)["native"]); E.append(md.extract_speaker_embedding(mx.array(to(x, sr, 24000))))
+    mix = sum(float(w) * e for (_, w), e in zip(parts, E)); mx.eval(mix); C = [np.load(f"{CAST}/{a}/embed.npy") for a, _ in parts]; W = np.array([w for _, w in parts])
+    real = md.extract_speaker_embedding; md.extract_speaker_embedding = lambda *a, **k: mix; best = None
+    say(f"blending '{new}': " + " + ".join(f"{w * 100:.0f}% {a}" for a, w in parts))
+    try:
+        for i in range(n):
+            x, sr = speak(md, text, lang, seed * 100 + i, heat, ref_audio=mx.zeros(24000))
+            if len(x) < 2 * sr: continue
+            x = tidy(x, sr); m = measure(x, sr, "speech"); e = embed(x, sr); sim = [float(e @ c) for c in C]; h = heard(x, sr, lang); lost = missed(text, h, lang) if h is not None else 0.
+            ok = "pitch" in m and m["clean"]["ok"] and lost <= .25 and 4.5 <= m["seconds"] <= 16; sc = float(W @ np.array(sim)) - 2 * lost - (0 if ok else 9)
+            say(f"  take {i + 1}: {m['pitch']['median'] if 'pitch' in m else '?'}  like " + ", ".join(f"{a} {q:.2f}" for (a, _), q in zip(parts, sim)) + f"  lost {lost:.2f}" + ("" if ok else "  REFUSED: " + "; ".join(m["clean"]["why"] or ["garbled or wrong length"])))
+            if ok and (best is None or sc > best[0]): best = (sc, x, sr, m, sim, h, seed * 100 + i)
+    finally: md.extract_speaker_embedding = real
+    if not best: raise SystemExit("no clean take came out of the blend: try another seed= or more takes with n=")
+    _, x, sr, m, sim, h, sd = best; sx = {v["sex"] for v in V}; ages = [v["age"] for v in V if v.get("age")]
+    v = keep(new, x, sr, dict(description="a blend: " + " + ".join(f"{w * 100:.0f}% {a} ({v['description'][:60]})" for (a, w), v in zip(parts, V)), sex=sx.pop() if len(sx) == 1 else None, age=round(sum(ages) / len(ages)) if len(ages) == len(V) else None, lang=lang, text=text, kind="speech", lively=True,
+                             made=dict(how="blended speaker embeddings, spoken by a cloning model", model=CLONE, of={a: round(w, 3) for a, w in parts}, seed=sd, heat=heat, heard=h, on=time.strftime("%Y-%m-%d"),
+                                       check=dict(like={a: round(q, 2) for (a, _), q in zip(parts, sim)}, sources_like_each_other=round(float(np.mean([C[i] @ C[j] for i in range(len(C)) for j in range(i)])), 2) if len(C) > 1 else None))), m)
+    say(line(v)); say("  like its sources (CAM++ cosine): " + ", ".join(f"{a} {q:.2f}" for (a, _), q in zip(parts, sim))); return v
+
+def invent(name, sex=None, seed=None):
+    """A voice nobody described: a random mix of two or three cast voices (of one sex, if given)."""
+    rng = np.random.default_rng(seed); pool = [n for n in names() if (not sex or get(n)["sex"] == sex) and get(n)["made"].get("how", "").find("blend") < 0]
+    if len(pool) < 2: raise SystemExit("the cast needs at least two voices" + (f" that are {sex}" if sex else "") + " to invent from")
+    k = int(rng.integers(2, min(3, len(pool)) + 1)); pick_ = list(rng.choice(pool, k, replace=False)); w = rng.dirichlet(np.ones(k) * 2)
+    return blend(name, [(a, float(q)) for a, q in zip(pick_, w)], seed=int(rng.integers(0, 90)))
+
+
+# ---------------------------------------------------------------- looking at the cast
+def show(name):
+    v = get(name); m = v["measured"]; p = m["pitch"]; b = m["brightness"]; h = m["breathiness"]; c = m["clean"]; r = ref(name)
+    say(f"{name}: {v['description']}\n  {v['sex']} ({'given' if v.get('sex_from') == 'given' else 'guessed from pitch'})" + (f", about {v['age']}" if v.get("age") else "") + (f", {v['lang']}" if v.get("lang") else "") + f"; {m['delivery']} {m['kind']}, {m['seconds']} s")
+    say(f"  register  {v['register']} (place {v['place']} on bass 0 to soprano 5): median {p['median']} {p['median_hz']} Hz, most of it between {p['low']} and {p['high']} ({p['range_st']} semitones), {p['voiced'] * 100:.0f}% voiced")
+    say(f"  tone      {', '.join(v['tone'])}: tilt {b['tilt_db']} dB (2-8 kHz against below 2 kHz), centre {b['centroid_hz']} Hz, air {b['air_db']} dB; harmonics to noise {h['hnr_db']} dB, H1-H2 {h['h1h2_db']} dB; nasality proxy {m['nasality_db']} dB")
+    say(f"  clean     noise floor {c['snr_db']} dB under the voice, endings fall 25 dB in {c['decay_ms']} ms, clipped {c['clipped'] * 100:.3f}%; loudness {m['loudness']['lufs']} LUFS, peak {m['loudness']['peak_db']} dB")
+    say(f"  made      " + ", ".join(f"{k}: {q}" for k, q in v["made"].items() if k not in ("told", "heard", "speaker")))
+    if v["made"].get("speaker"): say(f"  speaker   " + ", ".join(f"{k}: {q}" for k, q in v["made"]["speaker"].items()))
+    if v["made"].get("told"): say(f"  told      {v['made']['told']}")
+    for q in (v.get("asked") or {}).get("misses", []): say(f"  ! {q}")
+    say(f"  says      {v.get('text')}\n  files     {r['wav']}" + (f"\n            {r['native']}" if r["native"] != r["wav"] else ""))
+
+def compare(ns):
+    """How far apart the voices are as speakers (CAM++ cosine: the same person in two takes is about 0.75, strangers 0.1 to 0.5), with pitch and brightness beside."""
+    ns = ns or names(); E = {n: np.load(f"{CAST}/{n}/embed.npy") for n in ns if os.path.exists(f"{CAST}/{n}/embed.npy")}; ns = list(E); M = np.array([[float(E[a] @ E[b]) for b in ns] for a in ns]); w = max(len(n) for n in ns)
+    if len(ns) <= 16:
+        say(" " * (w + 22) + " ".join(f"{n[:6]:>6s}" for n in ns))
+        for i, a in enumerate(ns): v = get(a); say(f"{a:{w}s} {v['measured']['pitch']['median']:>4s} {v['measured']['brightness']['tilt_db']:6.1f} dB  " + " ".join("     ." if i == j else f"{M[i, j]:6.2f}" for j in range(len(ns))))
+    else:
+        for i, a in enumerate(ns): o = np.argsort(-M[i]); say(f"{a:{w}s} nearest: " + ", ".join(f"{ns[j]} {M[i, j]:.2f}" for j in o[1:4]))
+    off = M[~np.eye(len(ns), dtype=bool)]
+    if len(off): i, j = np.unravel_index(np.argmax(M - np.eye(len(ns))), M.shape); say(f"\n{len(ns)} voices: similarity between different voices is {np.median(off):.2f} in the middle, {off.min():.2f} to {off.max():.2f}; the closest pair is {ns[i]} and {ns[j]} ({M[i, j]:.2f})")
+    return ns, M
+
+def norms(show_=True):
+    """What recorded (real) voices in the cast measure, by kind and sex: the middle and the spread. This is the yardstick for words like bright or breathy."""
+    G = {}
+    for n in names():
+        v = get(n); m = v["measured"]
+        if "recording" not in v["made"].get("how", ""): continue
+        G.setdefault((m["kind"], v["sex"]), []).append((m["brightness"]["tilt_db"], m["breathiness"]["hnr_db"], m["breathiness"]["h1h2_db"], m["nasality_db"] if m["nasality_db"] is not None else np.nan))
+    out = {}
+    for (k, sx), a in sorted(G.items()):
+        a = np.array(a, float); med = np.nanmedian(a, 0); sp = np.maximum(1.4826 * np.nanmedian(np.abs(a - med), 0), [1.5, 1.5, 1.5, 2.]); out.setdefault(k, {})[sx] = {q: (round(float(med[i]), 1), round(float(sp[i]), 1)) for i, q in enumerate(("tilt", "hnr", "h1h2", "nas"))}
+        if show_: say(f"{k} {sx} ({len(a)} voices): " + ", ".join(f"{q} {med[i]:.1f} +- {sp[i]:.1f}" for i, q in enumerate(("tilt", "hnr", "h1h2", "nas"))))
+    return out
+
+def remeasure(ns):
+    """Measure voices again from their files and rewrite what voice.json says (after the yardstick or the measuring changed)."""
+    for n in ns or names():
+        v = get(n); r = ref(n); x, sr = load(r["native"]); lively = v["measured"].get("delivery") == "lively"
+        keep(n, x, sr, dict(description=v["description"], sex=v["sex"] if v.get("sex_from") == "given" else None, age=v.get("age"), lang=v.get("lang"), text=v.get("text"), kind=v["measured"]["kind"], lively=lively, made=v["made"], asked=v.get("asked")))
+
+def pick(text, n=5):
+    """Rank the cast against a description, by what was measured (register, brightness, breathiness, roughness, power, against the other voices of the same sex) and by the words about each voice."""
+    w = want(text); V = [get(q) for q in names()]
+    if not V: raise SystemExit("the cast is empty: design or fetch some voices first")
+    T = {v["name"]: traits(v["measured"], v["sex"]) for v in V}
+    for k in ("bright", "breathy", "rough", "power"):  # where each voice stands among the cast voices of its sex and kind (so "bright" means bright for a baritone, too)
+        for v in V:
+            grp = [T[u["name"]][k] for u in V if u["sex"] == v["sex"] and u["measured"]["kind"] == v["measured"]["kind"]]; T[v["name"]][k + "_r"] = (float(np.mean([g <= T[v["name"]][k] for g in grp])) * 2 - 1) if len(grp) >= 4 else float(np.clip(T[v["name"]][k] / 2, -1, 1))
+    used = set(FEMALE + MALE + REG + ["contralto", "countertenor", "high", "low", "deep"]) | {q for k in LEX for q in LEX[k]} | set(AGES) | set(DEC) | set(NUMW) | STOP; q = [k for k in words(text) if k not in used and len(k) > 2]
+    docs = {v["name"]: set(words(" ".join([v["description"], v.get("lang") or "", json.dumps(v["made"].get("speaker", {})), v["made"].get("source", ""), " ".join(v["tone"]), v["measured"]["kind"], v["register"]]))) for v in V}
+    idf = {k: math.log(1 + len(V) / (1 + sum(k in d for d in docs.values()))) for k in q}; R = []
+    for v in V:
+        t = T[v["name"]]; s = 0.; why = []
+        if w["sex"]: s += 1.5 if v["sex"] == w["sex"] else -3; why.append(v["sex"]) if v["sex"] == w["sex"] else None
+        if w["reg"] is not None: d = abs(v["place"] - w["reg"]); s += 1.5 - 1.2 * d; why.append(f"{v['register']} ({v['measured']['pitch']['median']})") if d < .8 else None
+        for k in ("bright", "breathy", "rough", "power"):
+            if abs(w[k]) > .25:
+                g = w[k] * t[k + "_r"]; s += 1.5 * g
+                if g > .3: why.append(f"{'more' if w[k] > 0 else 'less'} {k} than most")
+        if w["age"] and v.get("age"): d = abs(v["age"] - w["age"]); s += 1 - d / 12; why.append(f"about {v['age']}") if d <= 8 else None
+        if w["kind"]: s += .6 if v["measured"]["kind"] == w["kind"] else -.3
+        hit = [k for k in q if k in docs[v["name"]]]; s += 1.2 * sum(idf[k] for k in hit); why += [f"'{k}'" for k in hit]
+        if not v["measured"]["clean"]["ok"]: s -= 5
+        R.append((s, v, why))
+    R.sort(key=lambda r: -r[0]); say(f"asked: {text}\n  read as: " + ", ".join(f"{k} {w[k]:+.1f}" if isinstance(w[k], float) and k != "reg" else f"{k} {regname(w[k], w['sex']) if k == 'reg' else w[k]}" for k in w if w[k]) + (f"; words looked for: {', '.join(q)}" if q else ""))
+    for s, v, why in R[:n]: say(f"  {s:+5.1f}  {line(v)[:118]}\n         because: {', '.join(why) or 'nearest overall'}")
+    return [(s, v["name"]) for s, v, _ in R]
+
+def setup():
+    """Build the cast's own environment and fetch the speaker model."""
+    if not os.path.exists(PY): subprocess.run(["uv", "venv", f"{HOME}/.venv", "--python", "3.12"], check=True)
+    subprocess.run(["uv", "pip", "install", "--python", PY, *NEED], check=True); os.makedirs(os.path.dirname(SPK), exist_ok=True)
+    if not os.path.exists(SPK): open(SPK + ".part", "wb").write(web(SPK_URL, t=600)); os.rename(SPK + ".part", SPK)
+    say("ready. Voice design also needs the Qwen3-TTS VoiceDesign and Base models (mlx-community, 8-bit) in the Hugging Face cache.")
+
+
+# ---------------------------------------------------------------- real voices: open recordings, a few seconds of each
+def web(u, a=None, b=None, t=90, head=False):
+    """A URL's bytes; with a and b, only that byte range (a negative a alone means the last -a bytes)."""
+    import urllib.request
+    h = {"User-Agent": "Mozilla/5.0"}; err = None
+    if a is not None: h["Range"] = f"bytes={a}-{b}" if a >= 0 else f"bytes={a}"
+    for _ in range(4):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(u, headers=h), timeout=t) as r: return (r.headers, r.read()) if head else r.read()
+        except Exception as e:
+            err = e
+            if getattr(e, "code", 0) in (400, 404, 416): break
+            time.sleep(2)
+    raise err
+
+def zipdir(u, key=None):
+    """The file list of a zip that sits on a server, read from its last bytes only: {name: (offset, packed size, method, size)}. Kept in models/cast/cache."""
+    c = f"{HOME}/cache/{key}.json" if key else None
+    if c and os.path.exists(c): return {k: tuple(v) for k, v in json.load(open(c)).items()}
+    try: tail = web(u, -65536)
+    except Exception:  # some servers refuse "the last N bytes": ask how long the file is first
+        hd, _ = web(u, 0, 0, head=True); n = int(hd["Content-Range"].split("/")[1]); tail = web(u, max(0, n - 65536), n - 1)
+    i = tail.rfind(b"PK\x05\x06"); _, size, off = struct.unpack("<HII", tail[i + 10:i + 20])
+    if off == 0xFFFFFFFF or size == 0xFFFFFFFF: j = tail.rfind(b"PK\x06\x07"); z = struct.unpack("<Q", tail[j + 8:j + 16])[0]; size, off = struct.unpack("<QQ", web(u, z, z + 55)[40:56])
+    cd = web(u, off, off + size - 1, t=180); out = {}; p = 0
+    while p < len(cd) and cd[p:p + 4] == b"PK\x01\x02":
+        method, = struct.unpack("<H", cd[p + 10:p + 12]); csz, usz, nl, el, cl = struct.unpack("<IIHHH", cd[p + 20:p + 34]); lo, = struct.unpack("<I", cd[p + 42:p + 46]); ex = cd[p + 46 + nl:p + 46 + nl + el]; q = 0
+        while q + 4 <= len(ex):
+            eid, es = struct.unpack("<HH", ex[q:q + 4]); v = ex[q + 4:q + 4 + es]; r = 0
+            if eid == 1:
+                if usz == 0xFFFFFFFF: usz, = struct.unpack("<Q", v[r:r + 8]); r += 8
+                if csz == 0xFFFFFFFF: csz, = struct.unpack("<Q", v[r:r + 8]); r += 8
+                if lo == 0xFFFFFFFF: lo, = struct.unpack("<Q", v[r:r + 8])
+            q += 4 + es
+        out[cd[p + 46:p + 46 + nl].decode("utf-8", "replace")] = (lo, csz, method, usz); p += 46 + nl + el + cl
+    if c: os.makedirs(os.path.dirname(c), exist_ok=True); json.dump(out, open(c, "w"))
+    return out
+
+def member(u, e, most=None):
+    """One file out of a zip on a server (only its own bytes are downloaded; with most, only the first `most` bytes of a stored, unpacked file)."""
+    lo, csz, method, usz = e; n = csz if method or not most else min(csz, most); d = web(u, lo, lo + 30 + 1500 + n, t=300); nl, el = struct.unpack("<HH", d[26:30]); d = d[30 + nl + el:][:n]; return zlib.decompress(d, -15) if method == 8 else d
+
+def audio(b):
+    """Decode downloaded bytes; a wav cut short by a partial download is read as far as it goes."""
+    try: x, sr = sf.read(io.BytesIO(b), dtype="float32", always_2d=True)
+    except Exception:
+        i = b.find(b"data"); fmt = b.find(b"fmt "); ch, sr, _, _, bits = struct.unpack("<HIIHH", b[fmt + 10:fmt + 24]); raw = b[i + 8:]; raw = raw[:len(raw) // (ch * bits // 8) * (ch * bits // 8)]
+        x = (np.frombuffer(raw, "<i2").astype(np.float32) / 32768 if bits == 16 else np.frombuffer(raw, "<f4") if bits == 32 else (np.frombuffer(raw, np.uint8).reshape(-1, 3).astype(np.int32) @ np.array([1, 256, 65536]) << 8 >> 8).astype(np.float32) / 8388608).reshape(-1, ch)
+    return x.mean(1), sr
+
+def spread(people, keys, n):
+    """Choose n people so that every combination of the given traits is covered before any is repeated."""
+    left = list(people); out = []; seen = {}
+    while left and len(out) < n:
+        k = min(left, key=lambda p: (seen.get(tuple(p[1].get(q) for q in keys), 0), sum(seen.get((q, p[1].get(q)), 0) for q in keys), p[0])); left.remove(k); out.append(k)
+        seen[tuple(k[1].get(q) for q in keys)] = seen.get(tuple(k[1].get(q) for q in keys), 0) + 1
+        for q in keys: seen[(q, k[1].get(q))] = seen.get((q, k[1].get(q)), 0) + 1
+    return out
+
+def got(name, x, sr, info):
+    v, why = take_in(name, x, sr, info); say(line(v) if v else f"{name:16s} refused: {'; '.join(why)}"); return v
+
+def src_vocalset(per):
+    """VocalSet: 20 trained singers (9 women, 11 men) singing a round, dry and close. Uses the recordings sing.py keeps in singers/."""
+    J = json.load(open(f"{ROOT}/scores/singers.json")) if os.path.exists(f"{ROOT}/scores/singers.json") else {}
+    for p in sorted(glob.glob(f"{ROOT}/singers/*.wav"), key=lambda p: (len(os.path.basename(p)), p)):
+        k = os.path.basename(p)[:-4]; base = k.rstrip("v"); name = f"vs-{base}"
+        if os.path.exists(f"{CAST}/{name}/voice.json") or not re.fullmatch(r"[fm]\d+v?", k): continue  # the straight take first; the vibrato take only if the straight one was refused
+        x, sr = load(p); sex = "female" if k[0] == "f" else "male"; t = " ".join(w[0] for w in J.get(k, {}).get("words", [])) or None
+        got(name, x, sr, dict(description=f"trained {'woman' if sex == 'female' else 'man'} singer, classical technique, singing a round ({'with vibrato' if k.endswith('v') else 'straight tone'})", sex=sex, kind="singing", lang="english", text=t,
+                              made=dict(how="a recording", source="VocalSet", url="https://zenodo.org/records/1193957", licence="CC BY 4.0", speaker=dict(id=("female" if k[0] == "f" else "male") + base[1:], sex=sex, training="professional or conservatory singer"), file=os.path.basename(p))))
+
+EARS = "https://www.modelscope.cn/api/v1/datasets/pengzhendong/ears/repo?Revision=master&FilePath={}.zip"
+def src_ears(per):
+    """EARS: 107 speakers recorded in an anechoic chamber at 48 kHz, with age, sex, ethnicity and native language. Speech; the cleanest references there are."""
+    c = f"{HOME}/cache/ears.json"; os.makedirs(os.path.dirname(c), exist_ok=True)
+    if not os.path.exists(c): open(c, "wb").write(web("https://raw.githubusercontent.com/facebookresearch/ears_dataset/main/speaker_statistics.json"))
+    P = [(k, v) for k, v in sorted(json.load(open(c)).items()) if v.get("gender") in ("female", "male")]
+    for k, s in spread(P, ("gender", "age", "ethnicity", "native language"), per or 24):
+        name = f"ears-{k}"
+        if os.path.exists(f"{CAST}/{name}/voice.json"): continue
+        try:
+            u = EARS.format(k); Z = zipdir(u, f"ears-{k}"); f = sorted((n for n in Z if re.search(r"sentences_\d+_regular\.wav$", n)), key=lambda n: Z[n][3]) or sorted(n for n in Z if n.endswith("_regular.wav"))
+            x, sr = audio(member(u, Z[f[0]], most=48000 * 3 * 40)); age = s.get("age", ""); a = re.findall(r"\d+", age); eth = s.get("ethnicity", ""); nat = s.get("native language", "")
+            got(name, x, sr, dict(description=f"{'woman' if s['gender'] == 'female' else 'man'}, {age}, {eth}, native {nat}, reading aloud", sex=s["gender"], age=round((int(a[0]) + int(a[1])) / 2) if len(a) == 2 else None, kind="speech", lang="english",
+                                  made=dict(how="a recording", source="EARS", url="https://github.com/facebookresearch/ears_dataset", licence="CC BY-NC 4.0", speaker=dict(id=k, **s), file=f[0])))
+        except Exception as e: say(f"{name:16s} not fetched: {e}")
+
+GTS = "https://www.modelscope.cn/api/v1/datasets/AI-ModelScope/GTSinger/repo"
+def src_gtsinger(per):
+    """GTSinger: professional singers in nine languages, named by voice part (alto, tenor, soprano, bass), studio dry at 48 kHz. Singing."""
+    import urllib.parse
+    tree = lambda root, rec=False: [(f["Type"], f["Path"], f.get("Size") or 0) for f in json.loads(web(f"{GTS}/tree?Revision=master&Root={urllib.parse.quote(root)}&PageSize=1000&PageNumber=1" + ("&Recursive=True" if rec else ""), t=120))["Data"]["Files"]]
+    c = f"{HOME}/cache/gtsinger.json"; os.makedirs(os.path.dirname(c), exist_ok=True)
+    if not os.path.exists(c): json.dump({l: [p for t, p, _ in tree(l) if t == "tree"] for l in ("English", "Chinese", "Japanese", "Korean", "Russian", "Spanish", "French", "German", "Italian")}, open(c, "w"))
+    for lang, singers in json.load(open(c)).items():
+        for sp in singers:
+            sid = os.path.basename(sp); name = "gts-" + sid.lower(); part = (re.search(r"(Alto|Tenor|Soprano|Bass|Baritone)", sid) or [None, None])[1]
+            if os.path.exists(f"{CAST}/{name}/voice.json"): continue
+            try:
+                d = sp; f = []
+                for _ in range(5):  # walk down: technique / song / Control_Group / files
+                    t = tree(d); f = [(p, z) for q, p, z in t if q == "blob" and p.endswith(".wav")]
+                    if f: break
+                    sub = [p for q, p, _ in t if q == "tree"]; d = next((p for p in sub if "Control" in p), sub[0])
+                f = [q for q in f if 600_000 < q[1] < 3_000_000] or f; p = sorted(f, key=lambda q: -q[1])[0][0]
+                x, sr = audio(web(f"{GTS}?Revision=master&FilePath={urllib.parse.quote(p)}", t=300)); sex = "female" if part in ("Alto", "Soprano") else "male"
+                try: text = json.loads(web(f"{GTS}?Revision=master&FilePath={urllib.parse.quote(p[:-4] + '.json')}")); text = " ".join(q.get("word", "") for q in text if q.get("word") not in ("<AP>", "<SP>")) if isinstance(text, list) else None
+                except Exception: text = None
+                got(name, x, sr, dict(description=f"professional {part.lower() if part else ''} singer, {lang}, pop ballad, natural voice", sex=sex, kind="singing", lang=lang.lower(), text=text,
+                                      made=dict(how="a recording", source="GTSinger", url="https://github.com/AaronZ345/GTSinger", licence="CC BY-NC-SA 4.0", speaker=dict(id=sid, sex=sex, part=part, language=lang), file=p)))
+            except Exception as e: say(f"{name:16s} not fetched: {e}")
+
+SOURCES = dict(vocalset=src_vocalset, ears=src_ears, gtsinger=src_gtsinger)
+def fetch(which, per=0):
+    for s in which or list(SOURCES):
+        if s not in SOURCES: raise SystemExit(f"no source '{s}': " + ", ".join(SOURCES))
+        say(f"== {s}: {SOURCES[s].__doc__.split(':')[1].strip()[:90]}"); SOURCES[s](per)
+
+
 def opts(a):
     """Split command words into plain ones and key=value ones."""
     k = dict(q.split("=", 1) for q in a if re.match(r"^[a-z_]+=", q)); return [q for q in a if not re.match(r"^[a-z_]+=", q)], k
@@ -419,6 +676,18 @@ def main(a):
     elif cmd == "audition": audition(" ".join(p), num("n", 4), k.get("lang", "english"), k.get("line"), num("seed", None), num("heat", .95, float))
     elif cmd == "keep": keep_option(p[0], int(p[1]), p[2])
     elif cmd == "ref": r = ref(p[0]); say(r["wav"] if "json" not in k else json.dumps(r))
+    elif cmd == "add": add(p[0], p[1], " ".join(p[2:]), force=k.pop("force", "") == "1", **k)
+    elif cmd == "blend": blend(p[0], [(q.split(":")[0], float(q.split(":")[1]) if ":" in q else 1.) for q in p[1:]], num("n", 4), k.get("lang"), k.get("line"), num("seed", 0), num("heat", .9, float))
+    elif cmd == "invent": invent(p[0], next((q for q in p[1:] if q in ("female", "male")), None), num("seed", None))
+    elif cmd == "show": [show(q) for q in p]
+    elif cmd == "compare": compare(p)
+    elif cmd == "pick": pick(" ".join(p), num("n", 5))
+    elif cmd == "norms": say(json.dumps(norms()))
+    elif cmd == "remeasure": remeasure(p); main(["list"])
+    elif cmd == "remove": [shutil.rmtree(f"{CAST}/{q}") for q in p if get(q)]
+    elif cmd == "setup": setup()
+    elif cmd == "fetch": fetch(p, num("per", 0))
+    elif cmd == "sources": [say(f"{q:10s} {f.__doc__}") for q, f in SOURCES.items()]
     elif cmd == "list":
         for n in names():
             v = get(n)
