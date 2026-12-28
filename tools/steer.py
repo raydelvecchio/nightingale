@@ -1755,6 +1755,11 @@ PRES = (-11.5, -12.)  # a voice whose 2-8 kHz is more than the first number (dB 
 # takes rated 2 for sounding cheaper than the track poked 5 and 7 dB over the band there (a re-recorded voice measured -8.2 where the singer's own has -12)
 CHAINS = "lead"  # the chain of a chanted line: the booth's lead as it is, which is how the spoken hook rated 4 was made (a speech model's voice has the top a singer's lacks)
 CHAINV = "1"  # raise it when tools/booth.py would make the same chain sound different: everything kept in build/chained is then made again
+ASIN = .5  # how far past the range a real singer sings in the clip a line written for them may go, in semitones: the hook rated 5 as m1 touched 0.24 over it, the line heard as "cracking" ran 2.2 over
+NEXTTO = dict(f1="f3", f3="f1", m1="m3", m3="m1")  # the other real singer of the same sex: suggested when a line does not fit one, and the last remedy when a re-recording fails
+STEADY = 5.  # a neural voice sings steadily from this many semitones under its usual pitch up to a semitone under the top of its range (the hooks rated 4 and 5 lie inside that); a line written
+# lower or higher for a real singer is performed there, moved by whole semitones, and the re-recording's own pitch shift brings it back to the written notes
+RIDE = (4., 12.)  # the level ride after a re-recording that fails as choppy: where its level falls more than 4 dB under the performance's own outline it is lifted by the rest, 12 dB at most
 RV = ["seed-big", 30, .7, 0]  # the re-recording exactly as rated: Seed-VC through its own sound stage, 30 steps, guidance 0.7, seed 0 (tools/skin.py)
 
 
@@ -2128,13 +2133,39 @@ def asrange(singer):
     return d[k]
 
 
-def asfits(ln):
-    """Why a line is not re-recorded as the singer it names, or "". The re-recording was rated 5 on a hook that lay inside what the singer sings in the clip, and "his voice sounds like
-    it's cracking" on a line that went a whole tone over it (there a tenth of the vowel frames turned to noise between the harmonics; inside it none did): so a line is only
-    re-recorded when its notes lie within the clip's range, give or take a semitone."""
-    lo, hi = asrange(ln["as_"]); ns = [m for s in ln["syl"] for y in s for m in y["midi"]]
-    if max(ns) > hi + 1 or min(ns) < lo - 1: return f"the re-recording as {ln['as_']} is not used: the line runs {note(min(ns))} to {note(max(ns))}, and in the clip {ln['as_']} sings {note(lo)} to {note(hi)}. Outside that the re-recording breaks up (the person heard it as the voice cracking)"
-    return ""
+def asfits(ln, singer=None):
+    """Why a line is not re-recorded as the singer it names (or as `singer`), or "". The re-recording was rated 5 on a hook that lay inside what the singer sings in the clip, and "his
+    voice sounds like it's cracking" on a line that went a whole tone over it (there a tenth of the vowel frames turned to noise between the harmonics; inside it none did): so a line
+    is only re-recorded when its notes lie within the clip's range, give or take a semitone. The sentence names the other singer of that sex when the line fits them."""
+    sg = singer or ln["as_"]; lo, hi = asrange(sg); ns = [m for s in ln["syl"] for y in s for m in y["midi"]]
+    if max(ns) <= hi + 1 and min(ns) >= lo - 1: return ""
+    ot = NEXTTO.get(sg); fits = bool(ot) and os.path.exists(f"{ROOT}/singers/{ot}.wav") and (lambda r: max(ns) <= r[1] + 1 and min(ns) >= r[0] - 1)(asrange(ot))
+    return (f"the re-recording as {sg} is not used: the line runs {note(min(ns))} to {note(max(ns))}, and in the clip {sg} sings {note(lo)} to {note(hi)}. Outside that the re-recording breaks up (the person heard it as the voice cracking)"
+            + ("" if singer else f". It fits {ot} ({note(asrange(ot)[0])} to {note(asrange(ot)[1])}): as={ot}" if fits else f". Have it written for {sg}: ./nightingale sing \"THE WORDS\" --name {ln['name']} --as {sg}"))
+
+
+def guidekey(ln):
+    """How many semitones a line with as=SINGER is moved for the neural voice that performs it (0: sung as written). The written notes are the real singer's; the performer sings
+    where it is steady (STEADY), and the re-recording's pitch shift undoes the move. The smallest move that fits is taken; when none fits the whole line, the one that leaves least outside."""
+    w = ncast("", ln["voice"]); usual = 69 + 12 * math.log2(w["hz"] / 440); lo, hi = usual - STEADY - .5, w["range"][1] - 1; ns = [m for s in ln["syl"] for y in s for m in y["midi"]]
+    out = lambda t: max(lo - (min(ns) + t), 0) + max(max(ns) + t - hi, 0)
+    return min(range(-12, 13), key=lambda t: (round(out(t), 2), abs(t)))
+
+
+def ride(guide, y, sr, slack=RIDE[0], most=RIDE[1]):
+    """A re-recording's level brought back to the performance's own outline where it falls under it. The voice changer sings the voiced consonants between short syllables
+    ('from the', 'to the') 8 to 14 dB quieter than the performance it copies, which the gate counts as drops inside a word (choppy). Both outlines are read against their own loud
+    level; where the re-recording lies more than `slack` dB under the performance it is lifted by the rest, `most` dB at most, only while the performance itself sounds. Nothing is
+    turned down. Returns the sound and the share of its time that was lifted by more than 1 dB."""
+    import numpy as np
+    from scipy.ndimage import gaussian_filter1d as blur
+    hop = int(sr * .005); w = 4 * hop; n = (min(len(guide), len(y)) - w) // hop + 1
+    if n < 20: return y, 0.
+    idx = np.arange(w)[None] + hop * np.arange(n)[:, None]; out = lambda x: blur(10 * np.log10((x[idx] ** 2 * np.hanning(w)[None]).mean(1) + 1e-12), 2); Lg, Ly = out(guide), out(y)
+    rg, ry = Lg - np.percentile(Lg, 95), Ly - np.percentile(Ly, 95); g = blur(np.clip(rg - ry - slack, 0, most) * (rg > -30), 3)
+    z = y * 10 ** (np.interp(np.arange(len(y)) / sr, (np.arange(n) * hop + 2 * hop) / sr, g) / 20); z *= np.sqrt((y ** 2).mean() / max((z ** 2).mean(), 1e-12))
+    return z.astype("f4"), float((g > 1).mean())
+
 
 
 def placed(G, name):
