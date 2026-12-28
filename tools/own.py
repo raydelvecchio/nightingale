@@ -30,7 +30,7 @@ Voices
     temp     0..1    how large the chance is that the flow decoder starts from (1 = as trained; lower = steadier loudness inside held notes, the decoder's detail and the word endings kept; default .6, where the flutter equals a real alto's)
     apart    0..1    how much further than learned the voice is moved from the average of all voices (0 = as learned): more of what makes this singer different
     room     0..1.5  the room the voice is in (a model with the room input): 0 = a dry studio (default), 1 = the reverb of a typical house record
-    endlift  0..6    decibels the release of every word-final stop is raised above about 2 kHz (a producer's consonant lift; 0 = as sung; about 2.5 brings the model's endings level with real singers')
+    endlift  0..9    decibels the release of every word-final stop is raised between about 2 and 5 kHz, where a t or a k has its body (a producer's consonant lift; 0 = as sung; about 6 brings the model's endings level with real singers')
     ends     0..1    depth by sound: the depth at which the last consonant of every word is drawn while the rest is drawn at `depth` (0 = off; .3 = endings from the smooth picture, as at depth .3)
     cdepth   0..1    the same for every consonant (0 = off)
     likeness 1..2    how far the voice is pushed toward the named singer and away from "no singer named" (1 = off; 1.5 raises likeness; three passes a step instead of two)
@@ -1593,12 +1593,15 @@ def perform(syl, V, seed=1, lead=.45, stage="net", f0=None):
 _lift = []
 def endlifted(mel, tl, ph, db):
     """A consonant lift on word endings: the release frames of word-final stops (P B T D K G, where the model was asked for a release) are raised by `db`
-    decibels in the bands above about 2 kHz (nothing under 1.5 kHz, all of it over 2.5 kHz), eased over one frame either side. Nothing else is touched:
-    not the closure, not s sounds, not vowels. Real singers' released endings stand level with the highs of their vowel; the model's 2 to 3 dB under."""
-    if not _lift: import librosa; f = librosa.mel_frequencies(n_mels=NMEL, fmin=FMIN, fmax=FMAX); _lift.append(np.clip(np.log2(np.maximum(f, 1) / 1500) / np.log2(2500 / 1500), 0, 1).astype("f4"))
+    decibels (0 to 9) in the band from about 2 to 5 kHz (nothing under 1.5 kHz, all of it from 2.5 to 4.5 kHz, nothing over 7 kHz), eased over one frame either side. Nothing else is touched:
+    not the closure, not s sounds, not vowels. Real singers' released endings stand level with the highs of their vowel; the model's 2 to 3 dB under, and 7 dB under in this band."""
+    if not _lift:  # the band: nothing under 1.5 kHz, all of it from 2.5 to 4.5 kHz, nothing over 7 kHz. Measured on the release against the vowel's highs, by band (2.5 to 5, 5 to 8, over 8 kHz):
+        # studio singers -1.6, +0.2, -5.0 dB; the model -8.9, +0.4, -0.8: its releases are thin where a t or a k has its body and already bright above, so only the body is lifted
+        import librosa; f = np.maximum(librosa.mel_frequencies(n_mels=NMEL, fmin=FMIN, fmax=FMAX), 1); top = float(os.environ.get("OWN_LIFTTOP", 4500))
+        _lift.append((np.clip(np.log2(f / 1500) / np.log2(2500 / 1500), 0, 1) * (1 - np.clip(np.log2(f / top) / np.log2(7000 / 4500), 0, 1))).astype("f4"))
     n = min(len(mel), tl["n"]); ph = np.asarray(ph[:n]); m = (ph >= REL0) & (tl["fin"][:n] > 0) & np.isin(PARENT[ph], [PID[p] for p in STOPS])
     if not m.any(): return mel
-    g = np.zeros(len(mel), "f4"); g[:n] = np.clip(box(m.astype("f4"), 3) * 1.5, 0, 1); return (mel + (min(max(db, 0.), 6.) / 8.686) * g[:, None] * _lift[0][None]).astype(mel.dtype)
+    g = np.zeros(len(mel), "f4"); g[:n] = np.clip(box(m.astype("f4"), 3) * 1.5, 0, 1); return (mel + (min(max(db, 0.), 9.) / 8.686) * g[:, None] * _lift[0][None]).astype(mel.dtype)
 
 
 def depthmap(tl, V):
@@ -1754,20 +1757,28 @@ def conlev(en, ph):
 
 
 def realstats():
-    """What the same measures read on the real recordings, per singer (tone) and per consonant (loudness against its vowel). Cached; rebuilt when the data grows."""
-    fs = [f for f in sorted(glob.glob(f"{FEAT}/*/*.npz")) if "~" not in f]; p = f"{OWN}/realstats.json"
+    """What the same measures read on the real recordings, per singer (tone) and per consonant (loudness against its vowel). Cached. The tone part is
+    rebuilt when the data grows. The consonant part is measured once, on people singing only (studio singers and NUS-48E sung: no teacher, no speech, no
+    house clips), written to realcons.json and kept, so a count of weak consonants made today can be held against one made after the data has changed."""
+    fs = [f for f in sorted(glob.glob(f"{FEAT}/*/*.npz")) if "~" not in f]; p = f"{OWN}/realstats.json"; pc = f"{OWN}/realcons.json"; keep = json.load(open(pc)) if os.path.exists(pc) else None
     if os.path.exists(p):
         R = json.load(open(p))
-        if R["n"] > .8 * len(fs): return R
-    T = {}; C = {}
-    for f in fs[::8]:
+        if R["n"] > .8 * len(fs) and keep: R["cons"] = keep["cons"]; return R
+    T = {}; C = {}; k = 0
+    for i, f in enumerate(fs):
+        ppl = keep is None and not os.path.basename(os.path.dirname(f)).startswith(("T-", "SP-", "H-", "WET-", "VS-")); k += ppl
+        if i % 8 and not (ppl and k % 2 == 0): continue
         try: z = np.load(f)
         except Exception: continue
         if "wet" in z.files and bool(z["wet"]): continue
-        t = tone(np.asarray(zmel(f, z), "f4"), z["ph"])
-        if t: T.setdefault(str(z["singer"]), []).append(t)
-        for nm, a, e, d in conlev(z["en"], z["ph"]): C.setdefault(nm, []).append(d)
-    R = dict(n=len(fs), tone={k: [np.mean(v, 0).tolist(), (np.std(v, 0) + 1e-6).tolist()] for k, v in T.items() if len(v) > 5}, cons={k: [float(np.mean(v)), float(np.std(v) + 1e-6)] for k, v in C.items() if len(v) > 10})
+        if i % 8 == 0:
+            t = tone(np.asarray(zmel(f, z), "f4"), z["ph"])
+            if t: T.setdefault(str(z["singer"]), []).append(t)
+        if ppl and k % 2 == 0 and ("source" not in z.files or str(z["source"]) == SRCS[0]):
+            for nm, a, e, d in conlev(z["en"], z["ph"]): C.setdefault(nm, []).append(d)
+    if keep is None: keep = dict(of="people singing: studio singers and NUS-48E sung", n=int(sum(len(v) for v in C.values())), cons={k_: [float(np.mean(v)), float(np.std(v) + 1e-6)] for k_, v in C.items() if len(v) > 10}); json.dump(keep, open(pc, "w"))
+    C = {}
+    R = dict(n=len(fs), tone={k: [np.mean(v, 0).tolist(), (np.std(v, 0) + 1e-6).tolist()] for k, v in T.items() if len(v) > 5}, cons=keep["cons"])
     json.dump(R, open(p, "w")); return R
 
 
