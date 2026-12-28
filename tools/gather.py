@@ -68,11 +68,11 @@ LOSSLESS = {'flac', 'wav', 'aif', 'aiff'}
 TEXT_EXT = {'txt', 'md', 'lrc', 'rtf'}
 # `all` runs the lanes side by side, each lane's sources one after another. The numbers add up to 4:
 # every host here answers slowly, so the lanes do not take speed from each other.
-LANES = [
+LANES = [          # 'SOURCE:TEXT' takes only that source's parts whose name holds TEXT (names: gather.py forecast)
     ('acapellas', 3, ['ccmixter']),
-    ('tracks', 1, ['jamendo']),
-    ('labels', 1, ['packs', 'archive']),
-    ('voices', 1, ['speech', 'sets', 'gtsinger-more', 'stems']),
+    ('tracks', 1, ['jamendo:voice tag', 'archive:tagged vocal', 'jamendo', 'archive']),
+    ('singers', 1, ['sets', 'stems:voice of each song', 'gtsinger-more:first 60', 'packs', 'stems', 'gtsinger-more']),
+    ('accents', 1, ['speech:first 20 minutes', 'speech']),
 ]
 MINE = ('ccmixter', 'packs', 'gtsinger-more', 'speech', 'sets', 'stems', 'jamendo', 'archive', 'fma', 'soundcloud')   # record files this tool owns
 
@@ -636,6 +636,8 @@ def run_source(source, tasks, args, workers=3):
     try:
         for item in tasks:
             key, label, fn = item[:3]
+            if getattr(args, 'only', None) and not (len(item) >= 5 and args.only in item[4]):
+                continue
             if STOP.is_set() or os.path.exists(os.path.join(REC, 'STOP')):
                 stopped = 'stop asked'
                 break
@@ -734,7 +736,7 @@ def cc_ids(tags):
         return [int(x) for x in f.read().strip().split(';') if x.strip().isdigit()]
 
 
-CC_BANDS = ['language or regional style tag, house, dance, 120 to 130 BPM', 'electronic, pop, soul', 'other sung', 'rap']
+CC_BANDS = ['house, dance, 120 to 130 BPM, language or regional style tag', 'electronic, pop, soul', 'other sung', 'rap']
 
 
 def cc_order():
@@ -980,7 +982,8 @@ def cc_tasks(args):
         return not p['secs'] or size / max(p['secs'], 1) <= 45e3
 
     # Breadth before depth: the uploader is usually the singer, so every uploader's first acapella
-    # (smallest compressed voice file of their best upload) comes before anybody's second one.
+    # (smallest compressed voice file of their best upload) comes before anybody's second one,
+    # across house, electronic and every other sung style; tagged male voices first inside each.
     ups = []
     for u in sung:
         up = details.have.get(u)
@@ -989,28 +992,34 @@ def cc_tasks(args):
                 yield ('ccmixter-upload:%d' % u, 'not listed yet', None, 0, 'uploads not listed yet')
             continue
         picks = cc_pick(up, args.big)
-        leads = sorted([p for p in picks if p['kind'] == 'acapella' and cheap(p) and (p['secs'] or 99) >= 20],
-                       key=lambda p: p['size'] or 1e12)
+        voices_ = [p for p in picks if p['kind'] == 'acapella' and (p['secs'] or 99) >= 20]
+        leads = sorted([p for p in voices_ if cheap(p)], key=lambda p: p['size'] or 1e12) or \
+            sorted([p for p in voices_ if (p['size'] or 1e12) <= 25e6], key=lambda p: p['size'])
         ups.append({'up': up, 'picks': picks, 'lead': leads[0] if leads else None, 'band': band[u], 'rank': rank.get(u, 100),
-                    'who': up.get('user_name')})
+                    'who': up.get('user_name'), 'male': 0 if cc_meta(up).get('sex') == 'male' else 1})
     nth = {}
     for x in sorted(ups, key=lambda x: (x['band'], x['rank'], (x['lead'] or {}).get('size') or 1e12)):
         if x['lead']:
-            k = (x['band'], x['who'])
-            nth[k] = nth.get(k, 0) + 1
-            x['nth'] = nth[k]
+            nth[x['who']] = nth.get(x['who'], 0) + 1
+            x['nth'] = nth[x['who']]
     PROG.set(candidates=dict(counts, uploaders=len({x['who'] for x in ups}),
                              uploaders_in_band0=len({x['who'] for x in ups if x['band'] == 0})))
     plan = []
     for x in ups:
+        b = x['band']
         for p in x['picks']:
             if p is x['lead']:
-                part = '%s: %s acapella of each uploader' % (CC_BANDS[x['band']], 'first' if x['nth'] == 1 else 'further')
-                plan.append(((0, x['band'], x['nth'], x['rank'], p['size'] or 0), x, p, part))
+                if x['nth'] == 1 and b < 3:
+                    plan.append(((0, b, 0, x['male'], x['rank'], p['size'] or 0), x, p, 'first acapella of each uploader: ' + CC_BANDS[b]))
+                elif x['nth'] == 1:
+                    plan.append(((1, 1, 0, x['male'], x['rank'], p['size'] or 0), x, p, 'first acapella of each uploader: rap'))
+                else:
+                    plan.append(((1, {0: 0, 1: 2, 2: 3, 3: 4}[b], x['nth'], x['male'], x['rank'], p['size'] or 0), x, p,
+                                 'further acapellas: ' + CC_BANDS[b]))
             elif cheap(p):
-                plan.append(((1, x['band'], x.get('nth', 99), x['rank'], p['size'] or 0), x, p, 'more files of the same uploads (other takes, small zips, text)'))
+                plan.append(((2, b, x.get('nth', 99), 0, x['rank'], p['size'] or 0), x, p, 'other files of the same uploads (second takes, small zips, text)'))
             else:
-                plan.append(((2, x['band'], x.get('nth', 99), x['rank'], p['size'] or 0), x, p, 'lossless files and larger zips'))
+                plan.append(((3, b, x.get('nth', 99), 0, x['rank'], p['size'] or 0), x, p, 'lossless files and larger zips'))
     plan.sort(key=lambda t: t[0])
     for _, x, p, part in plan:
         up, f = x['up'], p['f']
@@ -1099,7 +1108,7 @@ JAM_NEAR = ['electropop', 'synthpop', 'pop', 'rnb', 'soul', 'funk', 'electronic'
 
 
 JAM_BANDS = ['regional styles and house family with a voice tag, reggaeton, dancehall', 'dance, club, disco, trance with a voice tag',
-             'house, voice unknown', 'dance, club, disco, trance, voice unknown', 'other styles with a voice tag',
+             'house, voice unknown', 'dance, club, disco, trance, voice unknown', 'other styles, tagged with a voice',
              'house family tagged with instruments but no voice']
 
 
@@ -1384,7 +1393,7 @@ def musdb_tasks(args):
                'has_mix': fname == 'vocals.wav' and (args.big or subset == 'test'),
                'group': 'musdb18hq:%s/%s' % (subset, song)}
         yield (key, 'stems musdb %s/%s' % (subset, fname), (lambda e=e, dest=dest, rec=rec: (rz.get(e, dest), [finish_file(dest, rec)])[1]),
-               e['usize'], 'test half, voice and mix' if subset == 'test' else 'train half, voice')
+               e['usize'], 'voice of each song' if fname.startswith('vocals') else 'mix of each test song')
 
 
 def src_stems(args):
@@ -1642,7 +1651,7 @@ def gts_tasks(args):
                'bpm': None, 'has_voice': 'yes', 'kind': 'acapella', 'role': 'voice', 'voice_only': 'stated', 'group': 'gtsinger:' + singer,
                'notes': 'phonemes, timings and notes of this clip are in the dataset\'s processed/%s/metadata.json under its item name' % [k for k, v in GTS_LANGS.items() if v == code][0]}
         yield (url, 'gtsinger %s' % fn[-60:], (lambda url=url, dest=dest, rec=rec: gts_fetch(url, dest, rec)),
-               sum(it.get('ph_durs') or []) * 132000, 'Spanish singers' if code == 'es' else 'men of other languages' if sex == 'male' else 'women of other languages')
+               sum(it.get('ph_durs') or []) * 132000, 'first 60 more clips of each singer' if more <= 60 else 'the rest, 60 clips of each singer in turn')
 
 
 def gts_fetch(url, dest, rec):
@@ -1998,29 +2007,33 @@ def forecast():
     print()
     print('| Lane (connections) | Source | Part, in the order it is fetched | Files left | GB left | Rate | Done by |')
     print('| --- | --- | --- | --- | --- | --- | --- |')
-    grand, last, ends = 0, time.time(), []
+    grand, last, shown = 0, time.time(), set()
+    listed = {}
     for lane, conns, sources in LANES:
         t = time.time()
-        for src in sources:
+        for entry in sources:
+            src, only = (entry.split(':', 1) + [None])[:2]
             if src not in TASKS:
                 continue
-            rec = Record(src)
-            parts = {}
-            try:
-                for item in TASKS[src](A):
-                    if rec.has(item[0]) or failed.count.get(item[0], 0) >= 2:
-                        continue
-                    part = item[4] if len(item) >= 5 else src
-                    c = parts.setdefault(part, [0, 0])
-                    c[0] += 1
-                    c[1] += item[3] if len(item) >= 5 else 0
-            except (SourceDown, Permanent, OSError) as e:
-                print('| %s | %s | could not be listed: %s | | | | |' % (lane, src, str(e)[:60]))
-                continue
+            if src not in listed:
+                rec, parts = Record(src), {}
+                try:
+                    for item in TASKS[src](A):
+                        if rec.has(item[0]) or failed.count.get(item[0], 0) >= 2:
+                            continue
+                        c = parts.setdefault(item[4] if len(item) >= 5 else src, [0, 0])
+                        c[0] += 1
+                        c[1] += item[3] if len(item) >= 5 else 0
+                except (SourceDown, Permanent, OSError) as e:
+                    print('| %s | %s | could not be listed: %s | | | | |' % (lane, src, str(e)[:60]))
+                listed[src] = parts
             rate = recent_rate(src)
             how = '%.2f MB/s' % (rate / 1e6) if rate else '%.2f MB/s assumed' % (ASSUMED_RATE.get(src, 0.2e6) / 1e6)
             rate = rate or ASSUMED_RATE.get(src, 0.2e6)
-            for part, (files, size) in parts.items():
+            for part, (files, size) in listed[src].items():
+                if (src, part) in shown or (only and only not in part):
+                    continue
+                shown.add((src, part))
                 grand += size
                 if size:
                     t += size / rate
@@ -2028,7 +2041,6 @@ def forecast():
                 else:
                     when = 'not sized yet'
                 print('| %s (%d) | %s | %s | %d | %.2f | %s | %s |' % (lane, conns, src, part, files, size / 1e9, how, when))
-        ends.append((lane, t))
         last = max(last, t)
     print('| all lanes | | | | %.1f | | %s |' % (grand / 1e9, time.strftime('%m-%d %H:%M', time.localtime(last))))
 
@@ -2129,6 +2141,9 @@ def main():
         take_lock()
     if args.what == 'all':
         return run_all(args)
+    args.only = None
+    if ':' in args.what:
+        args.what, args.only = args.what.split(':', 1)
     if args.what not in SOURCES:
         sys.exit('unknown source %r; known: %s' % (args.what, ' '.join(SOURCES)))
     lock = os.path.join(REC, 'lock-%s' % args.what)       # never two processes on one source: they would share .part files

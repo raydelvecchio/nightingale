@@ -150,6 +150,8 @@ def separate(x, name):
         with torch.no_grad(): out = apply_model(m, ((w - mu) / sd)[None], device=device(), shifts=1, split=True, overlap=.25, progress=False, num_workers=0)[0]
         v = (out * sd + mu)[m.sources.index("vocals")].T.cpu().numpy() / g
     else:
+        # two passes of the model over every point (windows of 8 s stepping by 4 s, cross-faded). One pass is twice as fast and measures the same on
+        # the truth test, but leaves the joins between windows unblended every 8 s; cutting the windows here instead measured 1.5 to 3 dB worse. Not used.
         out = m.separate_numpy(x * g, SR); key = [k for k in out if stem in k.lower()]; _sep["keys:" + name] = sorted(out)
         if not key: raise ValueError(f"{name} gave {list(out)} and none of them is '{stem}'")
         v = out[key[0]] / g
@@ -1267,6 +1269,7 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
         for (ca, cb), pr in zip(P, PR):
             cw = [(w, round(s_ - ca, 3), round(e_ - ca, 3), round(p_, 3)) for w, s_, e_, p_ in W if ca <= (s_ + e_) / 2 <= cb]
             if not cw: no("no words in the phrase", cb - ca); continue
+            if len(cw) > 5.5 * (cb - ca): no("speech-to-text made words up (more words than anyone can sing)", cb - ca); continue
             y = smc[int(ca * SR):int(cb * SR)]
             if gain is not None:  # a clip that ends in cut-out repeats ends where the real voice ends
                 on = np.flatnonzero(gain[int(ca * SR):int(cb * SR)] > .5)
@@ -1383,7 +1386,7 @@ def _locked():
     jsave(lf, dict(pid=os.getpid(), since=time.strftime("%Y-%m-%d %H:%M"))); return False
 
 
-BEST = 75.   # seconds of the clearest singing taken from each track on the first pass: every singer once before any singer twice
+BEST = 45.   # seconds of the clearest singing taken from each track on the first pass: every singer once before any singer twice
 RANKN = 12   # tracks given their first look before the best stretches of them are worked on, so clips flow from the first minutes
 BATCH = 6    # tracks between two hand-overs to the own model
 
@@ -1408,7 +1411,7 @@ def _hand_over(src, batch):
 
 def run(once=False, limit=None, rank_only=False):
     """The job that keeps going. Pass after pass: find new or changed music; give a dozen tracks their first look (where does someone sing: cheap); take the
-    clearest 75 s of singing of each (every singer once before any singer twice; what the set lacks first); when every track has been visited, take the
+    clearest 45 s of singing of each (every singer once before any singer twice; what the set lacks first); when every track has been visited, take the
     rest of each; then the web queue the same way. Clips go to the own model after every few tracks.
     Safe to stop (touch data-record/STOP-corpus, or kill it) and to start again: every finished stretch is in the record and its voice on disk."""
     if _locked(): log("! another corpus job is already running (data-record/corpus.lock)"); return
@@ -1605,5 +1608,5 @@ def main():
     else: print(__doc__)
 
 
-CHAIN = os.environ.get("CORPUS_CHAIN", "kimbl")  # the chain used for real work: accepted by the listener's ear; `kimbl` measures the same on the truth test and is twice as fast (see notes/data.md)
+CHAIN = os.environ.get("CORPUS_CHAIN", "kimbl")  # the chain used for real work: measures the same as bs1296 (the one the listener heard) on the truth test and runs three times as fast on the graphics chip (see notes/data.md)
 if __name__ == "__main__": main()
