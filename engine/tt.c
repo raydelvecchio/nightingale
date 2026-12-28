@@ -42,12 +42,13 @@ static const struct { const char *name; float b[6]; } TONES[NTONE] = {{"house", 
 static int tone = -1, live;
 static float bpm = 128, swing = 50, loud = -9, mdrive = 1.2f;
 static char title[128] = "Untitled", key[32] = "";
-static int N, bars, lineno, stems; static FILE *evf;
+static int N, bars, lineno, stems;
 static double spstep;
 static char *outdir, *voxdir, *mute = "", *solo = "";
 static int *kicks, nk;
-static double *mixL, *mixR, *leadL, *leadR; static int nlead, backing; // lead tracks (lead=1) are left out when the master measures the balance, so a voice in front is not turned down to fit
+static double *mixL, *mixR, *leadL, *leadR; static int nlead; // lead tracks (lead=1) are left out when the master measures the balance, so a voice in front is not turned down to fit
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+static float *heldL[MAXT], *heldR[MAXT]; static int held[MAXT], inmix; static char *evb[MAXT]; static size_t evn[MAXT]; // finished tracks, and their lines of events.tsv, wait here to go out in track order
 static float peaks[MAXT][1000]; static float loudest[MAXT], rmsdb[MAXT];
 
 static void die(const char *f, ...) {
@@ -496,7 +497,8 @@ static void *render(void *arg) {
             prev = st->hz[0]; ps = st->slide;
         }
     }
-    if (evf) { pthread_mutex_lock(&mu); for (int i = 0; i < ne; i++) { const Step *q = &ev[i].st; fprintf(evf, "%s\t%.4f\t%.4f\t%.3f\t", t->name, ev[i].at / spstep, ev[i].len / spstep, q->vel); if (q->nn) for (int k = 0; k < q->nn; k++) fprintf(evf, "%s%.3f", k ? "+" : "", q->hz[k]); else fprintf(evf, "%s", !strcmp(t->kind, "vox") ? V[q->vox].id : q->art[0] ? q->art : q->open ? "open" : "hit"); fputc('\n', evf); } pthread_mutex_unlock(&mu); }
+    FILE *evf = stems ? open_memstream(&evb[ti], &evn[ti]) : 0;
+    if (evf) { for (int i = 0; i < ne; i++) { const Step *q = &ev[i].st; fprintf(evf, "%s\t%.4f\t%.4f\t%.3f\t", t->name, ev[i].at / spstep, ev[i].len / spstep, q->vel); if (q->nn) for (int k = 0; k < q->nn; k++) fprintf(evf, "%s%.3f", k ? "+" : "", q->hz[k]); else fprintf(evf, "%s", !strcmp(t->kind, "vox") ? V[q->vox].id : q->art[0] ? q->art : q->open ? "open" : "hit"); fputc('\n', evf); } fclose(evf); }
     uint32_t rs = 2463534242u + (uint32_t)ti * 7919u; int sy = !strcmp(t->kind, "synth"), vx = !strcmp(t->kind, "vox"), kt = !strcmp(t->kind, "kit"), last = -1; rs ^= (uint32_t)seed * 977u; if (!rs) rs = 1;
     float dfv = num(o, "drift", 0); if (dfv > 0) { double p1 = unit(hash((uint32_t)ti, 0, 7)) * PI2, p2 = unit(hash((uint32_t)ti, 0, 8)) * PI2; for (int i = 0; i < nb; i++) { double q = (double)i * BLK / SR; float x = (float)(sin(q * .43 + p1) * .55 + sin(q * .161 + p2) * .45); b.cut[i] *= powf(2, x * dfv); b.g[i] += x * dfv * 1.2f; } }
     for (int i = 0; i < ne; i++) { if (sy) synth(t, &b, &ev[i], &rs); else if (vx) voxhit(t, &b, &ev[i]); else if (kt) kithit(t, &b, &ev[i], &rs, &last); else if (!strcmp(t->kind, "keys")) keyhit(t, &b, &ev[i], &rs); else drum(t, &b, &ev[i], &rs); }
@@ -538,19 +540,52 @@ static void *render(void *arg) {
         free(fl); free(q); if (fclose(f)) { fprintf(stderr, "disk write failed: %s\n", fn); exit(1); }
     }
     if (stems) { char fn[1200]; snprintf(fn, sizeof fn, "%s/stems/%s.wav", outdir, t->name); for (int i = 0; i < N; i++) { b.L[i] *= .5f; b.R[i] *= .5f; } wav(fn, b.L, b.R, N); for (int i = 0; i < N; i++) { b.L[i] *= 2; b.R[i] *= 2; } }
-    if ((!*solo || listed(solo, t->name)) && !listed(mute, t->name)) { pthread_mutex_lock(&mu); for (int i = 0; i < N; i++) { mixL[i] += b.L[i]; mixR[i] += b.R[i]; } if (num(o, "lead", 0) > 0) { nlead++; for (int i = 0; i < N; i++) { leadL[i] += b.L[i]; leadR[i] += b.R[i]; } } pthread_mutex_unlock(&mu); }
-    free(b.L); free(b.R); for (int k = 0; k < 6; k++) free(*au[k]); free(ev); return 0;
+    pthread_mutex_lock(&mu); heldL[ti] = b.L; heldR[ti] = b.R; held[ti] = 1; // into the mix in track order, whichever finishes first, so the sum is the same on every run
+    for (; inmix < nT && held[inmix]; inmix++) { const Track *q = &T[inmix]; float *l = heldL[inmix], *r = heldR[inmix];
+        if ((!*solo || listed(solo, q->name)) && !listed(mute, q->name)) { for (int i = 0; i < N; i++) { mixL[i] += l[i]; mixR[i] += r[i]; } if (num(&q->o, "lead", 0) > 0) { nlead++; for (int i = 0; i < N; i++) { leadL[i] += l[i]; leadR[i] += r[i]; } } }
+        free(l); free(r); }
+    pthread_mutex_unlock(&mu);
+    for (int k = 0; k < 6; k++) free(*au[k]); free(ev); return 0;
 }
 
 // one worker per core takes the next track: quick on big machines, light on memory on small ones
 static atomic_int nextT;
 static void *worker(void *arg) { (void)arg; for (int i; (i = atomic_fetch_add(&nextT, 1)) < nT;) render((void *)(intptr_t)i); return 0; }
 
-// integrated loudness, ITU-R BS.1770 with gating
-static double lufs(const float *L, const float *R) {
+// ---------- every core ----------
+// Mastering goes through the song in pieces of 1.6 s. Each worker takes the next piece and carries it through a job. A filter or a
+// running level has to go through the song in order, so there the piece waits at a gate for the piece before it. The pieces move
+// down a line of gates with a core busy at each one, and every sample is still made from the same numbers in the same order.
+enum { PIECE = SR / 10 * 16 }; // whole tenths of a second, which is what the loudness meter counts in
+typedef struct { pthread_mutex_t m; pthread_cond_t c; int turn; } Gate;
+typedef struct { void (*f)(void *, int); void *x; int n; atomic_int next; } Job;
+static int ncore = 1, npiece;
+static void *crew(void *p) { Job *j = p; for (int c; (c = atomic_fetch_add(&j->next, 1)) < j->n;) j->f(j->x, c); return 0; }
+static void each(void (*f)(void *, int), void *x, int n) { // f(x, 0) to f(x, n - 1), on every core
+    Job j = {f, x, n, 0}; pthread_t th[64]; int k = 0; while (k < ncore - 1 && k < n - 1 && !pthread_create(&th[k], 0, crew, &j)) k++;
+    crew(&j); while (k--) pthread_join(th[k], 0);
+}
+static void gates(Gate *g, int n) { for (int i = 0; i < n; i++) { pthread_mutex_init(&g[i].m, 0); pthread_cond_init(&g[i].c, 0); g[i].turn = 0; } }
+static void enter(Gate *g, int p) { pthread_mutex_lock(&g->m); while (g->turn != p) pthread_cond_wait(&g->c, &g->m); pthread_mutex_unlock(&g->m); }
+static void leave(Gate *g) { pthread_mutex_lock(&g->m); g->turn++; pthread_cond_broadcast(&g->c); pthread_mutex_unlock(&g->m); }
+static int span(int p, int *lo, int *hi) { *lo = p * PIECE; *hi = *lo + PIECE < N ? *lo + PIECE : N; return p >= 0 && p < npiece; }
+
+// integrated loudness, ITU-R BS.1770 with gating. The meter follows whatever makes the sound: left, then right, a piece at a time
+typedef struct { double z[2][2][2], *e; Gate g[2]; } Meter;
+static void meter0(Meter *u) { memset(u->z, 0, sizeof u->z); u->e = calloc((size_t)(N / (SR / 10)) + 1, sizeof(double)); gates(u->g, 2); }
+static void meter(Meter *mt, const float *L, const float *R, int turn, int p) { // turn: whose go it is at the gates; p: the piece to measure
     static const double c[2][5] = {{1.5308412300, -2.6509799952, 1.1690790799, -1.6636551132, .7125954281}, {1, -2, 1, -1.9891696736, .9891990357}};
-    int hop = SR / 10, nb = N / hop; double *e = calloc((size_t)nb + 1, sizeof(double));
-    for (int ch = 0; ch < 2; ch++) { const float *x = ch ? R : L; double z[2][2] = {{0}}; for (int i = 0; i < nb * hop; i++) { double y = x[i]; for (int k = 0; k < 2; k++) { double u = c[k][0] * y + z[k][0]; z[k][0] = c[k][1] * y - c[k][3] * u + z[k][1]; z[k][1] = c[k][2] * y - c[k][4] * u; y = u; } e[i / hop] += y * y / hop; } }
+    int hop = SR / 10, nb = N / hop, lo, hi, on = span(p, &lo, &hi); if (hi > nb * hop) hi = nb * hop;
+    for (int ch = 0; ch < 2; ch++) {
+        enter(&mt->g[ch], turn);
+        if (on) { const float *x = ch ? R : L; double z[2][2], *e = mt->e; memcpy(z, mt->z[ch], sizeof z);
+            for (int i = lo; i < hi; i++) { double y = x[i]; for (int k = 0; k < 2; k++) { double u = c[k][0] * y + z[k][0]; z[k][0] = c[k][1] * y - c[k][3] * u + z[k][1]; z[k][1] = c[k][2] * y - c[k][4] * u; y = u; } e[i / hop] += y * y / hop; }
+            memcpy(mt->z[ch], z, sizeof z); }
+        leave(&mt->g[ch]);
+    }
+}
+static double lufs(Meter *u) {
+    int nb = N / (SR / 10); double *e = u->e;
     double th = 1e-7, r = 0; for (int pass = 0; pass < 2; pass++) { double s = 0; int n = 0; for (int i = 0; i + 4 <= nb; i++) { double m = (e[i] + e[i + 1] + e[i + 2] + e[i + 3]) / 4; if (m > th) s += m, n++; } if (!n) { free(e); return -99; } r = s / n; th = r * .1; if (th < 1e-7) th = 1e-7; }
     free(e); return -.691 + 10 * log10(r);
 }
@@ -560,19 +595,31 @@ static inline float truepeak(const float *x, int i) {
     for (int k = 0; k < 3; k++) { float y = 0; for (int j = 0; j < 24; j++) y += tp[k][j] * x[i - 11 + j]; y = fabsf(y); if (y > m) m = y; }
     return m;
 }
-static void limit(const float *iL, const float *iR, float *L, float *R, float gain) { // soft clip in two bands, then 2 ms look-ahead limiter
-    enum { W = 88 }; float env = 1, *gr = malloc(4 * (size_t)N); const float ceil = .86f, r = 1 - expf(-1.f / (.06f * SR));
-    Svf zl = {0}, zr = {0}; Cf xc = cf(320, .5f); const float lc = .42f; // the bass is rounded off by itself, so the limiter rarely has to turn everything down
-    for (int i = 0; i < N; i++) { float a = iL[i] * gain, c = iR[i] * gain, la = svf(&zl, &xc, a, 0, 0), lb = svf(&zr, &xc, c, 0, 0); a = lc * tanhf(la / lc) + .9f * tanhf((a - la) / .9f); c = lc * tanhf(lb / lc) + .9f * tanhf((c - lb) / .9f); L[i] = 1.25f * tanhf(a / 1.25f); R[i] = 1.25f * tanhf(c / 1.25f); }
-    for (int i = 0; i < N; i++) { float p = fmaxf(truepeak(L, i), truepeak(R, i)); gr[i] = p > ceil ? ceil / p : 1; if (i && gr[i] < gr[i - 1]) gr[i - 1] = gr[i]; }
-    int *dq = malloc(sizeof(int) * (size_t)(N + W)), h = 0, tl = 0; float box[W], sum = W; for (int i = 0; i < W; i++) box[i] = 1;
-    for (int i = 0; i < N + W; i++) { // sliding minimum, release, then a box average so gain never steps
-        float x = i < N ? gr[i] : 1; while (tl > h && dq[tl - 1] < N && gr[dq[tl - 1]] >= x) tl--; if (i < N) dq[tl++] = i; while (h < tl && dq[h] <= i - W) h++;
-        float m = h < tl ? gr[dq[h]] : 1; env = m < env ? m : env + r * (m - env); sum += env - box[i % W]; box[i % W] = env; if (i >= W - 1 && i - W + 1 < N) { int j = i - W + 1; float g = fminf(sum / W, 1); L[j] *= g; R[j] *= g; }
-        if (i % 65536 == 0) { sum = 0; for (int k = 0; k < W; k++) sum += box[k]; }
-    }
-    free(gr); free(dq);
-    for (int i = 0; i < N; i++) { L[i] = fmaxf(-ceil, fminf(ceil, L[i])); R[i] = fmaxf(-ceil, fminf(ceil, R[i])); }
+// soft clip in two bands, then 2 ms look-ahead limiter, then the meter
+typedef struct { const float *iL, *iR; float *L, *R, *sl, *sr, *gr, gain, env, sum, box[88]; Svf zl, zr; int *dq, h, tl, loud; Gate g[3]; Meter u; } Lim;
+static void limpiece(void *arg, int p) {
+    enum { W = 88 }; Lim *s = arg; const float *iL = s->iL, *iR = s->iR, ceil = .86f, r = 1 - expf(-1.f / (.06f * SR)), gain = s->gain; float *L = s->sl, *R = s->sr, *gr = s->gr; int lo, hi, on = span(p, &lo, &hi);
+    const float lc = .42f; // the bass is rounded off by itself, so the limiter rarely has to turn everything down
+    enter(&s->g[0], p); // the low band, in order
+    if (on) { Svf zl = s->zl, zr = s->zr; Cf xc = cf(320, .5f); for (int i = lo; i < hi; i++) { float a = iL[i] * gain, c = iR[i] * gain; L[i] = svf(&zl, &xc, a, 0, 0); R[i] = svf(&zr, &xc, c, 0, 0); } s->zl = zl; s->zr = zr; }
+    leave(&s->g[0]);
+    if (on) for (int i = lo; i < hi; i++) { float a = iL[i] * gain, c = iR[i] * gain, la = L[i], lb = R[i]; a = lc * tanhf(la / lc) + .9f * tanhf((a - la) / .9f); c = lc * tanhf(lb / lc) + .9f * tanhf((c - lb) / .9f); L[i] = 1.25f * tanhf(a / 1.25f); R[i] = 1.25f * tanhf(c / 1.25f); }
+    enter(&s->g[1], p); leave(&s->g[1]); // every piece up to this one is clipped, so the one before it can look past its own end
+    if (span(p - 1, &lo, &hi)) for (int i = lo; i <= hi && i < N; i++) { float q = fmaxf(truepeak(L, i), truepeak(R, i)), x = q > ceil ? ceil / q : 1; if (i < hi) gr[i] = x; if (i > lo && x < gr[i - 1]) gr[i - 1] = x; }
+    enter(&s->g[2], p); // sliding minimum, release, then a box average so gain never steps
+    if (span(p - 1, &lo, &hi)) { int *dq = s->dq, h = s->h, tl = s->tl; float env = s->env, sum = s->sum, *box = s->box; if (hi == N) hi += W;
+        for (int i = lo; i < hi; i++) {
+            float x = i < N ? gr[i] : 1; while (tl > h && dq[tl - 1] < N && gr[dq[tl - 1]] >= x) tl--; if (i < N) dq[tl++] = i; while (h < tl && dq[h] <= i - W) h++;
+            float m = h < tl ? gr[dq[h]] : 1; env = m < env ? m : env + r * (m - env); sum += env - box[i % W]; box[i % W] = env; if (i >= W - 1 && i - W + 1 < N) { int j = i - W + 1; float g = fminf(sum / W, 1); s->L[j] = fmaxf(-ceil, fminf(ceil, L[j] * g)); s->R[j] = fmaxf(-ceil, fminf(ceil, R[j] * g)); }
+            if (i % 65536 == 0) { sum = 0; for (int k = 0; k < W; k++) sum += box[k]; }
+        }
+        s->h = h; s->tl = tl; s->env = env; s->sum = sum; }
+    leave(&s->g[2]);
+    if (s->loud) meter(&s->u, s->L, s->R, p, p - 2);
+}
+static double limit(const float *iL, const float *iR, float *L, float *R, float **w, float gain, int loud) { // the loudness of what comes out, if asked
+    Lim s = {iL, iR, L, R, w[0], w[1], w[2], gain, 1, 88}; for (int i = 0; i < 88; i++) s.box[i] = 1; s.dq = malloc(sizeof(int) * (size_t)(N + 88)); s.loud = loud; gates(s.g, 3); if (loud) meter0(&s.u);
+    each(limpiece, &s, npiece + 2); free(s.dq); return loud ? lufs(&s.u) : 0;
 }
 static void jstr(FILE *f, const char *s) { fputc('"', f); for (; *s; s++) { if (*s == '"' || *s == '\\') fputc('\\', f); if ((unsigned char)*s >= 32) fputc(*s, f); } fputc('"', f); }
 
@@ -581,53 +628,78 @@ static void fft(float *re, float *im, int n) {
     for (int i = 1, j = 0; i < n; i++) { int k = n >> 1; for (; j & k; k >>= 1) j ^= k; j ^= k; if (i < j) { float t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
     for (int l = 2; l <= n; l <<= 1) for (int k = 0; k < l / 2; k++) { float c = cosf(-(float)PI2 * k / l), s = sinf(-(float)PI2 * k / l); for (int i = k; i < n; i += l) { int j = i + l / 2; float x = re[j] * c - im[j] * s, y = re[j] * s + im[j] * c; re[j] = re[i] - x; im[j] = im[i] - y; re[i] += x; im[i] += y; } }
 }
+enum { F = 16384 };
+typedef struct { const float *L, *R; float *e, *w, top; int i0, i1; } Bal;
+static void energy(void *arg, int k) { Bal *s = arg; const float *L = s->L, *R = s->R; float *e = s->e; for (int i = k * F; i < (k + 1) * F; i++) { float x = (L[i] + R[i]) * .5f; e[k] += x * x; } }
+static void spectrum(void *arg, int k) {
+    Bal *s = arg; const float *L = s->L, *R = s->R; if (!(s->e[k] > s->top * .3f)) return; float *re = malloc(F * 4), *im = malloc(F * 4), *w = s->w + (size_t)k * (size_t)(s->i1 - s->i0);
+    for (int i = 0; i < F; i++) { re[i] = (L[k * F + i] + R[k * F + i]) * .5f * (.5f - .5f * cosf((float)PI2 * i / F)); im[i] = 0; } fft(re, im, F);
+    for (int i = s->i0; i < s->i1; i++) w[i - s->i0] = re[i] * re[i] + im[i] * im[i]; free(re); free(im);
+}
 static void balance(const float *L, const float *R, float *out) {
-    enum { F = 16384 }; int n = N / F; static const float ed[7] = {20, 60, 120, 500, 2000, 8000, 16000}; float *e = calloc((size_t)n + 1, 4), top = 0, *re = malloc(F * 4), *im = malloc(F * 4); double p[6] = {0}, t = 1e-12;
-    for (int k = 0; k < n; k++) { for (int i = k * F; i < (k + 1) * F; i++) { float x = (L[i] + R[i]) * .5f; e[k] += x * x; } if (e[k] > top) top = e[k]; }
-    for (int k = 0; k < n; k++) if (e[k] > top * .3f) { for (int i = 0; i < F; i++) { re[i] = (L[k * F + i] + R[k * F + i]) * .5f * (.5f - .5f * cosf((float)PI2 * i / F)); im[i] = 0; } fft(re, im, F); for (int q = 0, i = (int)(20.f * F / SR) + 1; i < (int)(16000.f * F / SR); i++) { while (i * (float)SR / F >= ed[q + 1]) q++; double w = re[i] * re[i] + im[i] * im[i]; p[q] += w; t += w; } }
-    for (int q = 0; q < 6; q++) out[q] = (float)(10 * log10(p[q] / t + 1e-9)); free(e); free(re); free(im);
+    int n = N / F; static const float ed[7] = {20, 60, 120, 500, 2000, 8000, 16000}; double p[6] = {0}, t = 1e-12;
+    Bal s = {L, R, calloc((size_t)n + 1, 4), 0, 0, (int)(20.f * F / SR) + 1, (int)(16000.f * F / SR)}; s.w = malloc(4 * ((size_t)n + 1) * (size_t)(s.i1 - s.i0)); float *e = s.e, top = 0;
+    each(energy, &s, n); for (int k = 0; k < n; k++) if (e[k] > top) top = e[k]; s.top = top; each(spectrum, &s, n);
+    for (int k = 0; k < n; k++) if (e[k] > top * .3f) for (int q = 0, i = s.i0; i < s.i1; i++) { while (i * (float)SR / F >= ed[q + 1]) q++; double w = s.w[(size_t)k * (size_t)(s.i1 - s.i0) + (size_t)(i - s.i0)]; p[q] += w; t += w; } // added up in song order, as always
+    for (int q = 0; q < 6; q++) out[q] = (float)(10 * log10(p[q] / t + 1e-9)); free(e); free(s.w);
 }
 // six wide tone controls, then two-band levelling, so a bass hit never pulls the hats, voice and piano down with it
 typedef struct { float b0, b1, b2, a1, a2, x1, x2, y1, y2; } Bq;
 static Bq bell(float f, float q, float d) { float A = powf(10, d / 40), w = (float)PI2 * f / SR, al = sinf(w) / 2 / q, c = cosf(w), n = 1 + al / A; Bq z = {(1 + al * A) / n, -2 * c / n, (1 - al * A) / n, -2 * c / n, (1 - al / A) / n, 0, 0, 0, 0}; return z; }
 static inline float bq(Bq *z, float x) { float y = z->b0 * x + z->b1 * z->x1 + z->b2 * z->x2 - z->a1 * z->y1 - z->a2 * z->y2; z->x2 = z->x1; z->x1 = x; z->y2 = z->y1; z->y1 = y; return y; }
-static void glue(float *a, float *b, const float *eq) {
-    static const float ef[6] = {36, 86, 245, 1000, 4000, 11500}, eqq[6] = {.8f, 1.2f, .7f, .7f, .7f, .9f}; Bq ql[6], qr[6]; for (int k = 0; k < 6; k++) ql[k] = qr[k] = bell(ef[k], eqq[k], eq[k]);
-    float env = 0; Svf z[4] = {{0}}; Cf hc = cf(24, .7f), sc = cf(120, .7f), tc = cf(18800, .75f); Svf zt[2] = {{0}}; Svf xl = {0}, xr = {0}; Cf xc = cf(170, .5f); float eh = 0;
-    for (int i = 0; i < N; i++) {
-        float l = (float)(backing ? mixL[i] - leadL[i] : mixL[i]), r = (float)(backing ? mixR[i] - leadR[i] : mixR[i]); svf(&z[0], &hc, l, 0, &l); svf(&z[1], &hc, r, 0, &r); for (int k = 0; k < 6; k++) if (eq[k] != 0) { l = bq(&ql[k], l); r = bq(&qr[k], r); }
-        float side = (l - r) * .5f, mid = (l + r) * .5f; svf(&z[2], &sc, side, 0, &side); l = svf(&zt[0], &tc, mid + side, 0, 0); r = svf(&zt[1], &tc, mid - side, 0, 0);
-        float ll = svf(&xl, &xc, l, 0, 0), lr = svf(&xr, &xc, r, 0, 0), hl = l - ll, hr = r - lr, p = ll * ll + lr * lr, q = hl * hl + hr * hr; env += (p > env ? .0025f : .00018f) * (p - env); eh += (q > eh ? .0008f : .00006f) * (q - eh);
+typedef struct { const float *eq; float *a, *b, *l, *r, *en, *eh, env, ehv; int backing; Svf z[3], zt[2], xl, xr; Bq ql[6], qr[6]; Gate g[3]; Meter u; } Glue;
+static void gluepiece(void *arg, int pc) {
+    Glue *s = arg; const float *eq = s->eq; float *a = s->a, *b = s->b, *tl = s->l, *tr = s->r, *en = s->en, *eh_ = s->eh; int lo, hi, on = span(pc, &lo, &hi), backing = s->backing;
+    enter(&s->g[0], pc); // rumble out, then the tone controls
+    if (on) { Svf z[2] = {s->z[0], s->z[1]}; Cf hc = cf(24, .7f); Bq ql[6], qr[6]; memcpy(ql, s->ql, sizeof ql); memcpy(qr, s->qr, sizeof qr);
+        for (int i = lo; i < hi; i++) { float l = (float)(backing ? mixL[i] - leadL[i] : mixL[i]), r = (float)(backing ? mixR[i] - leadR[i] : mixR[i]); svf(&z[0], &hc, l, 0, &l); svf(&z[1], &hc, r, 0, &r); for (int k = 0; k < 6; k++) if (eq[k] != 0) { l = bq(&ql[k], l); r = bq(&qr[k], r); } tl[i] = l; tr[i] = r; }
+        s->z[0] = z[0]; s->z[1] = z[1]; memcpy(s->ql, ql, sizeof ql); memcpy(s->qr, qr, sizeof qr); }
+    leave(&s->g[0]);
+    enter(&s->g[1], pc); // the lows made narrow, the very top taken off
+    if (on) { Svf z2 = s->z[2], zt[2] = {s->zt[0], s->zt[1]}; Cf sc = cf(120, .7f), tc = cf(18800, .75f);
+        for (int i = lo; i < hi; i++) { float l = tl[i], r = tr[i]; float side = (l - r) * .5f, mid = (l + r) * .5f; svf(&z2, &sc, side, 0, &side); l = svf(&zt[0], &tc, mid + side, 0, 0); r = svf(&zt[1], &tc, mid - side, 0, 0); tl[i] = l; tr[i] = r; }
+        s->z[2] = z2; s->zt[0] = zt[0]; s->zt[1] = zt[1]; }
+    leave(&s->g[1]);
+    enter(&s->g[2], pc); // two bands, and how loud each has been
+    if (on) { Svf xl = s->xl, xr = s->xr; Cf xc = cf(170, .5f); float env = s->env, eh = s->ehv;
+        for (int i = lo; i < hi; i++) { float l = tl[i], r = tr[i]; float ll = svf(&xl, &xc, l, 0, 0), lr = svf(&xr, &xc, r, 0, 0), hl = l - ll, hr = r - lr, p = ll * ll + lr * lr, q = hl * hl + hr * hr; env += (p > env ? .0025f : .00018f) * (p - env); eh += (q > eh ? .0008f : .00006f) * (q - eh); a[i] = ll; b[i] = lr; tl[i] = hl; tr[i] = hr; en[i] = env; eh_[i] = eh; }
+        s->xl = xl; s->xr = xr; s->env = env; s->ehv = eh; }
+    leave(&s->g[2]);
+    if (on) for (int i = lo; i < hi; i++) { float ll = a[i], lr = b[i], hl = tl[i], hr = tr[i], env = en[i], eh = eh_[i];
         float g = env > .10f ? powf(env / .10f, -.22f) : 1, h = eh > .05f ? powf(eh / .05f, -.1f) : 1; ll = tanhf(ll * g * mdrive * .6f) / .6f; lr = tanhf(lr * g * mdrive * .6f) / .6f;
-        a[i] = ll + tanhf(hl * h * mdrive * .5f) / .5f; b[i] = lr + tanhf(hr * h * mdrive * .5f) / .5f;
-    }
+        a[i] = ll + tanhf(hl * h * mdrive * .5f) / .5f; b[i] = lr + tanhf(hr * h * mdrive * .5f) / .5f; }
+    if (s->u.e) meter(&s->u, a, b, pc, pc);
 }
+static double glue(float *a, float *b, float **w, const float *eq, int backing, int loud) { // the loudness of what comes out, if asked
+    static const float ef[6] = {36, 86, 245, 1000, 4000, 11500}, eqq[6] = {.8f, 1.2f, .7f, .7f, .7f, .9f}; Glue s = {eq, a, b, w[0], w[1], w[2], w[3], 0, 0, backing}; for (int k = 0; k < 6; k++) s.ql[k] = s.qr[k] = bell(ef[k], eqq[k], eq[k]);
+    gates(s.g, 3); if (loud) meter0(&s.u); each(gluepiece, &s, npiece); return loud ? lufs(&s.u) : 0;
+}
+static void peak(void *arg, int p) { float **x = arg, m = 0; int lo, hi; span(p, &lo, &hi); for (int i = lo; i < hi; i++) m = fmaxf(m, fmaxf(truepeak(x[0], i), truepeak(x[1], i))); x[2][p] = m; }
 
 int main(int c, char **v) {
     if (c < 4) { fprintf(stderr, "usage: tt song out_dir vox_dir [--stems] [--mute a,b] [--solo a,b]\n"); return 2; }
     outdir = v[2]; voxdir = v[3];
     for (int i = 4; i < c; i++) { if (!strcmp(v[i], "--stems")) stems = 1; else if (!strcmp(v[i], "--live")) live = 1; else if (!strcmp(v[i], "--mute") && i + 1 < c) mute = v[++i]; else if (!strcmp(v[i], "--solo") && i + 1 < c) solo = v[++i]; else { fprintf(stderr, "bad option %s\n", v[i]); return 2; } }
-    parse(v[1]); spstep = 60.0 / bpm / 4 * SR; double len = bars * 16 * spstep; if (len > SR * 900.0) die("the song is over 15 minutes"); N = (int)len;
+    parse(v[1]); spstep = 60.0 / bpm / 4 * SR; double len = bars * 16 * spstep; if (len > SR * 900.0) die("the song is over 15 minutes"); N = (int)len; npiece = (N + PIECE - 1) / PIECE;
     kicks = malloc(sizeof(int) * MAXE);
     for (int si = 0; si < nS; si++) for (int s = 0; s < S[si].bars * 16; s++) for (int u = 0; u < S[si].nu; u++) { const Pat *p = &P[S[si].u[u].pat]; if ((!strcmp(T[p->tr].kind, "kick") || num(&T[p->tr].o, "trigger", 0) > 0) && p->s[s % p->n].on && inbar(&S[si].u[u].o, s / 16) && !gap(&S[si].u[u].o, s) && nk < MAXE) { kicks[nk++] = hitpos(p->tr, S[si].bar * 16 + s); break; } }
     mixL = calloc((size_t)N, 8); mixR = calloc((size_t)N, 8); leadL = calloc((size_t)N, 8); leadR = calloc((size_t)N, 8); pthread_t th[MAXT];
-    if (stems) { char fn[1200]; snprintf(fn, sizeof fn, "%s/events.tsv", outdir); evf = fopen(fn, "w"); }
-    long nc = sysconf(_SC_NPROCESSORS_ONLN); if (nc < 1) nc = 1; if (nc > nT) nc = nT; if (nc > MAXT) nc = MAXT;
+    long nc = sysconf(_SC_NPROCESSORS_ONLN); if (nc < 1) nc = 1; if (nc > 64) nc = 64; ncore = (int)nc; if (nc > nT) nc = nT; if (nc > MAXT) nc = MAXT;
     for (int i = 0; i < nc; i++) if (pthread_create(&th[i], 0, worker, 0)) { if (!i) { fprintf(stderr, "cannot start a thread\n"); return 1; } nc = i; }
     for (int i = 0; i < nc; i++) pthread_join(th[i], 0);
-    if (evf) fclose(evf);
-    float *a = malloc(4 * (size_t)N), *b = malloc(4 * (size_t)N), *L = malloc(4 * (size_t)N), *R = malloc(4 * (size_t)N), eq[6] = {0}, got6[6] = {0};
+    if (stems) { char fn[1200]; snprintf(fn, sizeof fn, "%s/events.tsv", outdir); FILE *f = fopen(fn, "w"); if (f) { for (int i = 0; i < nT; i++) fwrite(evb[i], 1, evn[i], f); fclose(f); } }
+    float *a = malloc(4 * (size_t)N), *b = malloc(4 * (size_t)N), *L = malloc(4 * (size_t)N), *R = malloc(4 * (size_t)N), *wk[4], eq[6] = {0}, got6[6] = {0}; for (int k = 0; k < 4; k++) wk[k] = malloc(4 * (size_t)N);
     for (int k = 0; k < 3; k++) for (int j = 0; j < 24; j++) { double d = j - 11 - (k + 1) * .25, w = .5 + .5 * cos(PI2 / 2 * d / 12.5); tp[k][j] = (float)(sin(PI2 / 2 * d) / (PI2 / 2 * d) * w); }
     double g = 1, m = -99;
     for (int pass = 0; pass < (tone >= 0 ? 3 : 1); pass++) { // master, measure the balance, correct it, and again
         if (pass) { float far = 0; for (int k = 0; k < 6; k++) far = fmaxf(far, fabsf(TONES[tone].b[k] - got6[k])); if (far < .7f) break; }
         if (pass) for (int k = 0; k < 6; k++) { eq[k] += .8f * (TONES[tone].b[k] - got6[k]); eq[k] = fmaxf(-7, fminf(7, eq[k])); }
-        glue(a, b, eq); m = lufs(a, b); if (m <= -80) { memset(L, 0, 4 * (size_t)N); memset(R, 0, 4 * (size_t)N); break; }
-        for (int k = 0; k < 4; k++) { if (k == 0) g = pow(10, (loud - m) / 20); limit(a, b, L, R, (float)g); double got = lufs(L, R); if (fabs(got - loud) < .15 || k == 3) { m = got; break; } g *= pow(10, (loud - got) / 20 * 1.2); if (g > 40) g = 40; }
-        if (nlead && tone >= 0) { float *q[4]; for (int k = 0; k < 4; k++) q[k] = malloc(4 * (size_t)N); backing = 1; glue(q[0], q[1], eq); backing = 0; limit(q[0], q[1], q[2], q[3], (float)g); balance(q[2], q[3], got6); for (int k = 0; k < 4; k++) free(q[k]); } // the band without its lead, through the same master
+        m = glue(a, b, wk, eq, 0, 1); if (m <= -80) { memset(L, 0, 4 * (size_t)N); memset(R, 0, 4 * (size_t)N); break; }
+        for (int k = 0; k < 4; k++) { if (k == 0) g = pow(10, (loud - m) / 20); double got = limit(a, b, L, R, wk, (float)g, 1); if (fabs(got - loud) < .15 || k == 3) { m = got; break; } g *= pow(10, (loud - got) / 20 * 1.2); if (g > 40) g = 40; }
+        if (nlead && tone >= 0) { float *q[4]; for (int k = 0; k < 4; k++) q[k] = malloc(4 * (size_t)N); glue(q[0], q[1], wk, eq, 1, 0); limit(q[0], q[1], q[2], q[3], wk, (float)g, 0); balance(q[2], q[3], got6); for (int k = 0; k < 4; k++) free(q[k]); } // the band without its lead, through the same master
         else balance(L, R, got6);
     }
-    float tpk = 0; for (int i = 0; i < N; i++) tpk = fmaxf(tpk, fmaxf(truepeak(L, i), truepeak(R, i)));
+    float tpk = 0, *px[3] = {L, R, wk[0]}; each(peak, px, npiece); for (int i = 0; i < npiece; i++) tpk = fmaxf(tpk, wk[0][i]);
     char fn[1200]; snprintf(fn, sizeof fn, "%s/mix.wav", outdir); wav(fn, L, R, N);
     snprintf(fn, sizeof fn, "%s/info.json", outdir); FILE *f = fopen(fn, "w"); if (!f) { fprintf(stderr, "cannot write %s\n", fn); return 1; }
     fprintf(f, "{\"title\":"); jstr(f, title); fprintf(f, ",\"key\":"); jstr(f, key); fprintf(f, ",\"bpm\":%g,\"bars\":%d,\"seconds\":%.2f,\"lufs\":%.1f,\"true_peak\":%.2f,\"gain\":%.6g,\"drive\":%g,\"eq\":[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f],\"balance\":[%.1f,%.1f,%.1f,%.1f,%.1f,%.1f],\"sections\":[", bpm, bars, (double)N / SR, m, 20 * log10(tpk + 1e-9), g, mdrive, eq[0], eq[1], eq[2], eq[3], eq[4], eq[5], got6[0], got6[1], got6[2], got6[3], got6[4], got6[5]);
