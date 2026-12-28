@@ -641,6 +641,7 @@ def run_source(source, tasks, args, workers=3):
             if getattr(args, 'only', None) and not (len(item) >= 5 and args.only in item[4]):
                 continue
             if STOP.is_set() or os.path.exists(os.path.join(REC, 'STOP')):
+                STOP.set()                  # downloads in hand stop too; their .part files continue next time
                 stopped = 'stop asked'
                 break
             if state['down']:
@@ -887,7 +888,7 @@ def cc_meta(up):
         'artist': up.get('user_real_name') or up.get('user_name'), 'uploader': up.get('user_name'),
         'featuring': extra.get('featuring') or None,
         'licence': up.get('license_name') or 'not stated', 'licence_url': up.get('license_url'),
-        'tags': tags, 'bpm': bpm, 'bpm_from': bpm_from, 'bpm_range': bpm_range, 'key': key,
+        'tags': tags, 'bpm': bpm, 'bpm_from': bpm_from, 'bpm_range': bpm_range, 'music_key': key,     # 'key' is the line's identity
         'language': '+'.join(langs) if langs else None, 'sex': '+'.join(sex) if sex else None,
         'accent': 'not stated', 'accent_hint': '; '.join(hints) + ' (from the tags)' if hints else None,
         'notes': notes or None, 'lyrics_in_notes': lyrics if notes else 'no',
@@ -1981,6 +1982,7 @@ def style_rank(r):
 def build_queue():
     rows = []
     seen = set()
+    details = None
     for name in ['%s.jsonl' % m for m in MINE]:
         for r in read_jsonl(os.path.join(REC, name)):
             if not r.get('path') or r.get('kind') not in ('acapella', 'speech', 'stems', 'track') or r.get('key') in seen:
@@ -1988,14 +1990,23 @@ def build_queue():
             seen.add(r.get('key'))
             if name == 'ccmixter.jsonl' and r.get('language'):      # early lines read the latin style tag as a language
                 r['language'] = '+'.join(x for x in r['language'].split('+') if x != 'la') or 'not stated'
-            kind_rank = {'acapella': 0, 'speech': 1, 'stems': 2, 'track': 3}[r['kind']]
+            if name == 'ccmixter.jsonl' and 'music_key' not in r:    # lines written before 12-28 01:30 lost the musical key
+                if details is None:
+                    details = CcDetails().have
+                up = details.get(int(str(r.get('group', ':0')).split(':')[-1] or 0))
+                r['music_key'] = cc_meta(up).get('music_key') if up else None
+            # voice-only sung files first (acapellas and the true voice files of stems sets), then speech,
+            # then full tracks; the mixes kept as truth pairs last, they are not training material
+            is_voice = r['kind'] == 'acapella' or (r['kind'] == 'stems' and r.get('role') == 'voice')
+            kind_rank = 0 if is_voice else 1 if r['kind'] == 'speech' else 3 if r['kind'] == 'track' else 4
+            src_rank = {'ccmixter': 0, 'stems': 1, 'packs': 3, 'gtsinger-more': 4}.get(name[:-6], 2 if r.get('dataset') != 'M4Singer' else 5)
             voice_rank = {'yes': 0, 'likely': 1, 'unknown': 2}.get(r.get('has_voice'), 2)
             sure_rank = {'stated': 0, 'named': 1}.get(r.get('voice_only'), 2) if r['kind'] == 'acapella' else 0
             rap = 1 if any(t in ('rap', 'hip_hop') for t in (r.get('tags') or [])) else 0
             wide = 0 if (r.get('accent_hint') or r.get('accent', 'not stated') != 'not stated' or r.get('sex') == 'male'
                          or r.get('language') not in (None, 'not stated', 'en')) else 1
-            rows.append(((kind_rank, wide, voice_rank if kind_rank == 3 else 0, rap, r.get('tier', 9) if kind_rank == 3 else 0,
-                          style_rank(r), sure_rank), r))
+            rows.append(((kind_rank, src_rank if kind_rank == 0 else 0, wide, voice_rank if kind_rank == 3 else 0, rap,
+                          r.get('tier', 9) if kind_rank == 3 else 0, style_rank(r), sure_rank), r))
     rows.sort(key=lambda x: x[0])
     tmp = os.path.join(REC, 'queue.jsonl.%d.tmp' % os.getpid())
     with open(tmp, 'w') as f:
@@ -2003,7 +2014,8 @@ def build_queue():
             f.write(json.dumps({
                 'n': i + 1, 'path': r['path'], 'kind': r['kind'], 'role': r.get('role'), 'source': r.get('source'),
                 'group': r.get('group'), 'has_voice': r.get('has_voice'), 'voice_only': r.get('voice_only'),
-                'has_mix': r.get('has_mix', False), 'seconds': r.get('seconds'), 'bpm': r.get('bpm'), 'key': r.get('key'),
+                'has_mix': r.get('has_mix', False), 'seconds': r.get('seconds'), 'bpm': r.get('bpm'), 'key': r.get('music_key'),
+                'dataset': r.get('dataset'), 'who': r.get('singer') or r.get('speaker') or r.get('uploader') or r.get('artist'),
                 'language': r.get('language') or 'not stated', 'sex': r.get('sex') or 'not stated',
                 'accent': r.get('accent') or 'not stated', 'accent_hint': r.get('accent_hint'),
                 'lyrics_in_notes': r.get('lyrics_in_notes'),
@@ -2039,7 +2051,7 @@ def job_alive():
 
 
 def status():
-    print('%-11s %7s %8s %8s %9s %9s %7s   %s' % ('source', 'files', 'hours', 'GB', 'acapella', 'stems', 'track', 'on disk GB'))
+    print('%-13s %7s %8s %8s %9s %7s %7s %7s   %s' % ('source', 'files', 'hours', 'GB', 'acapella', 'speech', 'stems', 'track', 'on disk GB'))
     tot = [0, 0.0, 0.0]
     for name in ['%s.jsonl' % m for m in MINE]:
         if not os.path.exists(os.path.join(REC, name)):
@@ -2057,12 +2069,12 @@ def status():
             p = os.path.join(ROOT, r['path'])
             if os.path.exists(p):
                 disk += os.path.getsize(p)
-        print('%-11s %7d %8.1f %8.2f %9d %9d %7d   %.2f' % (name[:-6], n, secs / 3600, size / 1e9, kinds.get('acapella', 0),
-                                                           kinds.get('stems', 0), kinds.get('track', 0), disk / 1e9))
+        print('%-13s %7d %8.1f %8.2f %9d %7d %7d %7d   %.2f' % (name[:-6], n, secs / 3600, size / 1e9, kinds.get('acapella', 0),
+                                                                 kinds.get('speech', 0), kinds.get('stems', 0), kinds.get('track', 0), disk / 1e9))
         tot[0] += n
         tot[1] += secs
         tot[2] += size
-    print('%-11s %7d %8.1f %8.2f' % ('total', tot[0], tot[1] / 3600, tot[2] / 1e9))
+    print('%-13s %7d %8.1f %8.2f' % ('total', tot[0], tot[1] / 3600, tot[2] / 1e9))
     print('TEMPORARY/web holds %.2f GB (limit %d GB)' % (tree_bytes(TEMP) / 1e9, CAP_BYTES // 10**9))
     fails = {}
     for r in read_jsonl(os.path.join(REC, 'failed.jsonl')):
@@ -2124,7 +2136,7 @@ def voices():
                 r['language'] = '+'.join(x for x in r['language'].split('+') if x != 'la') or 'not stated'
             if name == 'packs':
                 who = None
-            add({'gtsinger-more': 'GTSinger, fetched here', 'packs': 'sample packs',
+            add({'gtsinger-more': 'GTSinger, fetched here', 'packs': 'sample packs', 'ccmixter': 'ccMixter',
                  'stems': 'MUSDB18-HQ voices', 'speech': 'speech: %s' % r.get('dataset')}.get(name, name)
                 if name != 'sets' else r.get('dataset') or 'NUS-48E',
                 r.get('sex'), r.get('language'), accent, who, r.get('seconds'))
@@ -2348,7 +2360,7 @@ def run_all(args):
                         f.write('disk limit reached %s\n' % now())
                 else:
                     wait_until[name] = time.time() + (900 if code == 5 else 20)
-            nxt = next((x for x in sources if x not in finished and tries.get(x, 0) < 12
+            nxt = next((x for x in sources if x not in finished and tries.get(x, 0) < 30
                         and wait_until.get(x, 0) <= time.time()), None)
             if nxt and not asked:
                 tries[nxt] = tries.get(nxt, 0) + 1
@@ -2356,7 +2368,7 @@ def run_all(args):
                 log('all: lane %s starts %s with %d connections' % (lane, nxt, conns))
                 running[lane] = (nxt, subprocess.Popen([sys.executable, me, nxt] + (['--retry'] if args.retry else [])
                                                        + (['--big'] if args.big else []), env=env))
-        waiting = [x for _, _, src in lanes for x in src if x not in finished and tries.get(x, 0) < 12]
+        waiting = [x for _, _, src in lanes for x in src if x not in finished and tries.get(x, 0) < 30]
         if not running and (asked or not waiting):
             break
         time.sleep(5)

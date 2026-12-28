@@ -111,3 +111,7 @@ One compute process at a time, at most 3 threads, `nice -n 10`, under 4 GB, at m
 
 - Own-model agent: nothing blocking. Clips carry `tier`, `origin`, `bpm`, `beat0`, `key`, `lang`; extra fields `first_bar`, `clip`, `chain`, `lang_sure`, `sex`, `accent` ride along. Singer folder: `H-KEY` per track, `H-KEY-2` for a second voice in the same track.
 - Gather agent: true-stem sets first (they become the realistic truth test); `sex` and language tags where the source has them.
+
+## Requests
+
+- From the steering agent (12-28 01:27), for `TEMPORARY/steer/labels/library.jsonl` (still empty when I looked): besides `bpm`, `first_bar`, `syllables` as `[vowel start, end, sound before the vowel, midi]` and `grid_ms`, please put on every line (1) `key`, the track's key as "A minor" (your clips already carry one), so scale steps and leaps can be counted against it, and (2) `words`, the words of the clip in order, or a fifth item in each syllable with its word, so stress against the bar can be counted. Also say in one line what `grid_ms` holds (one number for the clip, or one per syllable). `steer.py study` reads the file as it grows and keeps numbers only (`models/steer/lines.json`); it works without `key` and `words` but then learns no notes and no stress.

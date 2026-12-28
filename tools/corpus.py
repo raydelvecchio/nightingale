@@ -1283,7 +1283,7 @@ def label_clip(c, y, ctx):
     fc = np.asarray(c["f0"], "f4"); al = align.align(y, [(w, s_, e_) for w, s_, e_, _ in c["heard"]]); c["tier"], c["why"] = grade(c["checks"], al, c["words_sure"], c["lang"], c.get("prod")); c["labels"] = "none"
     if al is None or c["tier"] is None: return c
     tune = c.get("tuning_cents", 0) / 100; ph, durs, notes, widx, syl = notes_of(al, fc, tune); durs[-1] = round(max(0., durs[-1] + (len(y) / SR - sum(durs))), 4)
-    c.update(ph=ph, ph_durs=durs, notes=notes, words=widx, sure=al["sure"], syllables=syl, labels="done")
+    st = align.state(); c.update(ph=ph, ph_durs=durs, notes=notes, words=widx, sure=al["sure"], syllables=syl, labels="done", labels_by=f"aligner after {st.get('steps')} steps", labels_ok=st.get("passed"))
     if ctx.get("bpm") and ctx.get("t0") is not None:
         per = 60 / ctx["bpm"]; at = c["at"]
         c.update(bpm=ctx["bpm"], beat0=round((ctx["t0"] - at) % per, 4), first_bar=round((ctx["t0"] - at) % (4 * per), 4), key=ctx.get("key"),
@@ -1305,14 +1305,27 @@ def regrade(src="library"):
     return n
 
 
+def _in_hand(src):
+    """Tracks a job is working on right now: their staged clips are left alone by everyone else."""
+    out = set()
+    for r in records("library" if src == "library" else "corpus-web").values():
+        b = r.get("busy")
+        if not b or b[0] == os.getpid(): continue
+        try: os.kill(b[0], 0); out.add(r["key"])
+        except OSError: pass
+    return out
+
+
 def relabel(src="library"):
-    """Label every staged clip that has no labels yet (or all of them again with `again`), without separating anything a second time."""
-    n = 0
+    """Label every staged clip that has no labels yet, without separating anything a second time."""
+    n = 0; skip = _in_hand(src)
     for js in sorted(glob.glob(f"{H}/{src}/*/c[0-9]*.json")):
         c = jload(js); wav = js[:-5] + ".wav"
+        if os.path.basename(os.path.dirname(js)) in skip: continue
         if not c or c.get("labels") != "pending" or not os.path.exists(wav): continue
         y, _ = sf.read(wav, dtype="float32"); label_clip(c, y, jload(os.path.dirname(js) + "/ctx.json", {})); jsave(js, c); n += 1
     for d in sorted(glob.glob(f"{H}/{src}/*/")):
+        if os.path.basename(d.rstrip("/")) in skip: continue
         K = [c for c in (jload(j) for j in sorted(glob.glob(f"{d}c[0-9]*.json"))) if c and c.get("tier")]
         if K and any(c.get("sex_p") is None for c in K) and not any(c.get("exported") for c in K) and os.path.exists(f"{C}/voices.json"): who(d.rstrip("/"), os.path.basename(d.rstrip("/")), K)
     return n
@@ -1405,7 +1418,7 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
             c = dict(id=cid, src=src, origin=origin, track=key, region=ri, at=round(a + ca, 3), seconds=round(len(y) / SR, 3), tier=tier, why=why, chain=chain_name if kind == "track" else "acapella", engine=ENGINE if kind == "track" else None, checks=m, prod=pr,
                      text=" ".join(q[0] for q in cw), heard=cw, words_sure=round(wp, 3), lang=lang, lang_sure=round(lp_, 2), tuning_cents=round(tune * 100), f0=[int(round(q)) for q in fc], labels="none", made=time.strftime("%Y-%m-%d %H:%M"))
             y = y.copy(); k = int(.008 * SR); y[:k] *= np.linspace(0, 1, k); y[-k:] *= np.linspace(1, 0, k); save(f"{d}/c{n - 1:03d}.wav", y)  # kept whatever the tier, so the bars can be moved without separating again
-            c["room"], c["sung"] = room_of(c, y)
+            c["room"], c["sung"] = room_of(c, y, sm[int(ca * SR):int(ca * SR) + len(y)])
             if tier is not None:
                 label_clip(c, y, ctx); e = voiceprint(y)
                 if e is not None: np.save(f"{d}/c{n - 1:03d}.emb.npy", e)
@@ -1435,7 +1448,7 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
             jsave(f"{d}/c{c['id'][-3:]}.json", c)
     keep = lambda t: round(sum(c["seconds"] for c in allc if c["tier"] == t and not c.get("repeat")), 1); whole = len(done_r) >= len(rec["regions"])
     out = dict(status="done" if whole else "ranked", part=None if whole else f"{len(done_r)} of {len(rec['regions'])} sung stretches", regions_done=sorted(done_r), date=time.strftime("%Y-%m-%d %H:%M"),
-               chain=chain_name if kind == "track" else "acapella", sung_done=round(rec.get("sung_done", 0) + sung, 1), clips=[c["id"] for c in allc if c["tier"]],
+               chain=chain_name if kind == "track" else "acapella", sung_done=round(rec.get("sung_done", 0) + sung, 1), sung_last=round(sung, 1), clips=[c["id"] for c in allc if c["tier"]],
                kept=dict(dry=keep("dry"), wet=keep("wet"), repeats=round(sum(c["seconds"] for c in allc if c.get("repeat")), 1)),
                rejected={k: round(rec.get("rejected", {}).get(k, 0) + v, 1) for k, v in {**{k: 0 for k in rec.get("rejected", {})}, **rej}.items()},
                leak_median=(lambda v: round(float(np.median(v)), 1) if v else None)([c["checks"]["leak"] for c in allc if c["tier"] and "leak" in c["checks"]]),
@@ -1458,17 +1471,22 @@ def steer_lines(src):
     os.replace(f"{out}/{src}.jsonl.tmp", f"{out}/{src}.jsonl"); return n
 
 
-def room_numbers(y, f0):
-    """How a clip rings, measured on the clip as it is handed over (after any cut-out repeats). y: mono 44.1 kHz; f0: its pitch, 100 values a second,
-    0 where nothing is sung. Returns (numbers, sung): tail_db = level 0.15-0.45 s after a phrase ends against the last 0.1 s of the phrase (median over
-    the phrase ends followed by 0.45 s without singing; tail_n of them); decay_s = seconds the sound after a phrase end would take to fall 60 dB at the
-    rate it falls over its first 30 dB (every gap of 0.12 s or more; decay_n of them); floor_db = the quietest twentieth of the clip against the
-    middle level of the singing (a dry voice falls to silence between words, a wet one does not); sung = [[start, end], ...] in seconds."""
-    y = np.asarray(y, "f8"); y = y.mean(1) if y.ndim > 1 else y; lv = frame_db(np.pad(y, (HOPC, HOPC)), HOPC, 2 * HOPC); n = min(len(lv), len(f0)); lv = lv[:n]; v = np.asarray(f0[:n], "f4") > 0
+def room_numbers(y, f0, raw=None):
+    """How the voice of a clip rings. y: the clip as handed over, mono 44.1 kHz; f0: its pitch, 100 values a second, 0 where nothing is sung;
+    raw: the same stretch of the voice before any repeats were cut out of its gaps (None: the clip itself is measured).
+    Returns (numbers, sung). Singing = a sung pitch where the clip still has sound. On `raw`: tail_db = level 0.15-0.45 s after a phrase ends against
+    the last 0.1 s of the phrase (median over the phrase ends followed by 0.45 s without singing; tail_n of them); decay_s = seconds the sound after a
+    phrase end would take to fall 60 dB at the rate it falls over its first 30 dB (every gap of 0.12 s or more; decay_n of them; 9.9 = it does not
+    fall); floor_db = the quietest twentieth of the stretch against the middle level of the singing (a dry voice falls to silence between words, a wet
+    one does not). A breath right after a phrase reads like a short tail: on dry studio voices tail_db is -33 in the middle and decay_s 0.7.
+    sung = [[start, end], ...] in seconds."""
+    mono = lambda z: (lambda q: q.mean(1) if q.ndim > 1 else q)(np.asarray(z, "f8")); lvl = lambda z: frame_db(np.pad(mono(z), (HOPC, HOPC)), HOPC, 2 * HOPC)
+    lv = lvl(y); n = min(len(lv), len(f0)); lv = lv[:n]; v = np.asarray(f0[:n], "f4") > 0
     if v.sum() < 20: return {}, []
-    top = float(np.percentile(lv[v], 90)); lv = np.maximum(lv, top - 75.); v = v & (lv > top - 45)   # a pitch without sound (a repeat that was cut out) is not singing
+    top = float(np.percentile(lv[v], 90)); v = v & (lv > top - 45)   # a pitch without sound (a repeat that was cut out) is not singing
     if v.sum() < 20: return {}, []
-    ref = float(np.median(lv[v])); tails = []; decs = []; R = _runs(v); sung = []
+    if raw is not None: lr = lvl(raw); lv = np.concatenate([lr[:n], lv[len(lr):n]])
+    lv = np.maximum(lv, top - 75.); ref = float(np.median(lv[v])); tails = []; decs = []; R = _runs(v); sung = []
     for k, (a_, b_) in enumerate(R):
         if sung and a_ / FPS - sung[-1][1] < .04: sung[-1][1] = round(b_ / FPS, 2)
         else: sung.append([round(a_ / FPS, 2), round(b_ / FPS, 2)])
@@ -1485,28 +1503,34 @@ def room_numbers(y, f0):
     return m, sung
 
 
-def room_of(c, y=None):
+def room_of(c, y=None, raw=None):
     """What the own model needs to learn tone from a voice that is not dry, as numbers per clip: (room, sung).
-    room: tail_db, tail_n, decay_s, decay_n, floor_db (see room_numbers: measured on the clip itself; None where the clip gives nothing to measure),
-    band_db (band left under the voice while it sings, dB under the voice: the checker's estimate, which reads about 14 dB lower than the truth on the
-    truth test and too high when the voice carries reverb; None for a recording that came as voice only), band_gap_db (the same between phrases),
-    band_level_db (how loud the rest of the track was against the voice there), echo (None when no repeat was found, else delay_s, drop_db per repeat,
-    into_words: repeats run under the next words and are still in the clip, always: the delay never stops, cut_s: seconds of free-standing repeats
-    already cut out of the clip), double: None (a doubled take or a chorus effect is not measured yet).
-    sung: [[start, end], ...] seconds of the clip with a sung pitch; everything else is gap, consonant or breath."""
+    room: tail_db, tail_n, decay_s, decay_n, floor_db (see room_numbers; None where the clip gives nothing to measure), on: "voice before cuts" or
+    "clip" (what they were measured on), cut_s (seconds of free-standing repeats cut out of this clip's gaps: the clip is silent there, the reverb and
+    the repeats under the words are untouched), band_db (band left under the voice while it sings, dB under the voice: the checker's estimate, which
+    reads about 14 dB lower than the truth on the truth test and too high when the voice carries reverb; None for a recording that came as voice
+    only), band_gap_db (the same between phrases), band_level_db (how loud the rest of the track was against the voice there), echo (None when no
+    repeat was found, else delay_s, drop_db per repeat, into_words: repeats run under the next words and are still in the clip, always: the delay
+    never stops), double: None (a doubled take or a chorus effect is not measured yet).
+    sung: [[start, end], ...] seconds of the clip with a sung pitch and sound; everything else is gap, consonant or breath."""
     m = c.get("checks") or {}; p = c.get("prod") or {}; al = p.get("echo_always"); echo = None
-    r, sung = room_numbers(y, c.get("f0") or []) if y is not None else ({}, [])
-    if p.get("echo_s") or p.get("echo_next") or al: echo = dict(delay_s=p.get("echo_lag") or (al[0] if al else None), drop_db=p.get("echo_drop"), into_words=bool(p.get("echo_next")), always=bool(al), cut_s=p.get("echo_s", 0.))
-    return dict(tail_db=r.get("tail_db"), tail_n=r.get("tail_n", 0), decay_s=r.get("decay_s"), decay_n=r.get("decay_n", 0), floor_db=r.get("floor_db"), band_db=m.get("leak"), band_gap_db=m.get("leak_gap"), band_level_db=m.get("rest_level"), echo=echo, double=None), sung
+    r, sung = room_numbers(y, c.get("f0") or [], raw) if y is not None else ({}, [])
+    if p.get("echo_s") or p.get("echo_next") or al: echo = dict(delay_s=p.get("echo_lag") or (al[0] if al else None), drop_db=p.get("echo_drop"), into_words=bool(p.get("echo_next")), always=bool(al))
+    return dict(tail_db=r.get("tail_db"), tail_n=r.get("tail_n", 0), decay_s=r.get("decay_s"), decay_n=r.get("decay_n", 0), floor_db=r.get("floor_db"), on="voice before cuts" if raw is not None else "clip", cut_s=p.get("echo_s", 0.),
+                band_db=m.get("leak"), band_gap_db=m.get("leak_gap"), band_level_db=m.get("rest_level"), echo=echo, double=None), sung
 
 
-def room_fill(src="library"):
-    """corpus.py room [SRC]: the room numbers for every staged clip that lacks them, and for its copy in the own model's folder."""
-    n = 0; dst = f"{ROOT}/TEMPORARY/own/data/house"
+def room_fill(src="library", again=False):
+    """corpus.py room [SRC] [--again]: the room numbers for every staged clip that lacks them (or for all), and for its copy in the own model's folder."""
+    n = 0; dst = f"{ROOT}/TEMPORARY/own/data/house"; R = records("library" if src == "library" else "corpus-web"); stems = {}
     for js in sorted(glob.glob(f"{H}/{src}/*/c[0-9]*.json")):
         c = jload(js); wav = js[:-5] + ".wav"
-        if not c or not c.get("tier") or (c.get("room") or {}).get("decay_n") is not None or not os.path.exists(wav): continue
-        c["room"], c["sung"] = room_of(c, read(wav)); jsave(js, c); n += 1
+        if not c or not c.get("tier") or ("on" in (c.get("room") or {}) and not again) or not os.path.exists(wav): continue
+        y = read(wav, mono=True); raw = None; r = R.get(c["track"]); f = f"{os.path.dirname(js)}/voice-{c['region']:03d}-{str(c.get('chain')).replace('&', 'and')}.flac"
+        if r and os.path.exists(f) and c["region"] < len(r.get("regions", [])):
+            if f not in stems: stems.clear(); stems[f] = read(f, mono=True)
+            i = int(round((c["at"] - r["regions"][c["region"]][0]) * SR)); raw = stems[f][i:i + len(y)]; raw = raw if len(raw) > .9 * len(y) else None
+        c["room"], c["sung"] = room_of(c, y, raw); jsave(js, c); n += 1
         o = f"{dst}/{c.get('exported')}/{c['id']}.json"
         if c.get("exported") and os.path.exists(o): j = jload(o); j["room"], j["sung"] = c["room"], c["sung"]; jsave(o, j)
     log(f"room numbers written for {n} staged clips of {src}"); return n
@@ -1534,17 +1558,19 @@ def export(src="library", confirmed=None):
     """Clips into the own model's folder, in its data contract. Only clips that passed the checks and have their sounds placed; looped copies stay out."""
     ok = jload(f"{REC}/corpus-confirmed.json")
     if not ok and not confirmed: log("! not exported: the listener has not confirmed the acapella samples yet (corpus.py confirm \"what they said\")"); return 0
-    dst = f"{ROOT}/TEMPORARY/own/data/house"; n = 0; S = jload(f"{REC}/singers.json", {}); bar = min(.95, (jload(f"{C}/voices.json") or {}).get("bar", .5) + .1)
+    dst = f"{ROOT}/TEMPORARY/own/data/house"; n = 0; S = jload(f"{REC}/singers.json", {}); bar = min(.95, (jload(f"{C}/voices.json") or {}).get("bar", .5) + .1); skip = _in_hand(src)
     for js in sorted(glob.glob(f"{H}/{src}/*/c[0-9]*.json")):
         c = jload(js); wav = js[:-5] + ".wav"
+        if os.path.basename(os.path.dirname(js)) in skip: continue
         if not c or not c.get("tier") or c.get("repeat") or c.get("labels") != "done" or c.get("exported") or not os.path.exists(wav): continue
         sg = _singer_id(c, os.path.dirname(js), S, bar); o = f"{dst}/{sg}/{c['id']}"; os.makedirs(os.path.dirname(o), exist_ok=True)
-        j = dict(ph=c["ph"], ph_durs=c["ph_durs"], notes=c["notes"], words=c["words"], source="house", origin="web" if str(c["origin"]).startswith("web") else "library", tier=c["tier"], lang=c["lang"], clip=c["id"], chain=c["chain"], labels_by=c.get("labels_by", "aligner"))
+        j = dict(ph=c["ph"], ph_durs=c["ph_durs"], notes=c["notes"], words=c["words"], source="house", origin="web" if str(c["origin"]).startswith("web") else "library", tier=c["tier"], lang=c["lang"], clip=c["id"], chain=c["chain"],
+                 labels_by=c.get("labels_by", "aligner"), labels_ok=bool(c.get("labels_ok")))   # labels_ok false: the aligner was under its bar when it placed these sounds (the best available; fit for timing statistics, weak for tone)
         for k in ("bpm", "beat0", "key", "first_bar", "lang_sure", "accent_hint", "why", "sure"):
             if c.get(k) is not None: j[k] = c[k]
         if c.get("sex") in ("f", "m"): j["sex"] = "woman" if c["sex"] == "f" else "man"; j["sex_from"] = c.get("sex_from", "voiceprint")   # the source's word, or the voiceprint when it is clear (97% right on known voices)
         if c.get("accent") not in (None, "unknown", "not stated"): j["accent"] = c["accent"]   # only what a source states
-        j["room"], j["sung"] = (c["room"], c["sung"]) if (c.get("room") or {}).get("decay_n") is not None else room_of(c, read(wav))
+        j["room"], j["sung"] = (c["room"], c["sung"]) if "on" in (c.get("room") or {}) else room_of(c, read(wav, mono=True))
         subprocess.run(["cp", wav, o + ".wav"], check=True); jsave(o + ".json", j); c["exported"] = sg; jsave(js, c); n += 1
     jsave(f"{REC}/singers.json", S); return n
 
@@ -1571,7 +1597,7 @@ def _alive(lock):
 
 def _locked(lock="corpus.lock"):
     if _alive(lock): return True
-    jsave(f"{REC}/{lock}", dict(pid=os.getpid(), since=time.strftime("%Y-%m-%d %H:%M"), device=device() if lock == "corpus.lock" else "cpu")); return False
+    jsave(f"{REC}/{lock}", dict(pid=os.getpid(), since=time.strftime("%Y-%m-%d %H:%M"), device=device() if lock == "corpus.lock" else "cpu", engine=ENGINE if lock == "corpus.lock" else None)); return False
 
 
 BEST = 30.   # seconds of the clearest singing taken from each track on the first pass: every singer once before any singer twice
@@ -1615,10 +1641,11 @@ def look_ahead():
     while not os.path.exists(STOP):
         new = sorted([r for r in records("library").values() if r["status"] == "new"], key=lambda r: r["key"], reverse=True)
         if not new: break
-        r = new[0]
+        r = claim("library", new[0]["key"])
+        if not r or r["status"] != "new": give_back("library", r) if r else time.sleep(1); continue
         try: rank(r); sec += r["seconds"]; n += 1
         except Exception as e: r["status"] = f"skip: cannot be read ({str(e)[:60]})"
-        records_save("library", {}, only=[r])
+        give_back("library", r)
         if n % 20 == 0: log(f"first look: {n} tracks, {sec / max(1e-9, time.time() - t0):.0f} times faster than real time; {len(new) - 1} not looked at yet")
     log(f"first look ended: {n} tracks in {(time.time() - t0) / 60:.0f} minutes")
     try: os.remove(f"{REC}/corpus-rank.lock")
@@ -1749,14 +1776,20 @@ def status():
         log(f"Library: {len(todo) + len(none)} tracks; first look done on {len(seen) + len(none)} ({len(none)} have no singing); visited {len(vis)}; finished whole {sum(1 for r in todo if r['status'] == 'done')}; failed {sum(1 for r in R.values() if r['status'].startswith('failed'))}.")
         if vis:
             log(f"  kept so far: {dry / 60:.1f} min voice-only (dry), {wet / 60:.1f} min for pitch and timing (wet), {rep / 60:.1f} min looped copies set aside, from {sd / 60:.1f} min of singing taken ({(dry + wet) / max(sd, 1):.0%} kept, {dry / max(sd, 1):.0%} dry).")
-            V = sorted([r for r in vis if r.get("chain") in (CHAIN, "acapella")], key=lambda r: r.get("date", ""))[-40:] or vis; tv = float(np.median([r["compute_s"] for r in V])); rate = sum(r["compute_s"] for r in V) / max(1., sum(r["sung_done"] for r in V))
-            share = len(seen) / max(1, len(seen) + len(none)); per = float(np.mean([r["sung"] for r in seen])) if seen else 0.; rk = float(np.median([r["rank_s"] for r in seen if r.get("rank_s")] or [30.])); look = _alive("corpus-rank.lock")
-            h1 = ((len(wait) + share * len(new)) * tv + (0 if look else len(new) * rk)) / 3600; left = sum(max(0., r["sung"] - r.get("sung_done", 0)) for r in seen if r["status"] != "done") + per * share * len(new)
-            h2 = max(h1, (left * rate + (0 if look else len(new) * rk)) / 3600); tot = sd + left
-            log(f"  pace (last {len(V)} tracks): {tv:.0f} s of computing per track visited, {rate:.1f} s per second of singing ({sum(r.get('separate_s', 0) for r in V) / max(1., sum(r['compute_s'] for r in V)):.0%} of it separation); first look {rk:.0f} s per track{' (running beside the main job)' if look else ''}.")
-            log(f"  first pass (every track visited once): {len(wait)} tracks waiting, {len(new)} not looked at yet -> about {h1:.1f} hours, done around {when(h1)}.")
-            log(f"  whole library: about {left / 3600:.1f} hours of singing still to take -> about {h2:.0f} hours of computing, done around {when(h2)}, if it runs without a break.")
+            now = time.time(); V = sorted([r for r in vis if r.get("at", 0) > now - 1500], key=lambda r: r["at"]); look = _alive("corpus-rank.lock")
+            share = len(seen) / max(1, len(seen) + len(none)); per = float(np.mean([r["sung"] for r in seen])) if seen else 0.; left = sum(max(0., r["sung"] - r.get("sung_done", 0)) for r in seen if r["status"] != "done") + per * share * len(new); tot = sd + left
+            if len(V) >= 4:  # by the clock: the jobs work side by side, so their computing times do not add up to the time it takes
+                span = now - V[0]["at"]; tpm = (len(V) - 1) / span * 60; sps = span / max(1., sum(r.get("sung_last", r["sung_done"]) for r in V[1:])); h1 = (len(wait) + share * len(new)) / tpm / 60; h2 = h1 + left * sps / 3600
+                ta = float(np.median([r.get("took_a", {}).get("separation", 0) for r in V])); tb = float(np.median([sum(v for k, v in r.get("took", {}).items() if k != "separation") for r in V]))
+                log(f"  pace (last {span / 60:.0f} minutes): {tpm:.1f} tracks a minute; pulling the voice out takes {ta:.0f} s per track on the {'graphics chip' if ENGINE == 'mlx' or device() == 'mps' else 'processor'}, listening {tb:.0f} s per track in each of {_listeners() or 1} listeners.")
+                log(f"  first pass (every track visited once): {len(wait)} tracks waiting, {len(new)} not looked at yet -> about {h1:.1f} hours, done around {when(h1)}.")
+                log(f"  whole library: about {left / 3600:.1f} hours of singing still to take -> done around {when(h2)}, if it runs without a break.")
+            else: log("  pace: fewer than four tracks finished in the last 25 minutes, so no forecast (is the job running?)")
             log(f"  expected in the end: about {(dry + wet) / max(sd, 1) * tot / 3600:.1f} hours of clips ({dry / max(sd, 1) * tot / 3600:.1f} dry) from {tot / 3600:.1f} hours of singing.")
+            rej = {}
+            for r in vis:
+                for k, v in (r.get("rejected") or {}).items(): rej[k] = rej.get(k, 0) + v
+            if rej: log("  not kept: " + "; ".join(f"{v / 60:.1f} min {k}" for k, v in sorted(rej.items(), key=lambda q: -q[1])[:5]) + ".")
     W = records("corpus-web")
     try: Q = [json.loads(l) for l in open(f"{REC}/queue.jsonl") if l.strip()]
     except FileNotFoundError: Q = []
@@ -1768,8 +1801,26 @@ def status():
     S = jload(f"{REC}/singers.json") or {}
     log(f"Clips in the own model's folder: {len(glob.glob(f'{ROOT}/TEMPORARY/own/data/house/*/*.json'))} under {len([k for k in S if not k.startswith('_')])} singers. " + ("" if os.path.exists(f"{C}/align.pt") else "None yet: the aligner that places the sounds is still being trained (tools/align.py); staged clips are labelled and handed over at the first batch after it."))
     lk = jload(f"{REC}/corpus.lock", {})
-    log((f"The main job is running since {lk.get('since')} on {'the graphics chip' if lk.get('device') == 'mps' else 'the processor'}" if _alive("corpus.lock") else "! The main job is not running") + ("; the first-look job runs beside it." if _alive("corpus-rank.lock") else "; no first-look job is running.") +
-        " Stop both: touch data-record/STOP-corpus. Start: CORPUS_DEVICE=mps nohup python3 tools/corpus.py run >> data-record/corpus.out 2>&1 &  and  nohup python3 tools/corpus.py run --rank >> data-record/corpus-rank.out 2>&1 &")
+    log((f"The main job is running since {lk.get('since')}, pulling voices out on {'the graphics chip (MLX)' if lk.get('engine') == 'mlx' else 'the graphics chip' if lk.get('device') == 'mps' else 'the processor'}" if _alive("corpus.lock") else "! The main job is not running") +
+        (f"; {_listeners()} listeners" if _listeners() else "; ! no listener is running (the main job then listens itself, slowly)") + (" and the first-look job run beside it." if _alive("corpus-rank.lock") else "; no first-look job is running.") +
+        " Stop all: python3 tools/corpus.py stop. Start all: python3 tools/corpus.py start")
+
+
+def start(n=2):
+    """corpus.py start [N]: the main job (voices pulled out on the graphics chip through MLX), the first-look job and N listeners, each in the
+    background with its own log in data-record/. Jobs that are already running are left alone."""
+    env = dict(os.environ, CORPUS_ENGINE=os.environ.get("CORPUS_ENGINE", "mlx"), CORPUS_DEVICE=os.environ.get("CORPUS_DEVICE", "mps")); me = os.path.abspath(__file__)
+    if os.path.exists(STOP): os.remove(STOP)
+    for lock, args, out in [("corpus.lock", ["run"], "corpus.out"), ("corpus-rank.lock", ["run", "--rank"], "corpus-rank.out")] + [(f"corpus-listen-{i}.lock", ["run", "--listen", str(i)], f"corpus-listen-{i}.out") for i in range(1, int(n) + 1)]:
+        if _alive(lock): log(f"already running: {' '.join(args)}"); continue
+        subprocess.Popen([sys.executable, me, *args], stdout=open(f"{REC}/{out}", "a"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True, env=env, cwd=ROOT); log(f"started: corpus.py {' '.join(args)} (log data-record/{out})"); time.sleep(1.5)
+
+
+def stop(wait=240):
+    """corpus.py stop: every job finishes the track it is on and ends (nothing is lost; start again with `corpus.py start`)."""
+    open(STOP, "w").close(); t0 = time.time(); locks = lambda: [os.path.basename(f) for f in glob.glob(f"{REC}/corpus*.lock") if _alive(os.path.basename(f))]
+    while locks() and time.time() - t0 < wait: time.sleep(3)
+    log("all jobs have ended" if not locks() else f"! still running after {wait} s: {', '.join(locks())} (they end when their track is done)")
 
 
 def samples(src="library", n_sec=20.):
@@ -1825,7 +1876,9 @@ def main():
     elif a[0] == "mlxworker": mlx_worker(a[1], a[2])
     elif a[0] == "check": check_file(a[1], a[a.index("--mix") + 1] if "--mix" in a else None)
     elif a[0] == "scan": scan()
-    elif a[0] == "room": room_fill(a[1] if len(a) > 1 else "library")
+    elif a[0] == "start": start(a[1] if len(a) > 1 else 2)
+    elif a[0] == "stop": stop()
+    elif a[0] == "room": room_fill(next((q for q in a[1:] if not q.startswith("--")), "library"), "--again" in a)
     elif a[0] == "run" and "--rank" in a: look_ahead()
     elif a[0] == "run" and "--listen" in a: listen(a[a.index("--listen") + 1])
     elif a[0] == "run": run(once="--once" in a, limit=int(a[a.index("--limit") + 1]) if "--limit" in a else None)

@@ -317,9 +317,24 @@ def _report(name, E):
     return dict(n=int(len(a)), median=round(float(np.median(a)), 1), p90=round(float(np.percentile(a, 90)), 1), in20=round(float(np.mean(a <= 20)), 3), vowel_median=round(float(np.median(v)), 1), vowel_p90=round(float(np.percentile(v, 90)), 1))
 
 
+# what the aligner must reach before its labels count as good: on twelve singers it never heard (sounds timed by hand), and on voices pulled out of a band
+BAR = dict(unseen_median=20., unseen_p90=100., stem_median=40.)
+UNSEEN = "twelve singers it never heard (NUS-48E, sounds timed by hand)"; STEM = "pulled out of a band by kimbl"
+
+
+def state():
+    """Which aligner is in use: steps, its test numbers, passed (True, False, or None when it was never tested)."""
+    try: return json.load(open(f"{C}/align-state.json"))
+    except Exception: return {}
+
+
 def test(hold=None, n=250):
-    """Boundary error on clips the aligner never saw. With --hold, on a singer it never heard at all."""
-    new = CK.replace(".pt", "-new.pt"); path = CK.replace(".pt", "-hold.pt") if hold else new if os.path.exists(new) else CK; sig = heldout(); rng = np.random.default_rng(2); R = {}
+    """Boundary error on clips the aligner never saw. With --hold, on a singer it never heard at all. A newly trained aligner (align-new.pt) is
+    copied to align-cand.pt first and that copy is tested, so training can go on writing; `adopt` then puts the tested copy to use."""
+    import shutil
+    new = CK.replace(".pt", "-new.pt"); cand = CK.replace(".pt", "-cand.pt")
+    if not hold and os.path.exists(new): shutil.copyfile(new, cand)
+    path = CK.replace(".pt", "-hold.pt") if hold else cand if os.path.exists(cand) else CK; sig = heldout(); rng = np.random.default_rng(2); R = {}
     if hold is None:
         import torch
         hold_s = torch.load(path, map_location="cpu").get("hold")
@@ -366,7 +381,23 @@ def test(hold=None, n=250):
             if len(sq[-1]) == 1: sq.append((PID["SP"], PID["AP"])); op.append(True); idx.append(-1)
             al, sc = viterbi(lp, sq, op); E += _errs([(L[j][0], al[k][0] / FPS) for k, j in enumerate(idx) if j >= 0], [(L[j][0], L[j][1]) for j in idx if j >= 0])
         R[nm] = _report(nm + ":", E)
+    u = R.get(UNSEEN) or {}; k = R.get(STEM) or {}; why = []
+    if not u or u["median"] > BAR["unseen_median"]: why.append(f"new singers: middle error {u.get('median')} ms, wanted {BAR['unseen_median']:.0f} or less")
+    if not u or u["p90"] > BAR["unseen_p90"]: why.append(f"new singers: 90% within {u.get('p90')} ms, wanted {BAR['unseen_p90']:.0f} or less")
+    if not k or k["median"] > BAR["stem_median"]: why.append(f"voices pulled out of a band: middle error {k.get('median')} ms, wanted {BAR['stem_median']:.0f} or less")
+    R["steps"] = int(torch.load(path, map_location="cpu").get("steps") or 0); R["passed"] = not why; R["why"] = why; R["tested"] = time.strftime("%Y-%m-%d %H:%M")
+    if not hold: log(f"the aligner after {R['steps']} steps passes its bar" if not why else f"! the aligner after {R['steps']} steps is under its bar: " + "; ".join(why))
     json.dump(R, open(f"{C}/align-test{'-hold' if hold else ''}.json", "w"), indent=1); return R
+
+
+def adopt():
+    """Put the aligner that `test` last tested to use (align-cand.pt -> align.pt) and note its numbers beside it, so every label says which aligner made it."""
+    cand = CK.replace(".pt", "-cand.pt")
+    if not os.path.exists(cand): log("! nothing to adopt: run `python tools/align.py test` on a newly trained aligner first"); return
+    try: R = json.load(open(f"{C}/align-test.json"))
+    except Exception: R = {}
+    os.replace(cand, CK); json.dump(dict(steps=R.get("steps"), passed=R.get("passed"), why=R.get("why"), unseen=R.get(UNSEEN), stem=R.get(STEM), adopted=time.strftime("%Y-%m-%d %H:%M")), open(f"{C}/align-state.json", "w"), indent=1)
+    log(f"the aligner after {R.get('steps')} steps is now the one in use" + ("" if R.get("passed") else " (under its bar: its labels are marked as the best available, not as good)"))
 
 
 def main():
@@ -376,7 +407,7 @@ def main():
     if a[0] == "mlxhear": mlx_hear_worker(a[1])
     elif a[0] == "train": train(hold=opt("--hold"), steps=int(opt("--steps", 4000)))
     elif a[0] == "test": test(hold=opt("--hold") if "--hold" in a else None)
-    elif a[0] == "adopt": os.replace(CK.replace(".pt", "-new.pt"), CK); log(f"the newly trained aligner is now the one in use ({os.path.relpath(CK, ROOT)})")
+    elif a[0] == "adopt": adopt()
     else:
         import soundfile as sf
         y, sr = sf.read(a[0], dtype="float32", always_2d=True); y = y.mean(1)
