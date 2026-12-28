@@ -29,6 +29,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NAMES = "C C# D D# E F F# G G# A A# B".split()
 SEM = dict(C=0, D=2, E=4, F=5, G=7, A=9, B=11)
 SHORT = .15  # seconds: a syllable shorter than this is hard to sing as a word
+WORDTOP = 69  # A4. Lines that held notes above it lost their words on the own model: 7 of 9 takes under 72% (two sopranos, 28 Dec), against 100% on the two takes that stayed under it
 
 
 # ---------------------------------------------------------------- notes and keys
@@ -1130,7 +1131,9 @@ def lines(text, bpm, key, bars=2, feel=None, seed=1, span=(57., 69.), reg=0, C=N
     syl = wordsof(text); N = len(syl); L = 16 * int(bars); sp = 15 / bpm; rng = np.random.default_rng(int(seed)); feel = feel or ("chant" if N / int(bars) >= 4.5 else "sung")
     if feel not in IOI: raise ValueError("a feel is chant or sung")
     table = None if rules else habits()
-    lo, hi = span[0] + (.5 if reg < 0 else 1.5), span[1] - (.5 if reg > 0 else 1); t, mode = tonic(key); target = (lo + hi) / 2 + 3 * reg - (1.5 if feel == "chant" else 2.5)  # the comfortable part of the range: its two ends are where a singer strains (the end that was asked for is opened a little)
+    lo, hi = span[0] + (.5 if reg < 0 else 1.5), span[1] - (.5 if reg > 0 else 1); t, mode = tonic(key)
+    if hi > WORDTOP and lo <= WORDTOP - 5: hi = WORDTOP + .4  # a singer who can go higher still gets a line with words she can be understood on
+    target = (lo + hi) / 2 + 3 * reg - (1.5 if feel == "chant" else 2.5)  # the comfortable part of the range: its two ends are where a singer strains (the end that was asked for is opened a little)
     pick = lambda pc: min((m for m in range(int(math.ceil(lo)), int(hi) + 1) if m % 12 == pc), key=lambda m: abs(m - target), default=None)
     home_ = pick(t); fifth = pick((t + 7) % 12); what = "the key note"
     if home_ is None or (fifth is not None and abs(fifth - target) + 1 < abs(home_ - target)): home_ = fifth; what = "the fifth of the key, which sits better in this singer's range than the key note"

@@ -23,8 +23,12 @@ H = f"{ROOT}/TEMPORARY/corpus"      # working audio: truth mixes, stems, clips. 
 REC = f"{ROOT}/data-record"         # one line per source file: what it was and what was taken from it. Kept, never committed
 THREADS = os.environ.get("CORPUS_THREADS", "3")
 for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS", "NUMEXPR_NUM_THREADS"): os.environ[k] = THREADS
+# macOS keeps large blocks of memory a process has freed inside the process (1.3 GB of a listener's 3.2 GB, measured 12-28 03:45 with vmmap). With
+# this setting they go back to the system at once. It is read when a process starts, so a job started without it starts itself once more with it.
+_again = os.environ.get("MallocLargeCache") != "0"; os.environ["MallocLargeCache"] = "0"
 if os.path.exists(PY) and os.path.realpath(sys.prefix) != os.path.realpath(f"{C}/.venv") and not (len(sys.argv) > 1 and sys.argv[1] in ("setup", "mlxworker")):
     os.execv(PY, [PY, os.path.abspath(__file__), *sys.argv[1:]])
+elif _again and __name__ == "__main__": os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), *sys.argv[1:]])
 os.environ.update(TORCH_HOME=f"{C}/torch", TOKENIZERS_PARALLELISM="false", PYTORCH_ENABLE_MPS_FALLBACK="1")
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 warnings.filterwarnings("ignore")

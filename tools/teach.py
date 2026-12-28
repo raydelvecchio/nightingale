@@ -11,7 +11,7 @@ Three kinds, named apart so each can grow:
                    Dry, exactly labelled, phrased as house is phrased. Lessons only: never written as a score, never played to anyone.
 A general or run clip is decided by its number alone (voice, words, melody, tempo, controls), a house clip by the clip it comes from, so `make` can be stopped and started: it only writes
 what is missing. `mix runs:600:100 house:100000:60 general:3000:0` is one job that gives each kind its turn (STEP new clips a round; 0: only when the kinds before it have nothing left).
-Every clip is listened to once (speech-to-text) and the share of its words that were understood is kept in the sidecar; a run or house clip under TEACH_FLOOR (0.6) is not written.
+Every clip is listened to once (speech-to-text) and the share of its words that were understood is kept in the sidecar; a run clip or house line under 0.7 is not written (TEACH_FLOOR).
 Progress is in teacher/progress.json beside the clips. The clips are temporary; data-record/teacher.jsonl keeps one line per clip (voice, score line, tempo, key, seed, settings, kind, the
 clip a house line came from), and `again` sings them from it. It keeps to two processor threads (NEURAL_THREADS) and one voice in memory, so it can run beside training."""
 import gc, hashlib, json, os, re, subprocess, sys, time
@@ -421,7 +421,7 @@ def houses(total, voices=None):
 
 
 DENS = [float(c) for c, w in (x.split(":") for x in os.environ.get("TEACH_RUNDENS", "14:2,12:1,0:1").split(",")) for _ in range(int(w))]  # the caps the run clips take in turn, "CAP:TIMES,..."
-FLOOR = float(os.environ.get("TEACH_FLOOR", .6))  # a run clip or a house line of which speech-to-text understood less than this share of the words is no lesson: it is not written
+FLOOR = {k: float(os.environ.get("TEACH_FLOOR", v)) for k, v in dict(runs=.7, house=.7).items()}  # a run clip or a house line of which speech-to-text understood less than this share of the words is no lesson: it is not written
 KEEP = float(os.environ.get("TEACH_RUNKEEP", .5))  # the share of a short note the vowel keeps in run clips (the singer's `keep`): under .5 the consonants take up to their real lengths and the vowel gives way
 SPEED = float(os.environ.get("TEACH_RUNSPEED", 1))  # under 1 the consonants of a run clip take more of each note (the singer's `speed`)
 CAP = float(os.environ.get("TEACH_RUNCAP", 0))  # the most sounds a second a run may ask for (0: whatever two sounds a sixteenth come to at the tempo)
@@ -474,7 +474,7 @@ def make(total, voices, plans=None, kind="general", limit=0, quiet=False, resume
         try: x, side = clip(P)
         except Exception as e: bad += 1; print(f"  {ident(P)} {P['spec']} not written: {repr(e)[:200]}", flush=True); continue
         h = neural.heard(x); side["teacher"]["words_heard"] = round(float(neural.match(P["text"], h)), 2); side["teacher"]["heard"] = h
-        if record and kind != "general" and side["teacher"]["words_heard"] < FLOOR:  # sung, listened to, not understood: left out, and remembered so it is not sung again
+        if record and side["teacher"]["words_heard"] < FLOOR.get(kind, 0):  # sung, listened to, not understood: left out, and remembered so it is not sung again
             with open(lof, "a") as r: r.write(json.dumps(dict(clip=ident(P), kind=kind, voice=P["spec"], bpm=P["bpm"], words_heard=side["teacher"]["words_heard"], made=time.strftime("%Y-%m-%d %H:%M"))) + "\n")
             out[ident(P)] = kind; extra["left_out_this_kind"] += 1; print(f"  {ident(P)} {P['spec']} left out: words {side['teacher']['words_heard']:.0%}", flush=True); continue
         os.makedirs(os.path.dirname(f), exist_ok=True); sf.write(f + ".wav", x, SR, subtype="PCM_16"); json.dump(side, open(f + ".json.tmp", "w")); os.replace(f + ".json.tmp", f + ".json")

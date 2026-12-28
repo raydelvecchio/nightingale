@@ -19,8 +19,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 C = f"{ROOT}/models/corpus"; PY = f"{C}/.venv/bin/python"
 THREADS = os.environ.get("CORPUS_THREADS", "3")
 for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS", "NUMEXPR_NUM_THREADS"): os.environ[k] = THREADS
+# macOS keeps large blocks of memory a process has freed inside the process (1.3 GB of a listener's 3.2 GB, measured 12-28 03:45 with vmmap). With
+# this setting they go back to the system at once. It is read when a process starts, so a job started without it starts itself once more with it.
+_again = os.environ.get("MallocLargeCache") != "0"; os.environ["MallocLargeCache"] = "0"
 if os.path.exists(PY) and os.path.realpath(sys.prefix) != os.path.realpath(f"{C}/.venv") and sys.argv[1:2] not in (["mlxhear"], ["mlxserve"]):
     os.execv(PY, [PY, os.path.abspath(__file__), *sys.argv[1:]])
+elif _again and __name__ == "__main__": os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), *sys.argv[1:]])
 os.environ.setdefault("HF_HUB_OFFLINE", "1"); os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 warnings.filterwarnings("ignore")
 try: os.nice(10) if __name__ == "__main__" else None
