@@ -86,9 +86,11 @@ Three kinds of note need no check and have a row so that `uncovered` stays hones
 
 A take rated inside a track cannot be measured as it is. `prove` reads `build/gate/evidence.json` (on this computer only), one line for each such take:
 
-    {"GROUP/NAME": {"voice": "build/gate/voice/FILE.wav", "song": "build/gate/song/NAME.song", "line": "hook"}}
+    {"GROUP/NAME": {"voice": "build/gate/voice/FILE.wav", "song": "build/gate/song/NAME.song", "line": "hook", "lead": 0, "alone": true}}
 
-`voice` is the voice alone as the studio made it, `song` the song as it was when the take was made, `line` the sung line's name. Thirteen takes have a line today. Copy the files into `build/gate/` when a take is rated: the studio overwrites a line's files the next time it is sung. Two of the four takes he called off key lost their voice files that way, so their notes are checked and their sound is not. Nine rated takes cannot be measured at all: one has no file, and eight were rated inside a track with no voice alone kept.
+`voice` is the voice alone as the studio made it, `song` the song as it was when the take was made, `line` the sung line's name. Two more fields are for a take that was rated as a file by itself and whose notes are known: `lead` is the number of beats in the file before the line's beat 0 when that is not the studio's four (the hook takes start at beat 0), and `alone` says no track played under it, so its notes are not read against one. Thirty-two takes have a line today: thirteen rated inside a track, eleven rated hook takes whose score is `scores/grid.txt` (written as one sung line in `build/gate/song/grid_hook*.song`), six takes of his line that are waiting for a rating, and two that were rated without a voice file kept.
+
+A take named in the evidence that has no rating yet is measured and listed by `prove CHECK` as "not rated yet", and counts for nothing. The moment it is rated it counts, with no step in between: its line is already there. Copy the files into `build/gate/` when a take is rated: the studio overwrites a line's files the next time it is sung. Two of the four takes he called off key lost their voice files that way, so their notes are checked and their sound is not. Nine rated takes cannot be measured at all: one has no file, and eight were rated inside a track with no voice alone kept.
 
 ## Adding a check
 
