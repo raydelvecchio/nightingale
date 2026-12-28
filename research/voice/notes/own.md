@@ -33,7 +33,7 @@ The retest set is on the listening page (the coordinator copied it at 04:46; wha
 | done 05:17 | Voices known from speech only at the 35,000 save: none passes | "People known from speech only" |
 | done 06:18 | The main run restarted from its 41,000 save with the teacher's word endings out of the lessons | "Word endings at depth 1" |
 | done 06:37 | Word endings: the measure mended (a frozen reference of people singing), the render key `endlift`, 6 dB of it in the pin's settings, the pair `endings ...` for the listener | "Word endings at depth 1" |
-| done 06:42 | Guidance and tone: no lower guidance meets the rule; the pair `sharp ...` for the listener; the rows at guidance 1.25 and 1 are running | "Guidance and tone" |
+| done 07:02 | Guidance and tone: no lower guidance meets the rule (measured at 2, 1.5, 1.25 and 1); the pair `sharp ...` for the listener | "Guidance and tone" |
 | queued, in this order | the lift on the 35,000 and 40,000 saves (`endings3e.log`); voices known from speech only at 37,000 (`speech-37000.log`); the amount of `even` (`swell-4.log`); the 44,000 save against the word-endings bar (`endings3f.log`; `keep_at.sh` keeps the copy) | `models/own/logs/queue.txt` |
 | at every 5,000 save | The run's own snapshot sings at the pin's settings and logs the grid, the sixteenths and the cast (ten voices). The pin moves when a save beats the pinned one on both the cast and the sixteenths, confirmed on three seeds, **and passes the word-endings bar**, with a `[pin]` line and the time | the pinned 30,000 save: grid words 79%, sixteenths 67% dense and 59% light, cast words 93%, 6 of 10 taken for their own singer. The 35,000 and 40,000 saves beat it on the cast and the sixteenths (40,000: 9 of 10 taken, sixteenths 68% and 75%) and fail the word-endings bar, so the pin stays |
 | when the library's first pass ends (about 07:05) | The performance run resumes (paused at 38,000) with the house clips; `models/own/src/resume_pitch.sh` is armed and logs it | command under "Known problems" |
@@ -352,11 +352,12 @@ The 05:03 snapshot read the grid's vowels at contrast +1.7 standard deviations o
 | --- | --- | --- | --- | --- | --- |
 | 2 (the pin) | 79%; +1.7, +0.7, +0.1 | -3.6 dB (-1.0 sd), -1.0 dB (-0.2 sd) | 91%; 0.750; 8 of 8 | +1.0, -0.7, +1.0 | -7.2 dB (-1.3 sd), -0.5 dB |
 | 1.5 | 78%; +1.5, +0.6, 0.0 | -3.6 dB (-1.0 sd), -1.6 dB (-0.2 sd) | 82%; 0.743; 7 of 8 | +0.6, -0.6, +0.6 | -6.2 dB (-1.1 sd), -0.5 dB |
-| 1.25, 1 | being measured (`sharp-tone-2.log`); on the grid over three seeds, guidance 1 reads words 71% and contrast +0.8 (`endings3.log`) | | | | |
+| 1.25 | 80%; +1.4, +0.6, -0.2 | -3.4 dB (-1.0 sd), -2.0 dB (-0.3 sd) | 83%; 0.734; 7 of 8 | +0.4, -0.4, +0.4 | -5.3 dB (-0.9 sd), -0.8 dB |
+| 1 (no guidance) | 78%; +1.0, +0.5, -0.5 | -3.1 dB (-0.9 sd), -2.6 dB (-0.3 sd) | 70%; 0.716; 7 of 8 | -0.1, -0.3, 0.0 | -4.1 dB (-0.6 sd), -1.4 dB |
 
 1. **Nothing is hot at the top.** Above 8 kHz the vowels have 4 to 7 dB less than the real recordings and the s sounds are within 0.2 standard deviations of real: by measure there is no fizz or hiss from guidance.
 2. **The contrast comes mostly from depth 1, not from guidance.** On the grid over three seeds (`endings3*.log`): depth 0.3 without guidance -0.4; depth 1 without guidance +0.8 to +1.0; depth 1 with guidance 2 +1.6. Stopping guidance before the end of the path (`sharpto=.6`) does not lower it (+1.9 against +2.0 at 35,000).
-3. **No lower guidance meets the rule** (contrast inside one standard deviation with likeness within 0.02 and the words holding). At 1.5 the grid's contrast is still +1.5 and the cast loses 9 points of words (the Italian soprano 72%, the tenor 81%); without guidance the grid's words fall to 71 to 74%. The pin's guidance stays 2.
+3. **No lower guidance meets the rule** (contrast inside one standard deviation with likeness within 0.02 and the words holding). On the grid the contrast only reaches +1.0 with no guidance at all, and the cast pays for every step down: words 91%, 82%, 83%, 70% and likeness 0.750, 0.743, 0.734, 0.716 at guidance 2, 1.5, 1.25, 1 (the Italian soprano keeps 44% of her words without guidance). On the cast the contrast at guidance 2 is +1.0 already; it is the grid's two altos that read high. The pin's guidance stays 2.
 4. For his ear, since only that settles it: `sharp IT-Soprano-1 hook at guidance 2` and `... at guidance 1.5` in `sounds/retest/` (contrast +1.9 against +1.6; words 100% and 0.81 like the singer, both).
 
 ## Fast lines: sixteenths (measured and acted on 12-28 02:20 to 02:50)
