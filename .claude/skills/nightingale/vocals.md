@@ -52,19 +52,25 @@ The line is now text in the song (the **sing** paragraph of GUIDE.md has every s
 
 Everything the person has said about a sung voice is a check that runs on every line the studio sings or chants, on every render that changes a line or what the song plays under it. The tool fixes what it can by itself and says what it changed; what is left is printed with `!`. Fix those before they hear the line, or tell them what is wrong first.
 
+**The gate.** Every sung or chanted line goes through `tools/ear.py gate` before the person hears it: after the singing, after a re-recording and after the vocal chain. Fix every `!` first; [critique.md](critique.md) says what each one means and what to do. A `!` marked "a warning" and a `note` do not stop a line, but read them.
+
+The checks the line writer adds to the gate's:
+
 | The `!` says | They said | What the tool did, and what to do |
 | --- | --- | --- |
 | `'shake' F4 over a bass E, a semitone apart` (or a tritone, or outside the key, or held outside the key's five main notes) | "the key is horribly mismatched" | A line the tool wrote is rewritten by itself. For a line edited by hand, take the note it offers, or run `tools/steer.py check songs/NAME.song --fix`. |
 | `phrase 1 has no hook's contour` | "super robotic", "sounds autotuned" on lines that sat on one note | Change the notes so the phrase moves, or write `feel=chant` on the line if one note is meant. |
 | `'left' is sung 80 cents sharp of its written note` | the same key complaint | The tool already searched the singer's tuning. Change that note or the ones around it: the singer leans away from it there. |
 | `the re-recording as m1 is not used` / `failed the check above` | "his voice sounds like it's cracking" | The line plays in the singer's own voice. Pick a singer whose range holds the line, or leave `as=` out. |
-| `choppy`, `word endings missing`, `music or another voice in the file`, `spoken, not sung` (from the gate, `tools/ear.py gate`) | "hella choppy", "skipping", "just spoken" | The line was sung again as another performance, twice at most. If it still fails: other words, other notes, or another voice. |
-| `the person has not rated the voice ...` / `robotic` | no voice may sound like AI | Singing again cannot fix it. Put a take on the auditions page and let them rate it before it goes in a track. |
+| `off the beat` | (nobody has said it of a sung line yet: a warning) | `seed=2` on the line for another performance, or longer notes. |
 | `the voice in front pokes out of the track` / `is duller than the track` / `has no top` / `will be drowned out` (the `front` line of a render) | "the singing seems to be much lower quality than the background track itself", "lyrics get drowned out" | Keep the vocal chain on (no `dry=1`), then move the track's `level` a step. |
-| `(a warning: this check is not proven on rated takes yet)` | | It blocks nothing. Mention it if they complain about that take. |
-| `! not played` | | A line still failed. Nothing is played until you fix it or have told them. |
+| `! not played` | | A line still failed a proven check. Nothing is played until you fix it or have told them. |
 
 The limits behind these are measured on the takes they rated, and are in the code beside each check. Passing every check does not make a voice good: only the person's rating does.
+
+**When the person names a fault in a voice**, fixing the take is half the job. Run `.venv/bin/python tools/ear.py uncovered`: it must list none. If their note is listed, give it a row in `tools/ear.py`, set its limit with `ear.py prove CHECK`, and write it up in `research/voice/notes/gate.md`.
+
+**To put a line of a song on the auditions page**, use `./nightingale audition line GROUP "Title" [NAME] --line "what changed since the last take"` after a render. It cuts the line as it plays in the track, names the voice and the `as=` singer in the take's line ("tiger as m1"), and keeps the voice alone and the song as it was in `build/gate/` with a line in `build/gate/evidence.json`. Both matter: the gate reads from the ratings which voices the person has rated 4 or more and finds them by name, and it can only learn from a take rated inside a track if it has the voice alone (the studio overwrites a line's files the next time it is sung). A take added by hand with `audition add` needs the same two things done by hand: the voice named in its title or line, and `{"GROUP/NAME": {"voice": FILE, "song": SONG, "line": NAME}}` added to the evidence file.
 
 ## A chanted line
 

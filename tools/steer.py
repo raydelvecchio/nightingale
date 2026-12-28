@@ -3,11 +3,16 @@ steer.py say "WORDS" [--who "a deep man, warm"] [--engine neural|own] [--song SO
                                                             ask in words, get a line a singer can sing: rhythm on the grid, notes in the key, a voice cast from the description; --sing sings and checks it. The singer is the neural one (DiffSinger voices, rated 4) unless --engine own
                                                             (the research model, stopped on 28 Dec: research/voice/tools/own.py, which may be absent; nothing else here needs it);
                                                             what `study` learned is used by itself (and learned again when the labels have grown); --rules writes by rule alone
-steer.py line SONG.song "WORDS" [--who "a deep man"] [--voice tiger] [--as f1] [--at SECTION | --bar N] [--name NAME] [--level -9] [--bars 2] [--feel chant|sung] [--seed N] [--once]
+steer.py line SONG.song "WORDS" [--who "a deep man"] [--voice tiger] [--as f1] [--at SECTION | --bar N] [--name NAME] [--level -9] [--bars 2] [--feel chant|robot|sung] [--seed N] [--once]
                                                             the same line written INTO a song, as `./nightingale sing` does: a `sing NAME voice=V [as=SINGER] | @BEAT word:NOTE:BEATS ...` statement,
-                                                            a vox track in front and a pattern in the section; the same name again replaces the line and keeps its place. Nothing is sung here
-steer.py lines SONG.song OUTDIR [--draft]                   what a render runs first: sings every `sing` statement that changed (all in one call of the neural singer, once, tight=0) into
-                                                            OUTDIR/NAME.wav and re-records the ones with as=SINGER in that real singer's voice; prints the seconds of each step
+                                                            a vox track in front and a pattern in the section; the same name again replaces the line and keeps its place. Nothing is sung here.
+                                                            The notes agree with the bass and chords where the line plays and move like a hook; --spoken [--repeat 4] writes a `chant NAME | words` statement instead
+steer.py lines SONG.song OUTDIR [--draft]                   what a render runs first: sings every `sing` statement that changed (all in one call of the neural singer, once, in its own pitch style) into
+                                                            OUTDIR/NAME.wav, re-records the ones with as=SINGER in that real singer's voice, makes every changed `chant` statement (research/voice/tools/chant.py),
+                                                            sends each through the vocal chain and through the gate (tools/ear.py) after every step; prints the seconds of each step, a `!` for every fault
+                                                            and `held NAME` for a line that is not ready to be played
+steer.py check SONG.song [--line NAME] [--fix]              every sung note against what the song plays under it: one `!` line for each note that clashes, exit 1 when any; --fix writes the nearest notes that agree
+steer.py placed SONG.song [NAME]                            where a line plays and how it was made (for `./nightingale audition line`)
 steer.py cast "a low husky man"                             only the casting for the own model (research): which singer and settings, what is honoured, approximated or not possible yet
 steer.py study [LABELS]                                     learn how the listener's records place syllables and move between notes (counts only, never a line or a word of a record), from
                                                             TEMPORARY/steer/labels/library.jsonl; says how many clips each count rests on; safe to run again as the file grows
@@ -1740,8 +1745,9 @@ TUNE = .2  # how much of the singer's tuning control (tune) a line gets unless i
 # syllable such as 'shake' or 'left', so at its usual amount (1) the vowel itself comes out two or three semitones sharp (his sentence: 8 of 20 vowels more than 50 cents off,
 # 'left' 289; the hook rated 5: 2 of 11, 238 and 235); with none the singer's own intonation is flat on high notes (4 of 20 beyond 50). At 0.2 all 20 of his sentence sit within
 # 30 cents and the rated hook's worst is 60. It moves whole notes by a smooth amount and leaves the pitch style (slides, vibrato) as it is: it is not the flat effect
-OFFCENTS = 50.  # a stressed or held vowel sung further than this from its written note is sung again as another performance (TRIES at most), the best is kept, and what is still off gets a `!`
-TRIES = 3
+LATE_MS, SPREAD_MS = 30, 35  # a sung line whose vowels open further from the beat than this on average, or more scattered, gets a `!`. Lines sung so far measure -18 to -3 ms and 11 to 21; the
+# person has not called a sung line off the beat yet, so this is a warning and not a proven limit (the gate has no beat check: this is the one)
+OFFCENTS = 50.  # a stressed or held vowel sung further than this from its written note starts the search for the tuning amount (sung with none and with all of it, then at the amount the two predict); the best is kept, and what is still off gets a `!`
 CHAIN = "lead tone=auto,air:8"  # the vocal chain every sung line goes through unless it says dry=1 or chain=NAME: the booth's `lead` (rumble out, de-ess, level, tone toward a finished lead, a little
 # warmth, a plate and a quarter-note delay under the voice: the chain of the chanted hook he rated 4 in the house drop) with 8 dB of air from 10 kHz, because the singer's own top measures
 # 12 dB under a released lead's (-31 dB of the voice above 8 kHz, against -17 to -19)
@@ -1982,15 +1988,15 @@ def sung(song_path, outdir, draft=False):
                 for y in s: y["edges"] = [BARLEAD + warp(e) for e in y["edges"]]
                 rows.append(Score.text(dict(syl=s, note="")) + "  # " + " ".join(f"{k}={v}" for k, v in c.items()))
         open(sc, "w").write("\n".join(rows) + "\n"); t0 = time.time(); said = sing("neural", sc)
-        if quiet: said = "\n".join(l for l in said.splitlines() if l.startswith("!"))
-        if only: said = "\n".join(l for l in said.splitlines() if not re.match(rf"(! )?{st}/\w+__0\b", l))
         for ln in todo:
             x, sr = sf.read(f"{ROOT}/sounds/{st}/{ln['name']}-v1-1.wav", dtype="float32"); x = x.mean(1) if x.ndim > 1 else x
             sf.write(f"{outdir}/{ln['name']}.sung.wav", x, sr, subtype="PCM_24"); open(f"{outdir}/{ln['name']}.sung.txt", "w").write(ln["stamp"])
         shutil.rmtree(f"{ROOT}/sounds/{st}", ignore_errors=True)
         for l in said.splitlines():
             m = re.match(rf"{st}/(\w+): .*?([\d.]+) s to sing ([\d.]+) s; (.*)", l)
-            if m: print(f"sung    {m[1]}: {m[3]} s of singing in {m[2]} s; {m[4]}")
+            v = re.search(r"vowels start ([+-]?\d+) ms from the beat, spread (\d+) ms", l)
+            if m and v: beat[m[1]] = (int(v[1]), int(v[2]))
+            if m and not quiet: print(f"sung    {m[1]}: {m[3]} s of singing in {m[2]} s; {m[4]}")
             elif l.startswith("!"): print(l.replace(f"{st}/", ""))
         return time.time() - t0
 
@@ -2022,6 +2028,8 @@ def sung(song_path, outdir, draft=False):
         if ln["who"]: print(f"! {ln['name']}: the person has not rated this described voice. The spoken hook they rated 4 used the studio's own description (leave who= out): put a take on the auditions page before it goes in a track")
         chanted(ln, song_path, outdir, G); ln["stamp"] = stamp(ln); open(f"{outdir}/{ln['name']}.sung.txt", "w").write(ln["stamp"])
     for ln in L: ln["bad"] = []
+    for sg in {ln["as_"] for ln in L if ln["as_"] and os.path.exists(f"{ROOT}/singers/{ln['as_']}.wav")}: asrange(sg)  # build/revoiced/ranges.json: the gate reads each singer's range there too
+    beat = {}  # where each new performance's vowels open against the beat (the singer measures it after singing): mean and spread in ms
     if [ln for ln in stale if ln["kind"] == "sung"]:
         # The singer's own pitch style is kept (every take rated 4 or 5 has it), with the tuning control at TUNE. Each stressed and held syllable of a new performance is then
         # measured against its note; when one is more than OFFCENTS off, the line is sung with no tuning and with all of it in one more call, the amount in between that puts the
@@ -2038,7 +2046,7 @@ def sung(song_path, outdir, draft=False):
                 cost = lambda c: (sum(abs(v) > OFFCENTS for v in c), round(max([abs(v) for v in c] or [0.]) / 10)); t_ = min((k / 10 for k in range(11)), key=lambda t: (cost(est(t)), abs(t - TUNE)))
                 if t_ not in P: perform([with_(ln, t_, "__t")], quiet=True); P[t_] = (off(ln, f"{outdir}/{nm}__t.sung.wav"), f"{outdir}/{nm}__t.sung.wav")
                 t_ = min(P, key=lambda k: (len(P[k][0]["far"]), worst(P[k][0]))); m2, f2 = P[t_]
-                if f2 != src: shutil.copyfile(f2, src)
+                if f2 != src: shutil.copyfile(f2, src); beat[nm] = beat.get(os.path.basename(f2)[:-9], beat.get(nm))
                 print(f"sung    {nm} {len(P) - 1} more times in {time.time() - t0:.1f} s to find the tuning: at {num(t_)} of the singer's usual amount its stressed and held syllables sit within {worst(m2):.0f} cents of their notes (at {num(TUNE)} the furthest, '{max(zip(m['cents'], m['words'], m['strong']), key=lambda q: abs(q[0]) * q[2])[1]}', was {worst(m):.0f} off; with none {worst(P[0.][0]):.0f}, with all of it {worst(P[1.][0]):.0f})"); m = m2
                 for f in glob.glob(f"{outdir}/{nm}__*.sung.*"): os.remove(f)
             rows = passes(ln, src, "", quiet=True); redo = False
@@ -2050,6 +2058,7 @@ def sung(song_path, outdir, draft=False):
             os.path.exists(src[:-4] + ".first.wav") and os.remove(src[:-4] + ".first.wav")
             if m and redo: m = off(ln)
             for w, v in (m["far"] if m else []): print(f"! {nm}: '{w}' is sung {abs(v):.0f} cents {'sharp' if v > 0 else 'flat'} of its written note at the best tuning found: the singer leans away from this note here. Change the note or the ones around it")
+            if nm in beat and beat[nm] and (abs(beat[nm][0]) > LATE_MS or beat[nm][1] > SPREAD_MS): print(f"! {nm}: off the beat: its vowels open {beat[nm][0]:+d} ms from the beat on average, spread {beat[nm][1]} ms (lines that sat well: within {LATE_MS} and {SPREAD_MS}). Try seed=2 on the line, or longer notes (a warning: no rated take sets this limit yet)")
             ln["bad"] = [r for r in passes(ln, src, "as sung") if r["proven"]]
     for ln in stale:
         if ln["kind"] == "spoken": ln["bad"] = [r for r in passes(ln, f"{outdir}/{ln['name']}.sung.wav", "as spoken") if r["proven"]]
@@ -2077,6 +2086,7 @@ def sung(song_path, outdir, draft=False):
                 x, sr = sf.read(keep, dtype="float32"); x = x.mean(1) if x.ndim > 1 else x; n0 = sf.info(src).frames; rv = f"{outdir}/{nm}.as.wav"; sf.write(rv, np.pad(x, (0, max(0, n0 - len(x))))[:n0], sr, subtype="PCM_24")
                 if new(passes(ln, rv, f"re-recorded as {ln['as_']}"), first): print(f"! {nm}: the re-recording as {ln['as_']} failed the check above, which the singer's own voice passes, so the line plays in the singer's own voice. Leave as= out, or try another singer")
                 else: src = rv
+        dryf = src; used = ""
         if not ln["dry"]:
             spec = ln["chain"] or (CHAIN if ln["kind"] == "sung" else CHAINS); top0, pres0 = balance(src)
             for k, sp in enumerate([spec, spec + " space=off"]):  # the chain; if the gate fails what it made, once more without its room
@@ -2084,11 +2094,12 @@ def sung(song_path, outdir, draft=False):
                 if not ln["chain"] and pres1 > PRES[0] and "tone=auto," in sp:  # too much 2-8 kHz for a lead: the same chain with that much less presence
                     cut = min(6., round(pres1 - PRES[1], 1)); sp = sp.replace("tone=auto,", f"tone=auto,presence:{num(-cut)},"); out, d2, kept = chained(src, sp, bpm); dt += d2; top1, pres1 = balance(out)
                 print(f"chain   {nm}: through the vocal chain ({'lead, with air' if sp == CHAIN else sp}) in {dt:.1f} s" + (", taken from what was kept" if kept else "") + f"; above 8 kHz {top0:+.0f} -> {top1:+.0f} dB of the voice (released leads: -17 to -19), 2-8 kHz {pres0:+.0f} -> {pres1:+.0f} (-9 to -11)")
-                if not new(passes(ln, out, "after the vocal chain" + (" without its room" if k else "")), first): src = out; break
+                if not new(passes(ln, out, "after the vocal chain" + (" without its room" if k else "")), first): src = out; used = sp; break
                 if k: print(f"! {nm}: the vocal chain's result failed the check above twice, so the line plays without the chain (as dry=1)")
         if bad: held.append(nm)
         x, sr = sf.read(src, dtype="float32", always_2d=True); n0 = sf.info(f"{outdir}/{nm}.sung.wav").frames; x = np.pad(x, ((0, max(0, n0 - len(x))), (0, 0)))
         sf.write(wav, x if x.shape[1] > 1 and np.abs(x[:, 0] - x[:, 1]).max() > 1e-7 else x[:, 0], sr, subtype="PCM_24"); open(f"{outdir}/{nm}.lead", "w").write(str(int(round(BARLEAD * b * sr)))); open(f"{outdir}/{nm}.txt", "w").write("draft" if nm in pending else tag)
+        json.dump(dict(kind=ln["kind"], voice=ln["voice"] or "chant", singer=ln["as_"] if dryf.endswith(".as.wav") else "", dry=os.path.basename(dryf), chain=used), open(f"{outdir}/{nm}.how", "w"))  # how this line was made: read by `steer.py placed`, for the auditions page and the gate's evidence
     F = clashes(song_path)
     for f in F: print(f"! {f['line']}: '{f['word']}' {f['says']}" + (f". {' or '.join(f['better'])} agrees there" if f["better"] else ""))
     if F: print(f"! {len(F)} sung note{'s' * (len(F) != 1)} do{'es' * (len(F) == 1)} not agree with the track (the key): change them in the song, or let the tool do it: tools/steer.py check {rel(song_path)} --fix")
@@ -2272,6 +2283,15 @@ def main(a):
     elif c == "say" and pos: say(pos[0], o.get("who") or "", find(o["song"], ("songs", "starters")) if o.get("song") else None, o.get("bar"), o.get("bpm"), o.get("key"), int(o.get("bars", 2)), o.get("feel") if o.get("feel") is not True else None, int(o.get("seed", 1)), int(o.get("takes", 3)), bool(o.get("sing")), o.get("out"), bool(o.get("once")), bool(o.get("rules")), o.get("engine", "neural"), o.get("voice"))
     elif c == "line" and len(pos) >= 2: line(find(pos[0], ("songs",)), pos[1], o.get("who") or "", o.get("as"), o.get("at"), o.get("bar"), o.get("name"), o.get("level"), o.get("voice"), int(o.get("bars", 2)), o.get("feel") if o.get("feel") is not True else None, int(o.get("seed", 1)), bool(o.get("once")), bool(o.get("rules")), bool(o.get("spoken")), o.get("repeat"))
     elif c == "lines" and len(pos) >= 2: sung(pos[0], pos[1], bool(o.get("draft")))
+    elif c == "placed" and pos:  # for `./nightingale audition line`: NAME, first bar, bars it lasts, seconds a bar, who sings ("tiger as m1"), and the voice alone as it was made (tab-separated)
+        import json
+        sp_ = find(pos[0], ("songs",)); G = song(sp_); L = sunglines(sp_) + chantlines(sp_); ln = next((l for l in L if l["name"] == pos[1]), None) if len(pos) > 1 else (L[0] if L else None)
+        if not ln: raise ValueError(f"no sung or chanted line{' called ' + pos[1] if len(pos) > 1 else ''} in {rel(sp_)}")
+        at = placed(G, ln["name"]); vd = f"{ROOT}/build/{setname(sp_)}/vox"; hw = json.load(open(f"{vd}/{ln['name']}.how")) if os.path.exists(f"{vd}/{ln['name']}.how") else dict(dry=f"{ln['name']}.sung.wav") if os.path.exists(f"{vd}/{ln['name']}.sung.wav") else {}
+        if not at or not hw: raise ValueError(f"'{ln['name']}' is in no section yet, or was never rendered: render first")
+        bars = max(1, math.ceil(max(y["edges"][-1] for s_ in ln["syl"] for y in s_) / 4)) if ln["kind"] == "sung" else ln["repeat"] * chantnotes(G, ln, sp_)["bars"]
+        who = (ln["voice"] + (f" as {hw['singer']}" if hw.get("singer") else "")) if ln["kind"] == "sung" else "the chanted line's described voice"
+        print("\t".join([ln["name"], str(at[0][2] + at[0][4]), str(bars), num(240 / G["bpm"]), who, f"{vd}/{hw['dry']}"]))
     elif c == "cast" and pos:
         w = cast(pos[0]); print(f"{w['what']} ({w['singer']}), who sings {note(round(w['range'][0]))} to {note(round(w['range'][1]))}; model at step {w['step']}\n  voice who {w['voice']}")
         for h, rows in (("  honoured     ", w["ok"]), ("  approximated ", w["near"]), ("! cannot yet    ", w["no"])):

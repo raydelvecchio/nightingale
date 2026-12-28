@@ -42,7 +42,7 @@ Nightingale is a toolkit you operate to produce electronic music with a person l
 | `tools/forge.py` | builds, varies and measures recipes |
 | `tools/sounds.py` | free recorded sounds and instruments, chopping, adding files |
 | `tools/voice.py`, `tools/people.py` | recordings: words, timing, cutting; finding real speakers |
-| `tools/steer.py`, `tools/neural.py`, `tools/skin.py` | sung lines: `./nightingale sing` and the `sing` statement of a song. `steer.py` writes words to the song's tempo and key and has every changed line sung before a render, `neural.py` is the singer, `skin.py` re-records a take in a real singer's voice (`as=`) |
+| `tools/steer.py`, `tools/neural.py`, `tools/skin.py` | sung and chanted lines: `./nightingale sing` and the `sing` and `chant` statements of a song. `steer.py` writes words to the song's tempo and onto notes that agree with what plays under them, has every changed line sung, sent through the vocal chain and checked before a render, and answers `steer.py check SONG.song` (a line's notes against the track); `neural.py` is the singer, `skin.py` re-records a take in a real singer's voice (`as=`) |
 | `tools/vocal.py`, `tools/phones.py` | the score format for sung words and notes (`word:NOTE:BEATS`), and the speech sounds of each word. Every singer reads them |
 | `tools/ear.py` | the gate every sung or chanted line passes before it is heard: one check for each fault the person has named, each limit proven on the takes they rated (`ear.py gate`, `prove`, `uncovered`). Also scores any sung voice against real singers (`./nightingale vocal check`) |
 | `tools/booth.py` | the vocal booth: de-ess, level, tone, doubles, reverb, delay, ad-lib effects |

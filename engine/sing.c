@@ -47,7 +47,7 @@ static float (*volatile expf_)(float) = expf, (*volatile logf_)(float) = logf;
 #define logf logf_
 
 #define SR 44100
-#define NC 20
+#define NC 21
 typedef unsigned char uc;
 typedef uint64_t u64;
 static char ROOT[900], SVS[1000], ERR[2100], AT[1300];  // AT: which line of which score is being read, for the message when it is wrong
@@ -303,11 +303,11 @@ static float *floats(Sess *s, OrtValue **out, const char *name, int64_t *n) {  /
 static const char *SYM[NSYM] = {"SP", "AP", "AX", "IY", "IH", "EH", "AE", "AA", "AO", "UH", "UW", "AH", "ER", "EY", "AY", "OW", "AW", "OY", "P", "B", "T", "D", "K", "G", "CH", "JH",
                                 "F", "V", "TH", "DH", "S", "Z", "SH", "ZH", "HH", "M", "N", "NG", "L", "R", "W", "Y"};  // silence, breath, the weak 'uh', 15 vowels, 8 stops, 8 hisses, h, 3 nasals, 4 glides
 enum { SP, AP, AX, AH = 11, P_ = 18, T_ = 20, K_ = 22, S_ = 30, HH = 34, M_ = 35, N_ = 36, L_ = 38, R_ = 39, W_ = 40, Y_ = 41 };
-static const char *CN[NC] = {"gender", "breath", "tension", "energy", "voicing", "speed", "keep", "expr", "tune", "vib", "air", "steps", "depth", "key", "cfg", "push", "tight", "draft", "life", "rate"};
-static const double CD[NC] = {0, 0, 0, 0, 0, 1, .5, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 5.4};
-enum { GENDER, BREATH, TENSION, ENERGY, VOICING, SPEED, KEEPS, EXPR, TUNE, VIB, AIR, STEPS, DEPTH, KEY, CFG, PUSH, TIGHT, DRAFT, LIFE, RATE };
+static const char *CN[NC] = {"gender", "breath", "tension", "energy", "voicing", "speed", "keep", "expr", "tune", "vib", "air", "steps", "depth", "key", "cfg", "push", "tight", "draft", "life", "rate", "near"};
+static const double CD[NC] = {0, 0, 0, 0, 0, 1, .5, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 5.4, 0};
+enum { GENDER, BREATH, TENSION, ENERGY, VOICING, SPEED, KEEPS, EXPR, TUNE, VIB, AIR, STEPS, DEPTH, KEY, CFG, PUSH, TIGHT, DRAFT, LIFE, RATE, NEAR };
 static const char *VAR[4] = {"energy", "breathiness", "voicing", "tension"};
-typedef struct { double v[NC]; char has[NC], pitch[64], body[48], hasp, hasb; } Ctl;  // the controls of tools/neural.py's docstring; has: which were said
+typedef struct { double v[NC]; char has[NC], pitch[64], body[48], hasp, hasb, vowel; } Ctl;  // the controls of tools/neural.py's docstring; has: which were said; vowel: tune was given by its name
 typedef struct { int on, lang, tok[NSYM], nspk, loaded, loadedl; char dir[400], ling[200], model[200], spk[24][64], emb[24][500]; Sess *sl, *sm; Model m, ml; } Stage;
 typedef struct Voice {
     char name[64], lend[64], col[24][64], melbase[8], vdir[500], vmodel[200], vbase[8]; double hop, lim, lo, hi, fmin, fmax, depth, used; int span, ncol, predict[4], use[4], vsr, nfile, vnoisy, vloaded, nogpu, job;
@@ -496,11 +496,13 @@ static void defaults(Ctl *c) { memset(c, 0, sizeof *c); memcpy(c->v, CD, sizeof 
 static int setctl(Ctl *c, const char *k, const char *v) {  // one key=value. 0: not a control
     if (!strcmp(k, "pitch")) { snprintf(c->pitch, sizeof c->pitch, "%s", v); c->hasp = 1; return 1; }
     if (!strcmp(k, "body")) { snprintf(c->body, sizeof c->body, "%s", v); c->hasb = 1; return 1; }
+    if (!strcmp(k, "tune")) { c->vowel = !strcmp(v, "vowel"); c->v[TUNE] = c->vowel ? 1 : num(v); c->has[TUNE] = 1; return 1; }
     for (int i = 0; i < NC; i++) if (!strcmp(k, CN[i])) { c->v[i] = num(v); c->has[i] = 1; return 1; }
     return 0;
 }
+static void settle(Ctl *c) { if (c->vowel) { c->vowel = 0; c->v[TUNE] = 0; if (!c->v[NEAR]) c->v[NEAR] = 35; } }  // tune=vowel is short for tune=0 near=35 (or the near that was given)
 static void over(Ctl *a, const Ctl *b) {  // what b says is laid over a
-    for (int i = 0; i < NC; i++) if (b->has[i]) { a->v[i] = b->v[i]; a->has[i] = 1; }
+    for (int i = 0; i < NC; i++) if (b->has[i]) { a->v[i] = b->v[i]; a->has[i] = 1; if (i == TUNE) a->vowel = b->vowel; }
     if (b->hasp) { strcpy(a->pitch, b->pitch); a->hasp = 1; }
     if (b->hasb) { strcpy(a->body, b->body); a->hasb = 1; }
 }
@@ -710,7 +712,7 @@ static void took(const char *what, double *t) { double n = now(); if (TIMES) fpr
 static void perform(const Syl *syl, int n, const char *spec, long long sd, double lead, double tail, const Ctl *ctl, int sketch, Sung *R) {
     // One singer, one phrase. The audio starts `lead` seconds before the first beat, so the breath and the first consonant fit. sketch: only the pitch is wanted (a voice lending its pitch to another)
     char nm[200]; snprintf(nm, sizeof nm, "%s", spec); char *col = strchr(nm, '/'), *sv; if (col) *col++ = 0;
-    Voice *b = voice(nm); Mix mix[8]; int nmix = 0; Ctl C = *ctl; double hop = b->hop, shift = C.v[KEY], tm = now();
+    Voice *b = voice(nm); Mix mix[8]; int nmix = 0; Ctl C = *ctl; settle(&C); double hop = b->hop, shift = C.v[KEY], tm = now();
     for (char *c = col ? strtok_r(col, "+", &sv) : 0; c && nmix < 8; c = strtok_r(0, "+", &sv)) {
         char *w = strchr(c, ':'); int found = 0; if (w) *w++ = 0;
         for (int i = 0; i < b->ncol; i++) if (strcasestr(b->col[i], c)) found = 1;
@@ -791,7 +793,7 @@ static void perform(const Syl *syl, int n, const char *spec, long long sd, doubl
     lender(b, &C);
     if (strcmp(C.pitch, "model") && strcmp(C.pitch, "notes") && !installed(C.pitch)) die("pitch is model, notes or an installed voice, not '%s'", C.pitch);
     if (strcmp(C.pitch, "model") && strcmp(C.pitch, "notes") && strcmp(C.pitch, b->name) && installed(C.pitch)) {  // another voice's pitch model draws it
-        static const int pass[7] = {EXPR, TUNE, VIB, AIR, STEPS, DRAFT, KEY}; Ctl S; Sung q; defaults(&S); for (int k = 0; k < 7; k++) S.v[pass[k]] = ctl->v[pass[k]];
+        static const int pass[7] = {EXPR, TUNE, VIB, AIR, STEPS, DRAFT, KEY}; Ctl S; Sung q; defaults(&S); for (int k = 0; k < 7; k++) S.v[pass[k]] = C.v[pass[k]];  // C, not ctl: tune=vowel has become its number by now, and the lender never moves vowels itself
         perform(syl, n, C.pitch, sd, lead, tail, &S, 1, &q); b = voice(nm); double *xp = get(q.N * 8); got = get(N * 8);
         for (int i = 0; i < q.N; i++) xp[i] = i * q.hop / hop;
         for (int i = 0; i < N; i++) got[i] = interp(i, xp, q.pit, q.N);
@@ -822,6 +824,28 @@ static void perform(const Syl *syl, int n, const char *spec, long long sd, doubl
         if (C.v[VIB] != 1) { double *sl_ = gauss(pit, N, .09 / hop); for (int i = 0; i < N; i++) pit[i] = sl_[i] + (pit[i] - sl_[i]) * C.v[VIB]; }
     }
     Live L; int live = C.v[LIFE] > 0; if (live) { L = alive(pit, N, nmidi, nd, nrest, K, hop, C.v[LIFE], C.v[RATE], sd); pit = L.pit; }
+    // ---- vowels on their notes (near): the ear takes a syllable's pitch from the steady part of its vowel, the calmest half of it. Where the middle of that sits further than `near` cents
+    // from the written note, the note's whole curve is moved by the difference and joined smoothly to its neighbours; every other note stays as it was drawn. Looked at three times at most,
+    // because a large move reaches a little into the notes beside it
+    if (C.v[NEAR] > 0) {
+        char *isv = get(N + 1);
+        for (int q = 0, i = 0; q < ng; i += G[q].n, q++) if (!G[q].rest) for (int z = edge[q]; z < edge[q] + (int)dur[i] && z < N; z++) isv[z] = 1;  // a group that is sung starts with its vowel
+        for (int pass = 0; pass < 3; pass++) {
+            double *base = get(N * 8); int any = 0;
+            for (int k = 0, a = 0; k < K; k++) {
+                int d = (int)nd[k], s = a, v0 = 0, nv = 0; a += d;
+                while (v0 < d && !isv[s + v0]) v0++;
+                while (v0 + nv < d && isv[s + v0 + nv]) nv++;  // the vowel's frames inside this note
+                if (nrest[k] || nv < 3) continue;
+                const double *x = pit + s + v0; int w = (nv + 1) / 2 < 3 ? 3 : (nv + 1) / 2, best = 0; double br = 0;
+                for (int q = 0; q + w <= nv; q++) { double lo = x[q], hi = x[q]; for (int z = 1; z < w; z++) { if (x[q + z] < lo) lo = x[q + z]; if (x[q + z] > hi) hi = x[q + z]; } if (!q || hi - lo < br) { br = hi - lo; best = q; } }
+                double off = median(x + best, w) - nmidi[k];
+                if (fabs(off) * 100 > C.v[NEAR]) for (int z = s; z < s + d && z < N; z++) { base[z] = off; any |= off != 0; }
+            }
+            if (!any) break;
+            base = gauss(base, N, .03 / hop); double *p2 = get(N * 8); for (int i = 0; i < N; i++) p2[i] = pit[i] - base[i]; pit = p2;
+        }
+    }
     double *f0 = get(N * 8); for (int i = 0; i < N; i++) f0[i] = 440 * pow(2, (pit[i] - 69) / 12);
     R->pit = pit; R->hop = hop; R->N = N; R->x = 0; R->n = 0; if (sketch) return;
     // ---- breath, effort and tone, frame by frame
@@ -889,7 +913,7 @@ static void perform(const Syl *syl, int n, const char *spec, long long sd, doubl
 typedef struct { int k, j, n; Take *t; double at; Syl *sy; char spec[200], key[40]; long long sd; Ctl c; } Job;
 static void stamp(Job *q) {  // the name a sung phrase is kept under: a hash of all that decides its sound. The voice's files (their sizes and dates), every sound, start, length and note, the controls and the seed
     char nm[200]; snprintf(nm, sizeof nm, "%s", q->spec); char *c = strchr(nm, '/'); if (c) *c = 0;
-    Voice *b = voice(nm); Ctl C = q->c; lender(b, &C); u64 h[2] = {1469598103934665603ULL, 0x9E3779B97F4A7C15ULL}, m2 = 0;
+    Voice *b = voice(nm); Ctl C = q->c; settle(&C); lender(b, &C); u64 h[2] = {1469598103934665603ULL, 0x9E3779B97F4A7C15ULL}, m2 = 0;
     if (strcmp(C.pitch, "model") && strcmp(C.pitch, "notes") && strcmp(C.pitch, b->name) && installed(C.pitch)) m2 = voice(C.pitch)->mark;
 #define H(p_, n_) (h[0] = fnv(h[0], p_, n_), h[1] = fnv(h[1] * 31 + 7, p_, n_))
     H("sing 1", 6); H(q->spec, strlen(q->spec) + 1); H(&q->sd, 8); H(C.v, sizeof C.v); H(C.pitch, strlen(C.pitch) + 1); H(&b->mark, 8); H(&m2, 8);
@@ -1017,7 +1041,7 @@ static int job(int argc, char **argv) {  // one command, as tools/neural.py read
     for (int i = 0; i < argc; i++) {
         char *q = strchr(argv[i], '='), *c = argv[i]; int kv = q && q > c && q[1]; for (; kv && c < q; c++) if (*c < 'a' || *c > 'z') kv = 0;
         for (c = q ? q + 1 : c; kv && *c; c++) if (!(*c == '-' || *c == '.' || *c == '_' || (*c >= '0' && *c <= '9') || (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (uc)*c > 127)) kv = 0;
-        if (kv) { char k[64]; snprintf(k, sizeof k, "%.*s", (int)(q - argv[i]), argv[i]); if (strcmp(k, "shift") && !setctl(&cmd, k, q + 1)) die("controls are: gender, breath, tension, energy, voicing, speed, keep, expr, tune, vib, air, steps, depth, key, cfg, push, tight, draft, life, rate, pitch, body"); }
+        if (kv) { char k[64]; snprintf(k, sizeof k, "%.*s", (int)(q - argv[i]), argv[i]); if (strcmp(k, "shift") && !setctl(&cmd, k, q + 1)) die("controls are: gender, breath, tension, energy, voicing, speed, keep, expr, tune, vib, air, steps, depth, key, cfg, push, tight, draft, life, rate, near, pitch, body"); }
         else if (!strcmp(argv[i], "--pitch") && i + 1 < argc) setctl(&cmd, "pitch", argv[++i]);
         else if (!strcmp(argv[i], "--voice") && i + 1 < argc) only = argv[++i];
         else if (!strcmp(argv[i], "--again")) again = 1;

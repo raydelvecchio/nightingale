@@ -148,7 +148,7 @@ const C: Record<string, (...x: any[]) => any> = {
     await render(s, note, true); await hear(); console.log(`${held.length || quiet ? "ready" : "heard"} after ${sec(t0)} s (${a.includes("--spoken") ? "the voice" : "singing"} ${took.sung} s, render ${took.render} s)`);
     if (waiting) { const t1 = Date.now(); await render(s, note); await hear(); console.log(`re-recorded and heard after ${sec(t1)} s more (re-recording ${took.sung} s, render ${took.render} s)`); }
   },
-  async audition() { // (open the page) | add GROUP FILE... [--line "text"] | about GROUP "Title" "what it is" [PLACE] | ratings | drop GROUP[/NAME] | shelve [GROUP[/NAME]...] | unshelve GROUP[/NAME]...
+  async audition() { // (open the page) | add GROUP FILE... [--line "text"] | line GROUP "Title" [NAME] [--line "text"] | about GROUP "Title" "what it is" [PLACE] | ratings | drop GROUP[/NAME] | shelve [GROUP[/NAME]...] | unshelve GROUP[/NAME]...
     const [what, ...r] = a, D = "auditions"; mkdirSync(D, { recursive: true }); const json = (f: string) => { try { return JSON.parse(read(f)); } catch { return {}; } };
     const ping = async () => { await up(); await fetch(URL_ + "/cmd", { method: "POST", body: JSON.stringify({ do: "auditions" }) }); };
     if (!what) { await up(); run(["open", URL_ + "/auditions"]); console.log(`auditions open at ${URL_}/auditions`); }
@@ -162,6 +162,17 @@ const C: Record<string, (...x: any[]) => any> = {
         writeFileSync(`${D}/${g}/${n}.json`, JSON.stringify({ ...json(`${D}/${g}/${n}.json`), title: k > 1 ? `${title} (${k})` : title, from, ...(line === undefined ? {} : { line }) })); console.log(`${g}/${n}${have ? " (already there)" : ""}`);
       }
       await ping();
+    } else if (what === "line") { // a sung or chanted line of the current song as it plays in the track: cut from the last render (a bar before it to two bars after), put on the page with the voice named in its line,
+      // and the voice alone and the song as it was kept in build/gate, so the gate can learn from the rating (a line's files are overwritten the next time it is sung)
+      const use = 'audition line GROUP "Title" [NAME] [--line "what changed"]', li = r.indexOf("--line"), line = li >= 0 ? r.splice(li, 2)[1] : "", g = clean(r[0] ?? fail(use)), title = r[1] ?? fail(use), s = current();
+      const w = run([".venv/bin/python", "tools/steer.py", "placed", `songs/${s}.song`, ...(r[2] ? [r[2]] : [])]); if (!w.ok) fail(w.err || w.out); const [nm, bar, bars, secs, who, dry] = w.out.trim().split("\n").pop()!.split("\t");
+      if (!existsSync(`build/${s}/mix.wav`) || statSync(`build/${s}/mix.wav`).mtimeMs < statSync(`build/${s}/vox/${nm}.wav`).mtimeMs) fail("render first: the last render is older than this line");
+      mkdirSync("build/takes", { recursive: true }); const out = `build/takes/${title.replace(/[\/:]/g, "-")}.wav`, from = Math.max(0, (+bar - 2) * +secs), len = (+bars + 3) * +secs;
+      const c = run(["ffmpeg", "-v", "error", "-y", "-ss", from.toFixed(3), "-t", len.toFixed(3), "-i", `build/${s}/mix.wav`, "-af", `afade=t=in:st=0:d=0.05,afade=t=out:st=${(len - .6).toFixed(3)}:d=0.6`, "-c:a", "pcm_s24le", out]); if (!c.ok) fail(c.err);
+      const ad = run(["./nightingale", "audition", "add", g, out, "--line", `${line ? line.replace(/\s*$/, " ") : ""}Voice: ${who}.`]); if (!ad.ok) fail(ad.err || ad.out); const id = ad.out.trim().split("\n").pop()!.replace(" (already there)", ""), k = id.replace("/", "--");
+      mkdirSync("build/gate/voice", { recursive: true }); mkdirSync("build/gate/song", { recursive: true }); copyFileSync(dry, `build/gate/voice/${k}.wav`); copyFileSync(`songs/${s}.song`, `build/gate/song/${k}.song`);
+      writeFileSync("build/gate/evidence.json", JSON.stringify({ ...json("build/gate/evidence.json"), [id]: { voice: `build/gate/voice/${k}.wav`, song: `build/gate/song/${k}.song`, line: nm } }, null, 1));
+      console.log(`${id}: bars ${+bar - 1} to ${+bar + +bars + 1} of ${s}, sung by ${who}; the voice alone and the song are kept in build/gate for the gate`);
     } else if (what === "about") { const g = clean(r[0] ?? fail('audition about GROUP "Title" "what it is"')); mkdirSync(`${D}/${g}`, { recursive: true }); writeFileSync(`${D}/${g}/about.txt`, `${r[1] ?? g}\n${r[2] ?? ""}\n${r[3] ?? ""}`); await ping(); }
     else if (what === "ratings") { // what the person said, best first: this is the ground truth every score has to agree with
       const R = json(`${D}/ratings.json`), all: any[] = (await (await (await up(), fetch(URL_ + "/auditions.json"))).json()).groups;
