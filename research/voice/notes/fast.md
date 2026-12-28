@@ -46,4 +46,39 @@ Facts found on the way, each one checked:
 
 ## Stage 1: what changed in `tools/neural.py`
 
-(filled in below as each part was measured)
+Each part was measured alone. "Identical" means every sample of the written file equals the untouched singer's.
+
+| change | what it gives | proof against the untouched singer |
+| --- | --- | --- |
+| one pass by default (`tight=0`; `tight=1` still works) | 19 s to 8 s | `tight=0` file identical to the untouched singer run with `tight=0`; `tight=1` file identical to its `tight=1` file |
+| 4 threads for each model instead of 2 (`NEURAL_THREADS=n` overrides) | 8 s to 4.5 s (load 4) | the hook: identical. A 3-line score (azure and tiger): 121 dB under the voice, which is float rounding (with `NEURAL_THREADS=2` it is identical) |
+| a kept copy of every sung phrase (`.cache/sung`, newest 200, 1.4 MB each) | an unchanged sound: 0.0 s. One line of two changed: only that line is sung (3.9 s instead of 6.6 s) | a phrase taken from the copy gives the identical file; `--again` (or `NEURAL_KEEP=0`) sings everything again and also gives the identical file |
+| a singer that stays loaded (`neural.py serve`; `write` finds it by itself) | no start-up (0.65 s) and no loading (0.25 to 0.8 s) per call | identical |
+| sound stage on the graphics chip, only in the loaded singer (`NEURAL_GPU=0` turns it off, `=1` forces it everywhere) | sound stage 1.5 s to 0.3 s: the hook in 2.9 s at load 3.4 | not identical: 60.6 dB under the voice. Spectrum 0.00 dB apart, pitch 0.0 cents apart, vowel starts 0.0 ms apart (another seed: 2.6 dB, 7 cents, 10 ms) |
+| `draft=1` (6 steps instead of 20) | 7.0 to 7.8 s becomes 3.7 to 5.1 s at load 12 (about half) | a different, plainer render on purpose: spectrum 0.93 dB apart, pitch 3.4 cents apart, vowel starts 3.9 ms apart; its own timing -4 ms, spread 19 ms. Not the default |
+
+How the kept copy decides (`stamp` in neural.py): a hash of the voice name and colour, the seed, every syllable's sounds, start, length, notes and loudness mark, every control after defaults are filled in, and the size and date of every model, table and settings file of that voice and its sound stage. If any of those differ the phrase is sung. It does not look at the caller's own bookkeeping, so it is safe both ways with the binding's stamp per line: when the binding says "changed" but nothing that decides the sound did, the copy is used; when the binding says "same" it does not call at all. A voice from a recording (SoulX) and a pitch drawn by other code are never kept. The copy holds the samples exactly as the models gave them (before level and mixing), so `gain`, `pan`, `late` and where the line sits can change without singing again. A second, tiny file beside each written wav (`NAME-v1-1.sung`) lets a sound whose every phrase and mix setting is unchanged be skipped whole; the binding deletes its hidden set after copying, so there the per-phrase copy does the work.
+
+Making repeats exact needed one fix: every phrase now starts from freshly seeded noise generators (`fresh`), where before a phrase that had the same seed as an earlier one in the same process carried the generator on. For a first phrase nothing changes (proved identical above). For such a later phrase the result is now what it would have been as a first phrase.
+
+The loaded singer: `neural.py serve [MINUTES]` listens on 127.0.0.1 only (a port the system picks, written to `.cache/singer` with the dates of the files it was started from). `neural.py write ...` looks there first, hands the whole command over and prints what the singer prints; if none is up, or it was started from older code (it is then told to stop), `write` sings in its own process as before. Callers change nothing. `NEURAL_LOADED=0` forces the own process. It ends by itself after 20 minutes without a job (or the minutes given).
+
+What was tried and not kept:
+- Padding with silence less: nothing to gain (see above).
+- 6 threads: 15% faster than 4, but the samples are no longer the same to the last bit and the studio page and renderer share the processor. 4 it is.
+- Fewer steps or shallower repaint as the default: a steady loss of detail, see the table. Only behind `draft=1`.
+- Voice model on the graphics chip: does not compile.
+- A compiled-model cache for the graphics chip: no faster to start.
+
+Timings after stage 1, the hook (9.9 s of file), all with the Python singer:
+
+| | seconds | load |
+| --- | --- | --- |
+| one call, nothing loaded | 5.2 in all (4.5 singing) | 4.1 |
+| loaded singer, sound stage on the processor | 5.3 to 6.0 | 6 to 8 |
+| loaded singer, sound stage on the graphics chip | 2.9 (the first call after it starts: 4.1) | 3.4 |
+| the same | 4.9 to 6.1 | 9 to 11 |
+| unchanged since last time | 0.0 (0.7 with Python's own start when no singer is loaded) | 4 |
+| `draft=1`, one call | 3.7 to 5.1 singing | 12 |
+
+`./nightingale doctor`: all good (10:21).
