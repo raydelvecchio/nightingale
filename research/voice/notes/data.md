@@ -1,6 +1,6 @@
 # House vocals for the own model (`tools/corpus.py`, `tools/align.py`)
 
-Status file of the data agent. A fresh agent can continue from this file alone. Last update: 2026-12-28 04:00.
+Status file of the data agent. A fresh agent can continue from this file alone. Last update: 2026-12-28 04:20.
 
 ## Forecast (read this first)
 
@@ -14,7 +14,7 @@ Measured 03:30 to 03:57: **1.4 tracks a minute** (1.2 between 02:47 and 03:20, 1
 | **Their whole library** (about 15.6 hours of singing in 43 hours of music) | **Mon 28 Dec, about 20:00 to 21:00** | about 7.5 hours of clips | same shares |
 | **Web, voice-only files** (279 ccMixter acapellas 12 h, 150 MUSDB18-HQ voices 9.8 h, sample-pack vocals of 3 s or more 0.5 h) | their clearest minute each, by the one listener between library tracks: about one file a minute, so **about 7 hours for the first visit of all**; 71 visited at 03:57 | first visit about 5 hours of singing, 60% kept | 71 files: 43 minutes kept, 4.9 of them dry |
 | **Web, full tracks** (Jamendo, 81 h and growing) | clearest stretch of each right after the library's first pass | about 3 hours of clips from the first visit of the first 500 | library pace |
-| **Speech sets** (accents; the `spoken` shelf) | the three sets that came with text: **done about 04:15**; L2-ARCTIC (80 min, Spanish-first-language speakers) waits for its text from the collector | about 1.6 hours | 50 sentences a minute |
+| **Speech sets** (accents; the `spoken` shelf) | **handed over 04:16: 893 clips, 85 min, 107 people** (Nigerian, Southern and Northern English). What the collector's job brings later is taken by itself, 80 sentences at a time. L2-ARCTIC (80 min, Spanish-first-language speakers) is on hold for the listener's decision | 85 min now; about 20 min more per accent and sex still to come | 50 sentences a minute; labels measured on hand-timed speech: 14 ms middle error |
 | Tier `dry` (voice only and dry) | | **library 0%; web voice-only files 11% of what is kept** | see "What dry means on real records" |
 
 - The line "first pass of the library finished" is written to `research/voice/LOG.md` when it is.
@@ -202,9 +202,20 @@ What for: the own model's `spoken` shelf (up to 10% of an acoustic batch, never 
 
 - **On disk** (`TEMPORARY/web/speech/`, fetched by the collector): OpenSLR 70 Nigerian English (373 sentences, 31 people), OpenSLR 83 Southern English of England (395, 57 people) and Northern English (227, 19 people): 1,073 sentences with text. **L2-ARCTIC (4 people whose first language is Spanish, 1,277 sentences, 80 min) is on hold**: the coordinator holds it for the listener's decision (its official page may ask for a form), so nothing more of it is fetched and its sound stays out of training and out of every test (`ON_HOLD` in `corpus.py`; the four test clips made from it at 03:48 were deleted the same hour, none was handed over). Latin American Spanish speech: none on disk, and no Spanish aligner yet.
 - **How a clip is made**: each sentence keeps its own silence (0.25 s at both ends); one under 3 s is joined to the same person's next; the words are the set's own text (never speech-to-text); sounds are placed inside them by the speech recogniser alone (`MIX_SPEECH = 0`: the studio's own listener only knows singing), dictionary sounds with the vowel heard. A word the dictionary lacks (a quarter of the sentences have a name or a place) has its sounds guessed from its spelling by g2p_en; the clip lists it in `guessed`. Sentences with digits are left out. Notes are left out of the sidecar (the contract allows it for speech).
-- **Check that the words belong to the sound**: `match` as for singing; every sixth clip is also tried with another sentence's words (`match_other`). On the first 30 clips: 9.7 for the true sentence (a tenth under 6.8), 1.6 for another's (a tenth over 1.8). Bar for handing over: 3.0 (`SPOKEN_MATCH`). `python3 tools/corpus.py spoken status` prints the counts and this check.
+- **Check that the words belong to the sound**: `match` as for singing; every sixth clip is also tried with the previous clip's words (`match_other`). On all 893 clips: 9.1 for the true sentence (a tenth under 6.4, the lowest 3.7), 1.6 for another's (a tenth over 2.5; the few that read high are the same sentence read by the next person). Bar for handing over: 3.0 (`SPOKEN_MATCH`); nothing fell under it. `python3 tools/corpus.py spoken status` prints the counts and this check.
 - **Accent slots** (the own model has seven: american, southern, london, caribbean, westafrican, spanish, native): Nigerian English -> `westafrican`; Southern English of England -> `london` (the nearest slot; the set does not say London, and its speakers read in a southern standard accent, so this is not the London street voice the listener asked for: `accent_said` keeps the set's own words); Northern English has no slot and carries `accent_said` only. Singer ids `SP-<the set's speaker code>`; `sex` as the set states it (`sex_from: "source"`).
-- **How good the labels are**: `python3 tools/align.py read` measures the same path on the read takes of NUS-48E (twelve people, sounds timed by hand; fetched 04:00 to 04:05 with the collector's functions, recorded in `data-record/sets.jsonl`). Result: see the log.
+- **How good the labels are, measured** (`python3 tools/align.py read`, 04:16; `models/corpus/align-read.json`): the same path on read speech timed by hand, the read takes of NUS-48E (191 clips of 12 people, 14.5 min; fetched 04:00 to 04:05 with the collector's functions, recorded in `data-record/sets.jsonl`):
+
+| what places the sounds | hand-written sounds in the labels | middle error | 90% within | within 20 ms | within 50 ms |
+| --- | --- | --- | --- | --- | --- |
+| **the speech recogniser alone (in use for speech)** | 77.2% | **14.0 ms** | **55 ms** | 63% | 89% |
+| with 0.3 of the studio's own listener | 77.4% | 13.9 ms | 52 ms | 64% | 90% |
+| with 0.6 of it (as singing is labelled) | 77.4% | 14.5 ms | 52 ms | 62% | 90% |
+| the studio's own listener alone | 75.4% | 21.2 ms | 86 ms | 48% | 80% |
+
+  It passes the bar for one voice alone (20 ms, 100 ms), so the speech clips carry `labels_ok: true`. The 23% of hand-written sounds not in the labels is the dictionary saying a word otherwise than the speaker did (the accent): the timing is trusted, the names of the sounds are the dictionary's.
+- **Handed over 04:16**: 893 clips, 85.1 min, 107 people: `westafrican` women 15.1 min (19 people) and men 14.6 min (12); `london` women 16.2 min (28) and men 15.6 min (29); Northern English (no slot) men 14.8 min (14) and women 8.8 min (5). 233 clips have a guessed word (275 different names and places); their fit reads 8.7 against 9.2 for the rest. Not made: 35 sentences with digits, 8 too short to join.
+- **More speech**: the collector's job is still fetching (Northern women, the Midlands, then the other sets). The main job looks every 25 minutes and starts `spoken --export` when 80 sentences with text are waiting and no side job is running (`spoken_keeper`). Sentences in another language are left waiting (`other_lang`): the dictionary and the recogniser are English.
 - Speed: 40 to 50 sentences a minute beside the library run. Record: `data-record/corpus-spoken.jsonl` (one line per clip tried). Staged in `TEMPORARY/corpus/spoken/SP-*/`; `python3 tools/corpus.py spoken export` copies the ones over the bar to `TEMPORARY/own/data/extra/SP-*/` and writes a "Spoken batch" line in the log.
 
 ## The pipeline, step by step

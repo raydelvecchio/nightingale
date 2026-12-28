@@ -33,3 +33,15 @@ Status on 2026-12-27, 22:57.
 | NUS-48E | 12 singers, 48 sung English recordings, phone timings made by hand | 114 minutes, 1.1 GB | open copy, research use only | complete since 12-28 00:50: 48 recordings and their timing files |
 | Accented speech (OpenSLR 70, 83, 61, 71 to 75; L2-ARCTIC) | spoken sentences, one person per file, accent and sex stated by the set | Nigerian English 31 speakers; England, Wales, Scotland, Ireland 143; Spanish of six Latin American countries; 4 Spanish speakers of English. About 53 hours wanted (up to 5 hours per accent and sex) | zips read clip by clip by byte range, speakers taking turns; first 20 minutes of every accent and sex, then the rest | 301 clips, 0.4 hours on disk (2 speakers) at 01:41 on 12-28; continues in the voices lane after 60 more GTSinger clips per singer |
 | M4Singer | 20 Mandarin studio singers, a folder each | 20,896 clips, 11.1 GB; words and notes are not in the copy used | per file from an open copy, 30 clips of every singer first | 600 clips of 20 singers, 0.9 hours on disk at 01:44 on 12-28 (30 clips each, complete); the rest is last in the voices lane. 30 more clips came from a folder of another Mandarin set inside the same copy; relabelled in the record, no more fetched |
+
+## What the data agent made of it (clips handed to the model)
+
+Counted from the clips' own sidecars at 04:17 on 12-28. Sex is the source's word where it has one, else the voiceprint where it is clear (97% right on known voices), else "not clear". Accent is only ever what a source states. `python3 tools/corpus.py status` and `python3 tools/corpus.py spoken status` print the newest.
+
+| Shelf | From | Clips, minutes, people | By sex | Language | Accent | Tier |
+| --- | --- | --- | --- | --- | --- | --- |
+| house (`house/H-*`) | the listener's own library, voice separated | 533 clips, 74.9 min, 154 singers | women 38.0 min (74 singers), men 26.4 min (61), not clear 10.5 min (20); all by voiceprint | all heard as English | none stated | all `wet`: pitch and timing only |
+| house (`house/H-w*`) | ccMixter voice-only uploads (men, Spanish-language and UK-tagged uploaders first) | 298 clips, 43.1 min, 54 singers | men 40.2 min (51 singers), women 2.8 min (3); stated by the uploader's page | English; 26 Spanish, 9 French and 7 Chinese clips are staged and wait for an aligner of their language | none stated; the collector's style tags (Caribbean 3.4 min, Latin 1.3, UK 0.9) are kept apart as hints, never as accent | `dry` 4.8 min (full lessons, timings trusted), `wet` 38.3 min |
+| spoken (`extra/SP-*`) | OpenSLR 70 and 83, read sentences | 893 clips, 85.1 min, 107 people | women 40.1 min (52 people), men 45.0 min (55); stated by the sets | English | Nigerian English 29.7 min (slot `westafrican`); Southern English of England 31.8 min (slot `london`, the nearest: standard southern voices, not London street voices); Northern English 23.6 min (no slot) | dry speech; sound timings measured at 14 ms middle error on hand-timed speech |
+
+Not used: L2-ARCTIC (on hold until the listener decides; its sound is out of training and out of every test).
