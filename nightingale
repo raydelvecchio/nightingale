@@ -13,7 +13,9 @@ const read = (p: string) => readFileSync(p, "utf8");
 const names = () => readdirSync("songs").filter(f => f.endsWith(".song")).map(f => f.slice(0, -5));
 const clean = (s: string) => /^[a-z0-9][a-z0-9_-]{0,60}$/i.test(s) ? s : fail(`bad name '${s}': use letters, numbers and dashes`);
 for (const d of ["build", "songs", "takes", "people", "refs"]) mkdirSync(d, { recursive: true });
-const current = () => existsSync("build/current") ? read("build/current") : names()[0] ?? fail("no songs yet: ./nightingale new house|techno|dubstep NAME");
+// NIGHTINGALE_TEST=SONG works on that song without touching what the person is on: it is not made the current song, no master goes to the music folder and nothing is loaded in the page (tools/proof.py)
+const TEST = process.env.NIGHTINGALE_TEST || "";
+const current = () => TEST ? TEST : existsSync("build/current") ? read("build/current") : names()[0] ?? fail("no songs yet: ./nightingale new house|techno|dubstep NAME");
 const versions = (s: string) => existsSync(`build/${s}/versions`) ? readdirSync(`build/${s}/versions`).filter(f => f.endsWith(".song")).sort() : [];
 const pad = (n: number) => String(n).padStart(3, "0");
 const field = (s: string, k: string, d: string) => read(`songs/${s}.song`).match(new RegExp(`^${k}\\s+(.+)$`, "m"))?.[1].trim() ?? d;
@@ -94,10 +96,11 @@ function aiff(src: string, out: string, song?: string, label?: string) {
 const master = (s: string) => `${LIB}/${field(s, "title", s).replace(/[\/:]/g, "-")}.aiff`;
 async function render(song: string, note: string, draft = false) {
   if (!existsSync(`songs/${song}.song`)) fail(`no song called '${song}'. Songs: ${names().join(", ")}`);
-  const line = build(song, `songs/${song}.song`, `build/${song}`, [], draft); writeFileSync("build/current", song);
+  const line = build(song, `songs/${song}.song`, `build/${song}`, [], draft); if (!TEST) writeFileSync("build/current", song);
   const dir = `build/${song}/versions`; mkdirSync(dir, { recursive: true }); const vs = versions(song), last = vs.at(-1); let n = last ? parseInt(last) : 0;
   if (!last || read(`${dir}/${last}`) !== read(`songs/${song}.song`)) { n++; copyFileSync(`songs/${song}.song`, `${dir}/${pad(n)}.song`); writeFileSync(`${dir}/${pad(n)}.txt`, note); }
-  writeFileSync(`build/${song}/version`, String(n)); console.log(`v${n}  ${line}\n${aiff(`build/${song}/mix.wav`, master(song), song)}`); await send({ do: "load", song, version: n });
+  writeFileSync(`build/${song}/version`, String(n)); if (TEST) { console.log(`v${n}  ${line}`); return; }
+  console.log(`v${n}  ${line}\n${aiff(`build/${song}/mix.wav`, master(song), song)}`); await send({ do: "load", song, version: n });
 }
 const C: Record<string, (...x: any[]) => any> = {
   async open() { if (!names().length) { copyFileSync("starters/house.song", "songs/first.song"); } const s = current(); if (!existsSync(`build/${s}/info.json`)) await render(s, "first render");

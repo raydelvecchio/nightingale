@@ -53,10 +53,11 @@ Nightingale is a toolkit you operate to produce electronic music with a person l
 | `tools/listen.py` | measures a mix, checks it, compares it with a reference |
 | `tools/pack.py` | export to Ableton, FL Studio and others |
 | `tools/doctor.py` | fails if a command, setting or recipe word is undocumented |
+| `tools/proof.py` | proves the whole vocal path after a change: test lines in English and Spanish, at house and fast tempos, go through `./nightingale sing` in throwaway songs, and each is checked by the gate and read back by a speech recogniser. It fails if any line is held back, fails a proven check or loses its words |
 | `server.ts`, `web/` | the studio page and the auditions page, reachable only from this computer |
 
 Made on this computer and never committed: `songs/`, `projects/` (finished tracks, kept whole), `takes/`, `people/`, `auditions/` (takes to compare, and the person's ratings), `acapellas/` (sung vocals the person drops in for the singing model to learn from), `singers/`, `refs/`, `sounds/`, `build/`, and `taste.md` in the skill folder (what this person likes). Training data for the singing model lives only in `TEMPORARY/` and is deleted when training ends; the list of every file and where it came from stays in `data-record/`, and the counts in [research/voice/DATA.md](research/voice/DATA.md).
 
 ## If you change the toolkit
 
-Update GUIDE.md and the matching skill file in the same commit, then run `./nightingale doctor`. Commit only what another person could reuse.
+Update GUIDE.md and the matching skill file in the same commit, then run `./nightingale doctor`. If the change touches anything a sung line passes through (the writer, the singer, the vocal chain, the gate, the renderer, the `sing` command), also run `.venv/bin/python tools/proof.py` (six lines, about a minute and a half; `--all` for every rated voice): every line must pass before the person hears a new one. Commit only what another person could reuse.
