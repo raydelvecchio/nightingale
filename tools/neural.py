@@ -42,6 +42,13 @@ words read by that language's rules (tools/phones.py: one entry of LANG for each
 not sing the line: one line says so and names the voices that have them (`voices` lists, for each voice, the languages it is sung in here). Where one of a voice's models lacks a sound the
 others have (the pitch models of tiger, triton and canary have no tapped r), that model gets the nearest sound it has (LANG's `alt`: the flap of 'butter'), never the English sound of the same letter.
 bin/sing hands a line in another language back to this file. Measured in research/voice/notes/spanish.md.
+
+An accent belongs to a line too: `# accent=london` after a line of a score, or accent=london on the command line for every English line that names none. An accent is other sounds for the
+same English words: its table in tools/phones.py (one entry of ACCENT for each: british, london, latin; NAME-light and NAME-full for less and more of it) rewrites each word's sounds after
+the dictionary, and this file names them for the voice: an English sound, the stop in the throat where the voice has one (`q`), or a sound of another language the voice has (its Spanish e
+for London's long a; every sound of the word for latin, which only a voice with Spanish sounds sings). The number of syllables never changes, so a line keeps its notes.
+`neural.py accent NAME "words" [VOICE]` prints the sounds and which sound changed in which word. A line without an accent is sung exactly as before. bin/sing hands a line with an accent
+back to this file. Measured in research/voice/notes/accents.md.
 """
 import json, os, re, sys
 
@@ -1036,7 +1043,7 @@ def voices():
         try: b.english(b.cfg); en = "sings English"
         except ValueError as e: en = "NO ENGLISH"
         lg = sorted(b.tokens(b.cfg)[1]) or sorted({m[1] for d in (b.path, f"{b.path}/dsdur") if os.path.isdir(d) for f in os.listdir(d) for m in [re.fullmatch(r"dsdict-(\w+?)(-.*)?\.yaml", f)] if m}) or ["en"]
-        en += f" ({ACCENT[nm]})" if nm in ACCENT else ""; en += f"; languages: {' '.join(lg)}; sung here in: {' '.join(['en'] + [l for l in LANG if b.speaks(l)])}"
+        en += f" ({ACCENT[nm]})" if nm in ACCENT else ""; en += f"; languages: {' '.join(lg)}; sung here in: {' '.join(['en'] + [l for l in LANG if b.speaks(l)])}; accents: {' '.join(a for a in accents() if not accent_rules(a)[0].get('into') or b.speaks(accent_rules(a)[0]['into']))}"
         r = span(nm); print(f"{nm}: {en}; " + (f"comfortable {NOTE(r[0])} to {NOTE(r[1])}; " if r else "range not measured (neural.py range " + nm + "); ") + f"colours: {', '.join(b.colours) or 'one'}; models: {', '.join(has)}; controls: gender{', ' if ctl else ''}{', '.join(ctl)}")
     print("bodies: " + ", ".join(f"{k} -> {cast(k)[0]}" for k in BODIES))
     if set(KNOWN) - set(banks()): print("not here yet, fetched the first time they are asked for (or: neural.py fetch NAME): " + ", ".join(f"{k} ({KNOWN[k][0]}, {KNOWN[k][2] / 1e6:.0f} MB)" for k in KNOWN if k not in banks()))
@@ -1067,7 +1074,7 @@ def main(a):
         for v in a[1:] or list(banks()): r = span(v, True); print(f"{v}: comfortable {NOTE(r[0])} to {NOTE(r[1])}" if r else f"{v}: not known")
     elif c == "accent":  # what an accent does to a line on a voice: the words in its sounds, and which sound changed in which word
         if len(a) < 3: raise ValueError(f"neural.py accent NAME \"words\" [VOICE]. Accents: {', '.join(accents())}")
-        spec = a[3] if len(a) > 3 else cast("ana")[0]; told = []; syl = spoken(phrase(" ".join(f"{w}:{'/'.join(['A3'] * len(spell(w)[0]))}:{'/'.join(['1'] * len(spell(w)[0]))}" for w in a[2].split()), 120, "en", a[1]), spec, told)
+        spec = a[3] if len(a) > 3 else cast("ana")[0]; told = []; n_ = lambda w: len(spell(w.replace("_", " ") if w.startswith("{") else w)[0]); syl = spoken(phrase(" ".join(f"{w}:{'/'.join(['A3'] * n_(w))}:{'/'.join(['1'] * n_(w))}" for w in a[2].split()), 120, "en", a[1]), spec, told)
         print(f"{a[1]} ({accent_rules(a[1])[0]['name']}) on {spec}: " + " | ".join(" ".join([*y["on"], y["v"], *y["co"]]) for y in syl)); print(f"changed: {changed(told) or 'nothing in these words'}")
     elif c == "try": x = attempt(*a[1:4], out=f"{ROOT}/sounds/lab/neural-v1-1.wav", lang=lang, accent=acc, **ctl); h = heard(x, lang=lang); print(f"heard: {h} ({match(a[1], h):.0%})  sounds/lab/neural-v1-1.wav")
     else: raise ValueError("neural.py write SCORE [--voice V] [--again] [key=value ...] | serve [MINUTES] | fetch VOICE ... | flat | try \"words\" [VOICE] [NOTE] | accent NAME \"words\" [VOICE] | timing FILE.wav SCORE [SOUND] [shift=S] [--json] | voices | range [VOICE ...] | judge SET")

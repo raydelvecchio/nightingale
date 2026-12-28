@@ -497,6 +497,7 @@ static int setctl(Ctl *c, const char *k, const char *v) {  // one key=value. 0: 
     if (!strcmp(k, "pitch")) { snprintf(c->pitch, sizeof c->pitch, "%s", v); c->hasp = 1; return 1; }
     if (!strcmp(k, "body")) { snprintf(c->body, sizeof c->body, "%s", v); c->hasb = 1; return 1; }
     if (!strcmp(k, "lang")) { if (strcmp(v, "en")) python("a line in another language than English (lang=%s): tools/neural.py sings those, with the voice's own sounds of that language", v); return 1; }  // the words' language. English is what this program sings; any other is handed back whole (status 3), on a line or on the command
+    if (!strcmp(k, "accent")) { python("a line with an accent (accent=%s): tools/neural.py sings those, with other sounds for the same words (tools/phones.py)", v); return 1; }  // an accent on a line or on the command: handed back whole (status 3), as another language is
     if (!strcmp(k, "tune")) { c->vowel = !strcmp(v, "vowel"); c->v[TUNE] = c->vowel ? 1 : num(v); c->has[TUNE] = 1; return 1; }
     for (int i = 0; i < NC; i++) if (!strcmp(k, CN[i])) { c->v[i] = num(v); c->has[i] = 1; return 1; }
     return 0;

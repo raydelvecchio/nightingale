@@ -146,11 +146,12 @@ def spoken_in(sc):
     return (sc["set"].get("lang") or "en") if sc else "en"
 
 
-def rated_in(lang):
-    """{voice: his best stars} over the rated takes whose title or line says they are sung in that language, by its name ('In Spanish - man'). None with no ratings here."""
+def rated_in(lang, word=None):
+    """{voice: his best stars} over the rated takes whose title or line says they are sung in that language, by its name ('In Spanish - man'), or that name the word given
+    (an accent, as its line names it: 'london'). None with no ratings here."""
     if not os.path.exists(RATINGS): return None
     sys.path.insert(0, f"{ROOT}/tools"); import phones
-    nm = phones.tongue(lang)["name"].lower(); voices = sorted(os.path.basename(d) for d in glob.glob(f"{ROOT}/models/svs/voices/*") if os.path.isdir(d)); best = {}
+    nm = word or phones.tongue(lang)["name"].lower(); voices = sorted(os.path.basename(d) for d in glob.glob(f"{ROOT}/models/svs/voices/*") if os.path.isdir(d)); best = {}
     for key, r in json.load(open(RATINGS)).items():
         t = take_text(key).replace("_", " ")
         if not int(r.get("stars") or 0) or not re.search(rf"(?<![a-z]){nm}(?![a-z])", t): continue
@@ -166,6 +167,15 @@ def tongue_note(sc):
     try: B = rated_in(lang); sys.path.insert(0, f"{ROOT}/tools"); import phones; nm = phones.tongue(lang)["name"]
     except ValueError as e: return [f"language: {e}"]
     return [] if B is None or v in B else [f"language: nobody has rated {v} in {nm} yet, so how it sounds in {nm} is not known (this note goes when a take that names {v} and {nm} has a rating)"]
+
+
+def accent_note(sc):
+    """The same for a line with an accent (accent=london on its statement): a note, never a stop, until a take that names the voice and the accent has a rating."""
+    acc = sc["set"].get("accent") if sc else None; v = sc["set"].get("voice", "").split("/")[0] if sc else ""
+    if not acc or not v: return []
+    try: sys.path.insert(0, f"{ROOT}/tools"); import phones; A = phones.accent(acc)[0]; B = rated_in(None, acc.split("-")[0])
+    except ValueError as e: return [f"accent: {e}"]
+    return [] if B is None or v in B else [f"accent: nobody has rated {v} with the {A['name']} accent (accent={acc}) yet. It is made by rule, as other sounds for the same words, so how it sounds is not known (this note goes when a take that names {v} and {acc.split('-')[0]} has a rating)"]
 
 
 def made(sc):
@@ -248,7 +258,7 @@ def gate(argv, listen=False):
     fails = [dict(check="key", name=row["name"], says=f"{row['name']}: {c}", ok=False, proven=True, value=len(C), limit=0, do=row["do"]) for c in C or []] + fails
     if C == [] and row["name"] not in passed: passed.insert(0, row["name"])
     passed = [p for p in passed if p not in {f["name"] for f in fails}]
-    who, more = made(sc); notes += more; notes += tongue_note(sc); r = ROW["robotic"]
+    who, more = made(sc); notes += more; notes += tongue_note(sc) + accent_note(sc); r = ROW["robotic"]
     fails += [dict(check="robotic", name=r["name"], says=f"{r['name']} (the guard: no number catches it, so only rated voices sing): {w}", ok=False, proven=True, value=None, limit=4, do="use a voice and a singer he rated 4 or more, or line this one up for him to rate first") for w in who]
     if sc and not who and not more: passed.append("who sings")
     if not sc: notes.append("not checked without --song and --line: the notes against the track, who sings")

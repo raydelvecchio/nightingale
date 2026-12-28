@@ -176,7 +176,7 @@ const C: Record<string, (...x: any[]) => any> = {
     const r = run([".venv/bin/python", "tools/people.py", ...a]); if (!r.ok) fail(r.err); console.log(r.out);
     if (what === "find") await send({ do: "pads", play: false, list: readdirSync("sounds/lab").filter(f => /^p\d+-/.test(f)).sort((p, q) => parseInt(p.slice(1)) - parseInt(q.slice(1))).map(f => ({ name: f.slice(1).split("-")[0], files: [`lab/${f}`] })) });
   },
-  async sing() { // "WORDS" [--who "a deep man"] [--voice V] [--as SINGER] [--at SECTION | --bar N] [--name NAME] [--level -9] [--bars N] [--slow 1|2|4 | --slower] [--feel chant|sung] [--seed N] [--once] [--quiet] [--spoken [--repeat 4]]
+  async sing() { // "WORDS" [--who "a deep man"] [--voice V] [--as SINGER] [--at SECTION | --bar N] [--name NAME] [--level -9] [--bars N] [--slow 1|2|4 | --slower] [--feel chant|sung] [--seed N] [--once] [--lang es] [--accent british|london|latin] [--quiet] [--spoken [--repeat 4]]
     // words in, a sung line in the current song out: written to its tempo, key and swing, sung by the neural singer, put in front in the section asked for, rendered and played. The line stays in the song as text.
     const s = current(); if (!a[0] || a[0].startsWith("--")) fail('sing "WORDS" [--who "a deep man"] [--as f1|f3|m1|m3] [--at SECTION | --bar N] [--name NAME] [--level -9] [--quiet], or sing "WORDS" --spoken for a chanted line');
     const before = read(`songs/${s}.song`).split("\n");
