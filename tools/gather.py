@@ -7,8 +7,10 @@
     python3 tools/gather.py queue             rewrite data-record/queue.jsonl (order for the data agent)
     python3 tools/gather.py voices            table of voices by sex, language and accent (counts and hours)
     python3 tools/gather.py forecast          what is left per lane, the measured rate, when each part ends
+                                              (--write puts it, the status and the voices table into the notes)
+    python3 tools/gather.py SOURCE:TEXT       only the parts of a source whose name, as the forecast prints it, holds TEXT
     python3 tools/gather.py plan              the order `all` uses
-    python3 tools/gather.py setup             make models/gather/.venv (only SoundCloud needs it)
+    python3 tools/gather.py setup             make models/gather/.venv (yt-dlp for the SoundCloud check, pyarrow for parquet copies)
 
 Options: --limit N (stop after N new files), --dry (list what would be fetched), --retry (try failed files again).
 
@@ -16,19 +18,19 @@ Run in the background, low priority, as one job:
 
     nohup nice -n 10 python3 tools/gather.py all > data-record/gather.out 2>&1 &
 
-Stop it: `touch data-record/STOP` (it finishes the files in flight and exits) or kill the process;
-half-fetched files are kept as `.part` and continued on the next run.
+Stop it: `touch data-record/STOP` (wait until `status` says not running, then delete the file) or kill
+the processes; half-fetched files are kept as `.part` and continued on the next run.
 
 Where things go
     TEMPORARY/web/SOURCE/...      the audio (deleted when training ends)
     data-record/SOURCE.jsonl      one line per file: where it came from, licence, tags, size, length, sha1
     data-record/queue.jsonl       the files in the order the data agent should take them
-    data-record/progress.json     what the running job is doing
+    data-record/progress-SOURCE.json   what each running source is doing; rates.json keeps the measured speeds
     data-record/failed.jsonl      what could not be fetched, and why
     data-record/cache/            listings fetched from the sources (no audio)
 
 Rules built in: only files a site offers as a download; no stream recording, no logins; at most
-4 connections from the job, a pause between requests, back off on
+6 connections from the job (the sum over LANES), a pause between requests, back off on
 errors; stop when TEMPORARY/web reaches 120 GB; archives are unpacked into their own folder and only
 audio and text are kept; nothing downloaded is ever run.
 """
@@ -1554,7 +1556,9 @@ def sets_tasks(args):
     by = {}
     for path, size, url in hf_files(M4_REPO):
         parts = path.split('/')
-        if len(parts) == 2 and ext_of(path) == 'wav':
+        # only the set's own singers, named by voice type; the copy also holds a folder of slices of another
+        # set (opencpop_slicer, 1,134 files), which is not what this entry says it fetches
+        if len(parts) == 2 and ext_of(path) == 'wav' and re.match(r'(Soprano|Alto|Tenor|Bass)-\d+$', parts[0]):
             by.setdefault(parts[0], []).append((parts[1], size, url))
     order = []
     for singer, files in by.items():
@@ -2205,6 +2209,7 @@ MILESTONES = [
     ('Every house, dance and regional acapella of ccMixter (second and later ones of the same uploaders)', [('ccmixter', 'further acapellas: house')]),
     ('Every sung acapella of ccMixter in a compressed copy', [('ccmixter', 'further acapellas')]),
     ('Jamendo tracks with a voice tag in regional, house and dance styles', [('jamendo', 'voice tag')]),
+    ('House releases tagged vocal on the Internet Archive', [('archive', 'releases tagged vocal')]),
     ('True voice files of the 150 MUSDB18-HQ songs and the 12 NUS-48E singers', [('stems', 'voice of each song'), ('sets', 'NUS')]),
     ('30 clips of each of the 20 M4Singer singers', [('sets', 'M4Singer: first')]),
     ('First 20 minutes of every accent and sex (speech)', [('speech', 'first 20 minutes')]),
