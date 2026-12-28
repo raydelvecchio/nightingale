@@ -42,22 +42,24 @@ function engine() {
 const SUNG = "4"; // the same number as SUNGV in tools/steer.py: raise both when a sung line would come out sounding different
 let waiting = false, held: string[] = [], slower: string[] = [], took = { sung: "0.0", render: "0.0", who: "" }; const sec = (t: number) => ((Date.now() - t) / 1000).toFixed(1);
 // The singer that stays loaded (`tools/neural.py serve`, which is bin/sing when that is built): a changed line then pays no start-up and no loading of the voice. Nothing else starts it, so the
-// studio does: the first render that has a line to sing, and `open` on a song with a sung line. One small shell does the work in the background and this command never waits for it: it takes a
+// studio does: the first render that has a line to sing (once that line is sung: loading a singer beside the one call that sings it made the call take 12 s where it takes 4 to 5),
+// and `open` on a song with a sung line. One small shell does the work in the background and this command never waits for it: it takes a
 // lock that only one can hold (shlock: .cache/singer.starting, with its own number), starts the singer unless one answers, waits until it answers, and has it sing one word in the line's voice so
 // the voice and the sound stage are loaded; then it lets the lock go. The singer ends by itself after 30 minutes without a job.
-// Returns "up" (a singer is loaded: the line is sung there), "starting" (one is loading, from here or from another command: this line is sung by one call and waits for nothing) or
-// "none" (not started: less than 35% of memory is free).
+// Returns "up" (a singer is loaded: the line is sung there), "starting" (one is loading, from here or from another command: a line is sung by one call and waits for nothing),
+// "none" (there is none, and start was not asked) or "full" (not started: less than 35% of memory is free).
 const STARTER = `mark=.cache/singer.starting; shlock -f "$mark" -p $$ || exit 0; trap 'rm -f "$mark"' EXIT
 answers() { port=$(head -1 .cache/singer 2>/dev/null); [ -n "$port" ] && nc -z -w 1 127.0.0.1 "$port" 2>/dev/null; }
 if ! answers; then nohup nice -n 10 .venv/bin/python tools/neural.py serve 30 >> .cache/singer.log 2>&1 &
   i=0; while [ $i -lt 150 ] && ! answers; do sleep 0.1; i=$((i+1)); done; fi
 answers && nice -n 10 .venv/bin/python tools/neural.py write .cache/warm/warm.txt --again >> .cache/singer.log 2>&1`;
-function singer(voice: string): "up" | "starting" | "none" {
+function singer(voice: string, start = true): "up" | "starting" | "none" | "full" {
   const mark = ".cache/singer.starting", alive = (pid: string) => { try { process.kill(parseInt(pid), 0); return true; } catch { return false; } };
   if (existsSync(mark) && alive(read(mark).trim())) return "starting";
   const port = existsSync(".cache/singer") ? read(".cache/singer").split("\n")[0].trim() : "";
   if (/^\d+$/.test(port) && run(["nc", "-z", "-w", "1", "127.0.0.1", port]).ok) return "up";
-  if (parseInt(run(["memory_pressure"]).out.match(/(\d+)%\s*$/)?.[1] ?? "100") < 35) return "none";
+  if (!start) return "none";
+  if (parseInt(run(["memory_pressure"]).out.match(/(\d+)%\s*$/)?.[1] ?? "100") < 35) return "full";
   mkdirSync(".cache/warm", { recursive: true }); writeFileSync(".cache/warm/warm.txt", `bpm 120\nkey A minor\n# neural w = ${voice}\nsound warm\ntake body=w seed=1\n@0 oh:C4:1\n`);
   Bun.spawn(["sh", "-c", STARTER], { cwd: ROOT, stdio: ["ignore", "ignore", "ignore"], detached: true } as any).unref(); return "starting";
 }
@@ -67,10 +69,11 @@ function sung(song: string, src: string, draft = false) {
   const t = read(src).split("\n").map(l => l.replace(/(^|\s)#.*/, "").trim().replace(/\s+/g, " ")), last = (k: string) => t.findLast(l => l.startsWith(k + " ")) ?? "", vox = `build/${song}/vox`, under = t.filter(l => /^(key|pattern|section) /.test(l)); waiting = false; held = []; slower = []; // under: what a line's notes are read against (the key check runs again when it changes; nothing is sung again)
   if (!t.filter(l => l.startsWith("sing ") || l.startsWith("chant ")).some(l => { const p = `${vox}/${l.split(" ")[1]}`; return !existsSync(`${p}.wav`) || !existsSync(`${p}.txt`) || read(`${p}.txt`) !== [SUNG, l, last("bpm"), last("swing"), last("groove"), ...under].join("\n"); })) return;
   const tosing = t.filter(l => l.startsWith("sing ")).filter(l => { const p = `${vox}/${l.split(" ")[1]}`; return !existsSync(`${p}.wav`) || !existsSync(`${p}.txt`) || read(`${p}.txt`).split("\n").slice(0, 5).join("\n") !== [SUNG, l, last("bpm"), last("swing"), last("groove")].join("\n"); }); // the lines whose own text, or the song's tempo, swing or groove, changed: only these are sung
-  const how = tosing.length ? singer(tosing[0].match(/ voice=(\S+)/)?.[1] ?? "azure") : "";
+  const v1 = tosing[0]?.match(/ voice=(\S+)/)?.[1] ?? "azure"; let how = tosing.length ? singer(v1, false) : "";
   const v = run([".venv/bin/python", "tools/steer.py", "lines", src, vox, ...(draft ? ["--draft"] : [])], how === "starting" ? { NEURAL_LOADED: "0" } : undefined); if (!v.ok) fail(v.err || v.out); if (v.out) console.log(v.out);
   const by = [...v.out.matchAll(/^sung\s+\w+: .*?; (\d+) of \d+ phrases sung by ([^,]+),/gm)].filter(m => m[1] !== "0").map(m => m[2]);
-  took.who = !by.length ? "" : by.some(w => w.includes("loaded")) ? "the loaded singer" : "one call" + (how === "starting" ? ", while a singer loads in the background for the next line" : how === "none" ? ", no singer loaded: less than 35% of memory is free" : "");
+  if (how === "none") how = singer(v1); // none was loaded: one starts now, behind this render, for the next line
+  took.who = !by.length ? "" : by.some(w => w.includes("loaded")) ? "the loaded singer" : "one call" + (how === "starting" ? ", a singer is loading in the background for the next line" : how === "full" ? ", no singer loaded: less than 35% of memory is free" : "");
   if (how === "starting" && by.length) console.log("singer  sung by one call; a singer that stays loaded is starting in the background for the next line (it ends after 30 minutes without a job)"); waiting = /^draft /m.test(v.out); held = [...v.out.matchAll(/^held\s+(\w+)/gm)].map(m => m[1]); slower = [...v.out.matchAll(/^slower\s+(\w+)/gm)].map(m => m[1]);
 }
 function build(song: string, src: string, out: string, extra: string[] = [], draft = false) {
