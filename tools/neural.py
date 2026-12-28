@@ -35,6 +35,13 @@ Controls (after a take's own words in a score comment `# neural BODY = VOICE key
   pitch    model: the voicebank's own pitch model sings the notes (default) | notes: the plain notes, only smoothed | VOICE: another installed voice's pitch model sings them (a voice that
                    ships no pitch model borrows one this way by itself: LEND)
   key      semitones the model hears the song transposed by (the notes that come out stay the score's): reaches a voice's better register
+
+The language of the words is not a control of a voice: it belongs to a line. `# lang=es` after a line of a score, or lang=es on the command line for every line that names none, has the
+words read by that language's rules (tools/phones.py: one entry of LANG for each language; today es, Spanish) and sung with the voice's own sounds of it: the dictionary the voicebank ships
+(dsdict-es.yaml) names them, and the bank's language number goes with them where it has one. English when absent, and nothing of English changes. A voice without those sounds does
+not sing the line: one line says so and names the voices that have them (`voices` lists, for each voice, the languages it is sung in here). Where one of a voice's models lacks a sound the
+others have (the pitch models of tiger, triton and canary have no tapped r), that model gets the nearest sound it has (LANG's `alt`: the flap of 'butter'), never the English sound of the same letter.
+bin/sing hands a line in another language back to this file. Measured in research/voice/notes/spanish.md.
 """
 import json, os, re, sys
 
@@ -80,7 +87,7 @@ def csing():
 
 if __name__ == "__main__" and sys.argv[1:2] == ["write"]:  # the quick ways first, before anything heavy is loaded: a singer that is up (NEURAL_LOADED=0: never), then bin/sing (NEURAL_C=0: never)
     import subprocess
-    _py = any(x.startswith("lang=") and x != "lang=en" for x in sys.argv[2:])  # a language given for the whole call: bin/sing does not take that word yet, this file sings
+    _py = any(x.startswith("lang=") and x != "lang=en" for x in sys.argv[2:])  # a language given for the whole call: this file sings it. (bin/sing hands such a job back, status 3; a singer loaded before it knew the word would call it a mistake)
     _b = None if _py else csing(); _st = loaded(sys.argv[1:]) if os.environ.get("NEURAL_LOADED", "1") != "0" and not _py else None
     if _st is None and _b: _st = subprocess.run([_b, *sys.argv[1:]]).returncode
     if _st in (0, 1): sys.exit(_st)  # sung, or the score is wrong. Anything else (3: bin/sing asks for this file; a crash): this file sings
@@ -1000,7 +1007,7 @@ def voices():
         try: b.english(b.cfg); en = "sings English"
         except ValueError as e: en = "NO ENGLISH"
         lg = sorted(b.tokens(b.cfg)[1]) or sorted({m[1] for d in (b.path, f"{b.path}/dsdur") if os.path.isdir(d) for f in os.listdir(d) for m in [re.fullmatch(r"dsdict-(\w+?)(-.*)?\.yaml", f)] if m}) or ["en"]
-        en += f" ({ACCENT[nm]})" if nm in ACCENT else ""; en += f"; languages: {' '.join(lg)}"
+        en += f" ({ACCENT[nm]})" if nm in ACCENT else ""; en += f"; languages: {' '.join(lg)}; sung here in: {' '.join(['en'] + [l for l in LANG if b.speaks(l)])}"
         r = span(nm); print(f"{nm}: {en}; " + (f"comfortable {NOTE(r[0])} to {NOTE(r[1])}; " if r else "range not measured (neural.py range " + nm + "); ") + f"colours: {', '.join(b.colours) or 'one'}; models: {', '.join(has)}; controls: gender{', ' if ctl else ''}{', '.join(ctl)}")
     print("bodies: " + ", ".join(f"{k} -> {cast(k)[0]}" for k in BODIES))
     if set(KNOWN) - set(banks()): print("not here yet, fetched the first time they are asked for (or: neural.py fetch NAME): " + ", ".join(f"{k} ({KNOWN[k][0]}, {KNOWN[k][2] / 1e6:.0f} MB)" for k in KNOWN if k not in banks()))
