@@ -87,7 +87,7 @@ def csing():
 
 if __name__ == "__main__" and sys.argv[1:2] == ["write"]:  # the quick ways first, before anything heavy is loaded: a singer that is up (NEURAL_LOADED=0: never), then bin/sing (NEURAL_C=0: never)
     import subprocess
-    _py = any(x.startswith("lang=") and x != "lang=en" for x in sys.argv[2:])  # a language given for the whole call: this file sings it. (bin/sing hands such a job back, status 3; a singer loaded before it knew the word would call it a mistake)
+    _py = any(x.startswith("lang=") and x != "lang=en" or x.startswith("accent=") for x in sys.argv[2:])  # a language or an accent given for the whole call: this file sings it. (bin/sing hands such a job back, status 3; a singer loaded before it knew the word would call it a mistake)
     _b = None if _py else csing(); _st = loaded(sys.argv[1:]) if os.environ.get("NEURAL_LOADED", "1") != "0" and not _py else None
     if _st is None and _b: _st = subprocess.run([_b, *sys.argv[1:]]).returncode
     if _st in (0, 1): sys.exit(_st)  # sung, or the score is wrong. Anything else (3: bin/sing asks for this file; a crash): this file sings
@@ -106,7 +106,7 @@ import numpy as np, soundfile as sf
 from scipy.ndimage import gaussian_filter1d, median_filter
 from scipy.signal import butter, sosfilt, resample_poly
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from phones import VOW, LANG, say, syllables, spell, about, tongue
+from phones import VOW, LANG, say, syllables, spell, about, tongue, home, accented, changed, accent as accent_rules
 from vocal import phrase, degree, midi, match, TAKE, BODY, BODIES
 
 SR = 44100
@@ -231,8 +231,10 @@ class Bank:
         """A language's sound -> this bank's name for it, for one model. English: `english`. Any other language of phones.LANG: through the bank's own dictionary for it, whose `replacements`
         rename the usual names of that language's sounds to the sounds this voice recorded for it (tiger sings the Spanish e as `ee`, the tapped r as `rs`); a sound the dictionary leaves alone
         is looked for as LANG/name and under its own name, then under the other names phones.LANG lists for it."""
-        if lang == "en": return self.english(cfg)
         k = (cfg["_dir"], lang)
+        if lang == "en":  # and Q, the stop in the throat, where this model has one: an accent may ask for it (phones.ACCENT)
+            if k not in self.maps: ph, _ = self.tokens(cfg); self.maps[k] = dict(self.english(cfg), **{"Q": q for q in [next((c for c in ("en/q", "q") if c in ph), None)] if q})
+            return self.maps[k]
         if k not in self.maps:
             ph, _ = self.tokens(cfg); L = tongue(lang); f = self.speaks(lang); out = {}
             if not f: raise ValueError(f"{self.name} has no {L['name']} sounds: it would sing {L['name']} words with an English mouth, so it does not sing them. Voices that have them: {', '.join(speakers(lang)) or 'none installed'}")
@@ -284,6 +286,25 @@ def speakers(lang):
     return out
 
 
+def spoken(syl, spec, told=None):
+    """A phrase in the sounds of the accent its line names, as this voice has them (phones.accented; a sound counts as had when every one of the voice's models has it). The phrase
+    itself when the line names no accent. told: a list that receives what was changed in which word."""
+    if not any(y.get("accent") for y in syl): return syl
+    if reference(spec): raise ValueError("an accent is sung with a voicebank's own sounds: a voice made from a recording has none to choose from")
+    b = voice(spec)[0]; A = accent_rules(next(y["accent"] for y in syl if y.get("accent")))[0]
+    def has(s, l):
+        try: return s == "AX" or all(s in b.sounds(cfg, l) for cfg in (b.cfg, *(q for q in b.sub.values() if q)))
+        except ValueError: return False
+    try: return accented(syl, has, told)
+    except ValueError as e: raise ValueError(f"{b.name}: {e}." + (f" Voices that have them: {', '.join(speakers(A['into'])) or 'none installed'}" if A.get("into") else ""))
+
+
+def accents():
+    """The accents a line may name (phones.ACCENT)."""
+    import phones
+    return list(phones.ACCENT)
+
+
 def tongue_of(syl):
     """The language a phrase is in: phrase() writes it on every syllable of a line that is not English."""
     return next((y["lang"] for y in syl if y.get("lang")), "en")
@@ -315,7 +336,7 @@ def frames(t, hop): return int(round(t / hop))
 
 def val(k, v):
     """A control's value as it is written in a score or a command: a number, but for the names of `pitch` and `body`, the one named setting of `tune`, and a line's language."""
-    return v if k in ("pitch", "body", "lang") or (k, v) == ("tune", "vowel") else float(v)
+    return v if k in ("pitch", "body", "lang", "accent") or (k, v) == ("tune", "vowel") else float(v)
 
 
 # tools/steer.py and tools/ear.py take `arrives` from this file's TEXT (loading the singer to borrow it costs seconds on every render): keep it free-standing, using nothing but numpy as np
@@ -360,7 +381,8 @@ def fresh(spec):
 def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
     """One singer, one phrase (the syllables phrase() returns). Returns audio that starts `lead` seconds before the first beat, so the breath and first consonant fit, and the lead."""
     if reference(spec): return croon(syl, reference(spec), seed, lead, tail, **ctl)
-    C = settle(dict(CTL, **ctl)); b, mix = voice(spec); b.seed = int(seed); hop = b.hop; A = b.cfg; shift = float(C["key"]); lang = tongue_of(syl); K = about(lang)
+    C = settle(dict(CTL, **ctl)); b, mix = voice(spec); b.seed = int(seed); hop = b.hop; A = b.cfg; shift = float(C["key"]); lang = tongue_of(syl); K = about(lang); Ks = {lang: K}
+    of = lambda p: (lambda s_, l_: (s_, l_, Ks.get(l_) or Ks.setdefault(l_, about(l_))))(*home(p, lang))  # (a sound's own name, its language, what is known of that language's sounds): an accent may borrow one (`es:o` in an English line)
     if C["draft"] and not C["steps"]: C["steps"] = 6  # a first listen: the three diffusion models take 6 steps instead of 20
     # ---- the sounds, in groups that each start on a vowel: the consonants that follow belong to it, up to the next vowel. The first group is silence (and a breath) and the first consonants.
     G = []; t0 = -lead; pre = ["SP"]
@@ -377,9 +399,12 @@ def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
     wdur = np.diff(edge); N = int(edge[-1]); names = [p for g in G for p in g["ph"]]; wdiv = [len(g["ph"]) for g in G]
 
     def tok(cfg):
-        ph, lg = b.tokens(cfg); en = b.sounds(cfg, lang); nm = [p if p in ("SP", "AP") else ("en/ax" if p == "AX" and "en/ax" in ph else "ax" if p == "AX" and "ax" in ph else en["AH" if p == "AX" else p]) for p in names]
-        if "AP" not in ph: nm = ["SP" if p == "AP" else p for p in nm]
-        return dict(tokens=[[ph[p] for p in nm]], languages=[[0 if p in ("SP", "AP") else lg.get(lang, 0) for p in nm]])  # a voice trained on several languages is told which one each sound belongs to
+        ph, lg = b.tokens(cfg); nm = []; ln = []; en = {}
+        for p in names:  # each sound under this model's own name for it, and the number of the language it is a sound of: a voice trained on several languages is told which one each sound belongs to
+            if p in ("SP", "AP"): nm.append(p if p in ph else "SP"); ln.append(0); continue
+            s_, l_ = home(p, lang); e_ = en.get(l_) or en.setdefault(l_, b.sounds(cfg, l_))
+            nm.append(("en/ax" if "en/ax" in ph else "ax" if "ax" in ph else e_["AH"]) if s_ == "AX" else e_[s_]); ln.append(lg.get(l_, 0))
+        return dict(tokens=[[ph[p] for p in nm]], languages=[ln])
 
     # ---- how long each sound lasts: the model's own sense of it, fitted so every vowel starts exactly on its note
     D = b.sub["dsdur"]
@@ -389,13 +414,13 @@ def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
         f.update(e, ph_midi=pm, spk_embed=b.embed(D, mix, len(names))); pred = np.maximum(b.run(D, "dur", f)["ph_dur_pred"][0], .5)
     else: pred = np.concatenate([[max(1., w - 6. * (n - 1))] + [6.] * (n - 1) for w, n in zip(wdur, wdiv)])
     if C["speed"] != 1:  # consonants take less or more of the time; vowels and silences absorb the difference
-        pred = np.array([d if p in K["vowels"] or p in ("SP", "AP") else d / C["speed"] for p, d in zip(names, pred)])
+        pred = np.array([d if p in ("SP", "AP") or of(p)[0] in of(p)[2]["vowels"] else d / C["speed"] for p, d in zip(names, pred)])
     dur = []; i = 0
     for g, w, n in zip(G, wdur, wdiv):
         p = pred[i:i + n].copy(); i += n
         if n > 1:  # the first sound of a group (its vowel or its silence) stretches; the consonants keep the length the model gave them unless there is no room
             if C["keep"] < .5 and g["ph"][0] not in ("SP", "AP") and w * hop < .26:  # the teacher's run clips (research/voice/tools/teach.py): on a short note each consonant takes up to the length real singers keep beside a short vowel, and the vowel gives way, down to `keep` of the note and never under 40 ms; two consonants share what is left in proportion
-                p[1:] = np.maximum(p[1:], np.array([REAL.get(x, 0.) if lang == "en" else KEPT.get(K["kind"].get(x), 0.) for x in g["ph"][1:]]) / hop); room = w - max(1., C["keep"] * w, .04 / hop)
+                p[1:] = np.maximum(p[1:], np.array([REAL.get(s_, 0.) if l_ == "en" else KEPT.get(k_["kind"].get(s_), 0.) for s_, l_, k_ in map(of, g["ph"][1:])]) / hop); room = w - max(1., C["keep"] * w, .04 / hop)
             else: room = w - max(1., min(.5 * w, .13 / hop) if g["ph"][0] not in ("SP", "AP") else 1.)  # on a short note the vowel keeps half of it
             rest = p[1:].sum()
             if rest > room: p[1:] *= room / rest
@@ -449,7 +474,7 @@ def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
         if not g.get("rest"): isv[e_:e_ + dur[i]] = True  # a group that is sung starts with its vowel
         i += k
     for p_, d_ in zip(names, dur):
-        if p_ in K["carry"]: son[a:a + int(d_)] = True  # these carry the pitch as a vowel does: 'hold' arrives on its l
+        if of(p_)[0] in of(p_)[2]["carry"]: son[a:a + int(d_)] = True  # these carry the pitch as a vowel does: 'hold' arrives on its l
         a += int(d_)
     for _ in range(3 if C["near"] > 0 else 0):
         a = 0; base = np.zeros(N)
@@ -606,7 +631,7 @@ def starts(x, when, thr=6., soft=3.):
     h = 110; f, t, Z = stft(x, SR, nperseg=660, noverlap=660 - h, window="hann", padded=False, boundary=None); t = t  # a frame every 2.5 ms, 15 ms wide
     e = 10 * np.log10((np.abs(Z[(f >= 500) & (f <= 4000)]) ** 2).sum(0) + 1e-12); out = []
     for T, d, *on in when:  # (time, length[, the consonants before the vowel[, their language]])
-        th = soft if on and on[0] and on[0][-1] in about(on[1] if len(on) > 1 else "en")["soft"] else thr  # these are nearly vowels themselves: only the last few dB tell them apart
+        th = soft if on and on[0] and (lambda s_, l_: s_ in about(l_)["soft"])(*home(on[0][-1], on[1] if len(on) > 1 else "en")) else thr  # these are nearly vowels themselves: only the last few dB tell them apart
         hold = e[(t > T + min(.05, .3 * d)) & (t < T + min(max(d * .9, .06), .25))]; k = np.flatnonzero((t > T - .16) & (t < T + .13))
         if len(hold) < 3 or len(k) < 8: out.append(np.nan); continue
         lvl = np.median(hold); w = e[k]; lo = int(np.argmin(w[:int(len(w) * .75)]))  # the quietest moment before the vowel
@@ -703,7 +728,7 @@ def timing(wav, score, sound=None, shift=0.):
         x, sr = sf.read(wav); x = x.mean(1) if x.ndim > 1 else x; x = resample_poly(x, SR, sr) if sr != SR else x
         if sound is None: sound = next((k for k in sorted(S, key=len, reverse=True) if os.path.basename(wav).startswith(k)), None)
     else: x = np.asarray(wav, float)
-    d = S[sound or next(iter(S))]; when = [(at + y["t"] + shift, y["d"], y["on"], y["word"], y.get("lang", "en")) for at, syl, _ in d["lines"] for y in syl]
+    d = S[sound or next(iter(S))]; when = [(at + y["t"] + shift, y["d"], y["on"], y["word"], y.get("lang", "en")) for at, syl, _ in d["lines"] for y in accented(syl)]
     e = starts(x, [(*w[:3], w[4]) for w in when]) * 1000; e[np.abs(e) > 150] = np.nan; ok = np.isfinite(e)
     return dict(rows=[(w[3], round(w[0], 4), None if not o else round(float(v), 1)) for w, v, o in zip(when, e, ok)], mean=float(np.nanmean(e)) if ok.any() else None, spread=float(np.nanstd(e)) if ok.any() else None, measured=int(ok.sum()), of=len(e))
 
@@ -721,15 +746,16 @@ def polish(x):
 
 
 # ---------------------------------------------------------------- scores
-def read(path, lang="en"):
-    """A vocal.py score, plus what only this singer reads from its comments: `# neural BODY = VOICE key=value ...` (BODY * is every body), and a line's language (`# lang=es` after the line;
-    `lang`: the language of every line that names none)."""
+def read(path, lang="en", accent=None):
+    """A vocal.py score, plus what only this singer reads from its comments: `# neural BODY = VOICE key=value ...` (BODY * is every body), a line's language (`# lang=es` after the line;
+    `lang`: the language of every line that names none) and a line's accent (`# accent=london`; `accent`: the accent of every English line that names none)."""
     bpm = 120.; key = "A minor"; cur = None; S = {}; own = {}; who = {}
     for no, l in enumerate(open(path), 1):
         m = re.match(r"\s*#\s*neural\s+(\S+)\s*=\s*(\S+)(.*)", l)
         if m:
             who[m[1]] = (m[2], {k: val(k, v) for k, v in (a.split("=") for a in m[3].split())})
             if "lang" in who[m[1]][1]: raise ValueError(f"{path} line {no}: a language belongs to the words, not to the voice: write lang={who[m[1]][1]['lang']} after the line it is for")
+            if "accent" in who[m[1]][1]: raise ValueError(f"{path} line {no}: an accent is written after the line it is for (# accent={who[m[1]][1]['accent']}), as a language is: a voice sings each line the way that line says")
             continue
         raw = l; l = re.sub(r"(^|\s)#.*", "", l).strip()
         if not l: continue
@@ -744,7 +770,9 @@ def read(path, lang="en"):
                 d = dict(a.split("=") for a in w[1:])
                 if set(d) - set(TAKE): raise ValueError(f"a take has: {', '.join(TAKE)}")
                 S[cur]["takes"].append(dict(TAKE, **{k: v if k == "body" else float(v) for k, v in d.items()}))
-            elif w[0].startswith("@"): S[cur]["own"].append({k: val(k, v) for k, v in re.findall(r"(\w+)=([-\w.]+)", raw.partition("#")[2])}); S[cur]["lines"].append((float(w[0][1:]) * 60 / bpm, phrase(" ".join(w[1:]), bpm, S[cur]["own"][-1].pop("lang", lang)), " ".join(x.split(":")[0].strip("!?") for x in w[1:] if not x.startswith("_"))))
+            elif w[0].startswith("@"):
+                o_ = {k: val(k, v) for k, v in re.findall(r"(\w+)=([-\w.]+)", raw.partition("#")[2])}; S[cur]["own"].append(o_); lg_ = o_.pop("lang", lang); ac_ = o_.pop("accent", accent if lg_ == "en" else None)
+                S[cur]["lines"].append((float(w[0][1:]) * 60 / bpm, phrase(" ".join(w[1:]), bpm, lg_, ac_), " ".join(x.split(":")[0].strip("!?") for x in w[1:] if not x.startswith("_"))))
             else: raise ValueError("a line starts with @BEAT, take, sound, body, bpm or key")
         except (ValueError, IndexError) as e: raise ValueError(f"{path} line {no}: {e}")
     return bpm, key, S, own, who
@@ -783,12 +811,12 @@ def remember(h, x, lead, e, most=200):
     for _, f in sorted((os.path.getmtime(f"{SUNG}/{f}"), f) for f in os.listdir(SUNG))[:-most]: os.remove(f"{SUNG}/{f}")
 
 
-def write(path, only=None, align=False, again=False, lang="en", **ctl):
+def write(path, only=None, align=False, again=False, lang="en", accent=None, **ctl):
     """Every sound of a score to sounds/NAME/SOUND-v1-1.wav (44.1 kHz, stereo, 24 bits; the file starts at beat 0 of the score). Nothing is sung twice: a phrase with the same words, notes, starts, voice, controls
     and seed as one sung before is taken from where it was kept (see stamp), and a sound whose every phrase and mix setting is as last time is left as it is. again (--again, or NEURAL_KEEP=0)
     sings everything again."""
     import time, hashlib
-    bpm, key, S, own, who = read(path, lang); st = os.path.splitext(os.path.basename(path))[0]; os.makedirs(f"{ROOT}/sounds/{st}", exist_ok=True); words = {}; use = not again and not align and os.environ.get("NEURAL_KEEP", "1") != "0"
+    bpm, key, S, own, who = read(path, lang, accent); st = os.path.splitext(os.path.basename(path))[0]; os.makedirs(f"{ROOT}/sounds/{st}", exist_ok=True); words = {}; use = not again and not align and os.environ.get("NEURAL_KEEP", "1") != "0"
     for f in os.listdir(f"{ROOT}/sounds/{st}"):
         if f.endswith(".wav") and f[:-9] not in S or f.endswith(".sung") and f[:-10] not in S: os.remove(f"{ROOT}/sounds/{st}/{f}")
     for nm, d in S.items():
@@ -809,6 +837,7 @@ def write(path, only=None, align=False, again=False, lang="en", **ctl):
             rng = np.random.default_rng(int(t["seed"]) * 77 + k); used.append(spec)
             for j, (at, syl, _) in enumerate(d["lines"]):
                 sy = [dict(s, notes=[((degree(m, int(t["harm"]), key) if t["harm"] else m) + 12 * int(t["oct"]), dd) for m, dd in s["notes"]], t=s["t"] + (rng.normal() * t["loose"] / 1000 if k else 0)) for s in syl]
+                sy = spoken(sy, spec)  # a line with an accent: its words in that accent's sounds, as this voice has them
                 sd = int(t["seed"]) * 131 + j * 7 + k; cj = dict(c, **d["own"][j]); jobs.append((k, j, t, at, sy, spec, sd, cj, stamp(spec, sd, sy, cj) if use else None))
         whole = hashlib.sha1(json.dumps([L, [[q[8], q[2]["gain"], q[2]["pan"], q[2]["late"], q[3]] for q in jobs]]).encode()).hexdigest() if all(q[8] for q in jobs) else None
         words[nm] = " ".join(t for _, _, t in d["lines"]); head = f"{st}/{nm}: {len(d['lines'])} lines, {len(d['takes']) or 1} takes ({', '.join(used)}), {L * bpm / 60:.1f} beats, "
@@ -956,10 +985,10 @@ def judge(st):
     print(f"words understood: {np.mean(tot):.0%}")
 
 
-def attempt(text, spec=None, note="A3", out=None, lang="en", **ctl):
+def attempt(text, spec=None, note="A3", out=None, lang="en", accent=None, **ctl):
     """Sing a plain sentence on one note, to test a voice or a word."""
     spec = spec or cast("ana")[0]; n = lambda w: len(spell(w, lang)[0])
-    syl = phrase(" ".join(f"{w}:{'/'.join([note] * n(w))}:{'/'.join(['0.8'] * n(w))}" for w in text.split()), 120, lang); x, _ = perform(syl, spec, **ctl); x = polish(x)
+    syl = phrase(" ".join(f"{w}:{'/'.join([note] * n(w))}:{'/'.join(['0.8'] * n(w))}" for w in text.split()), 120, lang, accent); x, _ = perform(spoken(syl, spec), spec, **ctl); x = polish(x)
     if out: os.makedirs(os.path.dirname(out), exist_ok=True); sf.write(out, np.stack([x, x], 1), SR, subtype="PCM_24")
     return x
 
@@ -1016,12 +1045,12 @@ def voices():
 def main(a):
     kv = r"[a-z]+=[-\w.]+"; ctl = {k: val(k, v) for k, v in (x.split("=") for x in a if re.fullmatch(kv, x))}; a = [x for x in a if not re.fullmatch(kv, x)]
     if "--pitch" in a: ctl["pitch"] = a.pop(a.index("--pitch") + 1); a.remove("--pitch")
-    lang = ctl.pop("lang", "en"); tongue(lang) if lang != "en" else None
-    if set(ctl) - set(CTL) - {"shift"}: raise ValueError(f"controls are: {', '.join(CTL)}, and lang (the language of the words: en, {', '.join(LANG)})")
+    lang = ctl.pop("lang", "en"); tongue(lang) if lang != "en" else None; acc = ctl.pop("accent", None); accent_rules(acc) if acc else None
+    if set(ctl) - set(CTL) - {"shift"}: raise ValueError(f"controls are: {', '.join(CTL)}, lang (the language of the words: en, {', '.join(LANG)}) and accent (another way of saying English words: {', '.join(accents())})")
     only = a.pop(a.index("--voice") + 1) if "--voice" in a else None; a = [x for x in a if x != "--voice"]; c = a[0] if a else ""
     al = "--align" in a; js = "--json" in a; ag = "--again" in a; a = [x for x in a if x not in ("--align", "--json", "--again")]; c = a[0] if a else ""
     if c == "write":
-        write(a[1], only, al, ag, lang, **ctl)
+        write(a[1], only, al, ag, lang, acc, **ctl)
         if os.environ.get("NEURAL_C", "1") != "0" and os.path.exists(f"{ROOT}/engine/sing.c"): flat(stale())  # bin/sing handed this job back, perhaps for a voice it had no flat file of: it has one now
     elif c == "fetch":
         if not a[1:]: raise ValueError(f"fetch which voice? Known: {', '.join(KNOWN)}")
@@ -1036,8 +1065,12 @@ def main(a):
     elif c == "voices": voices()
     elif c == "range":
         for v in a[1:] or list(banks()): r = span(v, True); print(f"{v}: comfortable {NOTE(r[0])} to {NOTE(r[1])}" if r else f"{v}: not known")
-    elif c == "try": x = attempt(*a[1:4], out=f"{ROOT}/sounds/lab/neural-v1-1.wav", lang=lang, **ctl); h = heard(x, lang=lang); print(f"heard: {h} ({match(a[1], h):.0%})  sounds/lab/neural-v1-1.wav")
-    else: raise ValueError("neural.py write SCORE [--voice V] [--again] [key=value ...] | serve [MINUTES] | fetch VOICE ... | flat | try \"words\" [VOICE] [NOTE] | timing FILE.wav SCORE [SOUND] [shift=S] [--json] | voices | range [VOICE ...] | judge SET")
+    elif c == "accent":  # what an accent does to a line on a voice: the words in its sounds, and which sound changed in which word
+        if len(a) < 3: raise ValueError(f"neural.py accent NAME \"words\" [VOICE]. Accents: {', '.join(accents())}")
+        spec = a[3] if len(a) > 3 else cast("ana")[0]; told = []; syl = spoken(phrase(" ".join(f"{w}:{'/'.join(['A3'] * len(spell(w)[0]))}:{'/'.join(['1'] * len(spell(w)[0]))}" for w in a[2].split()), 120, "en", a[1]), spec, told)
+        print(f"{a[1]} ({accent_rules(a[1])[0]['name']}) on {spec}: " + " | ".join(" ".join([*y["on"], y["v"], *y["co"]]) for y in syl)); print(f"changed: {changed(told) or 'nothing in these words'}")
+    elif c == "try": x = attempt(*a[1:4], out=f"{ROOT}/sounds/lab/neural-v1-1.wav", lang=lang, accent=acc, **ctl); h = heard(x, lang=lang); print(f"heard: {h} ({match(a[1], h):.0%})  sounds/lab/neural-v1-1.wav")
+    else: raise ValueError("neural.py write SCORE [--voice V] [--again] [key=value ...] | serve [MINUTES] | fetch VOICE ... | flat | try \"words\" [VOICE] [NOTE] | accent NAME \"words\" [VOICE] | timing FILE.wav SCORE [SOUND] [shift=S] [--json] | voices | range [VOICE ...] | judge SET")
 
 
 if __name__ == "__main__":

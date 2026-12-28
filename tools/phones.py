@@ -200,3 +200,147 @@ def about(lang="en"):
     """What a singer needs to know of a language's sounds: dict(vowels, carry, soft, kind)."""
     if lang == "en": return dict(vowels=tuple(VOW), carry=("M", "N", "NG", "L", "R", "W", "Y"), soft=("L", "R", "W", "Y", "HH"), kind={k: ("glide" if c["kind"] in ("nasal", "glide") else "fric" if c["kind"] in ("fric", "h") else "voiced" if c.get("v") else "stop") for k, c in CON.items()})
     L = tongue(lang); return {k: L[k] for k in ("vowels", "carry", "soft", "kind")}
+
+
+# ---------------------------------------------------------------- accents: other sounds for the same English words
+# One entry of ACCENT per accent, and nothing about any accent anywhere else. An accent is, to a first approximation, other sounds for the same words: its rules rewrite the sounds of
+# each English word after the dictionary (say) and before a voice's own names for them (tools/neural.py). A rule is (the sounds it is for, when, what they become, what it does in
+# plain words or None for a change not worth telling[, strength]):
+#   when      None (always) or a test of the sound in its place c: c.p the sound, c.prev and c.next its neighbours in the phrase (None at a pause and at the ends), c.next2 the one
+#             after, c.first / c.last whether it begins / ends its word, c.slot (on: before its syllable's vowel, v: the vowel, co: after it), c.weak (its syllable carries no
+#             stress), c.word the written word, c.letter the vowel letter behind its syllable's vowel where the spelling tells
+#   becomes   the sounds in its place ("" for none), or a function of c that gives them. `a|b` is a, or b on a voice that has not every sound of a. A sound is named as English
+#             names it, or Q (the stop in the throat of 'uh-oh'), or `es:o` for a sound of another language of LANG that the voice has (its own Spanish o). A vowel stays one
+#             vowel: an accent never changes the number of syllables, so a line keeps its notes
+#   strength  1 light, 2 the usual (when absent), 3 full: accent=london uses the rules up to 2, london-light up to 1, london-full all of them
+# base: the accent these rules are applied on top of.  into: the language whose sounds the whole word is sung in (a name without a prefix is then that language's, English ones
+# are `en:SH`, and only a voice that has the language sings the accent).  Measured in research/voice/notes/accents.md.
+ACCENT = {}
+_VX = {*VOW, "AX"}
+_forms = lambda words: {f for b in words.split() for f in (b, b + "s", b + "es", b + "ed", b + "d", b + "ing", b + "er", b + "ers", b + "'s", *((b[:-1] + "ing", b[:-1] + "er") if b.endswith("e") else ()))}
+# the words that have the broad a in the south of England (it is a list, not a rule: 'pass' has it and 'mass' has not)
+_BATH = _forms("ask after afternoon answer aunt bath basket blast branch brass calf can't cast castle chance chant class clasp command craft dance daft demand disaster draft enchant enhance "
+               "example fast fasten france glance glass grant grasp grass half last laugh laughter mask master nasty pass past path plant plaster raft rather sample shaft shan't slant staff stance "
+               "task trance vast advance advantage")
+_OF = set("from of what what's was wasn't because 'cause".split())  # said with the rounded o there, with 'uh' in America
+_o = lambda c: (c.letter or ("o" if "o" in c.word else "")) == "o"  # is this vowel written with an o?
+
+ACCENT["british"] = dict(name="southern English", rules=[
+    ("R", lambda c: c.next not in _VX, "", "no r after a vowel (car, morning), unless a vowel follows"),
+    ("ER", lambda c: c.next in _VX, "AX R", "er as a plain 'uh' (never, girl)"), ("ER", None, "AX", "er as a plain 'uh' (never, girl)"),
+    ("AE", lambda c: not c.weak and c.word in _BATH, "AA", "the broad a of dance, last and can't"),
+    ("AA", lambda c: (c.next != "R" or c.next2 in _VX) and (_o(c) or c.prev == "W"), "AO", "the rounded o of hot, body and want"),
+    ("AH", lambda c: c.word in _OF, "AO", "the rounded o in from, of, what and was"),
+    ("UW", lambda c: not c.first and c.prev in ("T", "D", "N") and bool(re.search("u|ew", c.word)) and "oo" not in c.word, "Y UW", "a y in new and tune")])
+
+ACCENT["london"] = dict(name="London street", base="british", rules=[
+    ("TH", lambda c: c.first, "T", "th as t at a word's start (thing)"), ("TH", None, "F", "th as f inside and at the end of a word (nothing, mouth)"),
+    ("DH", lambda c: c.first, "D", "th as d at a word's start (the, that, this)"), ("DH", None, "V", "th as v inside and at the end of a word (brother, with)"),
+    # the t that London stops in the throat: after a vowel, n or l, when it ends a syllable ('right', 'what a') or starts a weak one inside a word ('booty', 'water'); never 'tr'
+    ("T", lambda c: not c.first and c.prev in {*_VX, "N", "L"} and c.next != "R" and (c.slot == "co" or c.weak and c.next in _VX), "Q|T", "t as a stop in the throat between vowels and at a word's end (booty, right)"),
+    ("EY", None, "es:e|EH", "the long a as one vowel (shake, stay)"), ("OW", None, "es:o|AO", "the long o as one vowel (go, home)"),
+    ("AY", None, "AA", "the long i as a broad a (my, right)", 3), ("NG", lambda c: c.last and c.weak and c.prev == "IH", "N", "-ing as -in (going)", 3)])
+
+ACCENT["latin"] = dict(name="Spanish-speaking", into="es", rules=[
+    ("IH", None, "i", "the short i as the i of 'si' (this, with)"), ("AE", None, "a", "the a of cat as the Spanish a"),
+    ("AA", _o, "o", "the o of hot as the Spanish o"), ("AA", None, "a", None),
+    ("AH", lambda c: c.weak, lambda c: c.letter or "a", "the weak vowel as the written one (the: de, tonight: tu-nait)"),
+    ("AH", lambda c: c.letter == "o" and c.prev != "W", "o", "the vowel of love and come as o"), ("AH", None, "a", "the vowel of but and up as a"),
+    ("ER", None, lambda c: ("o" if c.letter == "o" else c.letter if c.weak and c.letter in ("a", "u") else "e") + " r", "er as a vowel and a tapped r (never, world)"),
+    ("EY", None, "e I", None), ("AY", None, "a I", None), ("OY", None, "o I", None), ("AW", None, "a U", None), ("OW", None, "o", "the long o as one vowel (go, home)"),
+    ("IY", None, "i", None), ("EH", None, "e", None), ("AO", None, "o", None), ("UH UW", None, "u", None),
+    ("TH", None, "t", "th as t (think, with)"), ("DH", lambda c: c.first, "d", "th as d (the, that)"), ("DH", None, "D", None),
+    ("V", lambda c: c.last, "f", "v as f at a word's end (love)"), ("V", lambda c: c.first, "b", "v as b (very)"), ("V", None, "B", "v as the soft b (never)"),
+    ("Z", None, "s", "z as s (is, crazy)"), ("SH", None, "ch", "sh as ch (shake)", 3), ("SH ZH", None, "en:SH", None), ("JH", None, "Y", "j as the y of 'yo' (just)"),
+    ("HH", None, "x", "h as the Spanish j (hot, home)"), ("R", lambda c: c.first, "rr", "a rolled r at a word's start (right)", 3), ("R", None, "r", "r as one tap of the tongue (from, right)"),
+    ("B D G", lambda c: not c.first and c.prev in _VX and c.next in _VX, lambda c: c.p, "b, d and g soft between vowels (body, lady)"),  # Spanish names its soft b, d and g B, D and G
+    ("P T K", None, lambda c: c.p.lower(), "p, t and k without their puff of air"), ("NG", None, "en:NG|n", None), ("W", None, "w", None), ("Y", None, "y", None),
+    ("B D G CH F S M N L", None, lambda c: c.p.lower(), None)])
+
+
+def accent(name):
+    """(the entry of ACCENT, the strength 1 to 3) for an accent as a line names it (london, london-light, london-full), or one plain line that says which accents there are."""
+    nm, _, s = str(name or "").partition("-")
+    if nm not in ACCENT or s not in ("", "light", "full"): raise ValueError(f"I have no accent '{name}'. Accents: {', '.join(ACCENT)} (and NAME-light, NAME-full)")
+    return ACCENT[nm], dict(light=1, full=3).get(s, 2)
+
+
+def home(sound, lang="en"):
+    """(a sound's own name, the language it is a sound of): `es:o` is the Spanish o inside a line of another language; a name without a prefix is of the line's language."""
+    l, _, s = sound.rpartition(":"); return s, l or lang
+
+
+def _vowel(sound, lang):
+    s, l = home(sound, lang); return s in _VX if l == "en" else s in LANG[l]["vowels"]
+
+
+def _stress(word):
+    """cmudict's mark on each vowel of an English word ('0' weak, '1' and '2' said); every vowel of a word spelled as sounds is said."""
+    if word.startswith("{"): return ["1"] * sum(x in VOW for x in word.strip("{}").upper().split())
+    say(word); return [x[-1] for x in _d[re.sub(r"[^a-z']", "", word.lower())][0] if x[-1].isdigit()]
+
+
+def _letters(word, n):
+    """The vowel letter behind each of an English word's n vowels, where its spelling has as many groups of vowel letters (a silent last e apart): 'tonight' o i, 'station' a o
+    (a group's last letter), 'people' o e. None where the spelling does not tell."""
+    w = re.sub(r"[^a-z]", "", word.lower()).replace("qu", "q"); g = re.findall(r"[aeiou]+|(?<=[^aeiou])y", w)
+    if len(g) == n + 1 and re.search(r"[^aeiou]e$", w): g = g[:-1]
+    return ["i" if x[-1] == "y" else x[-1] for x in g] if len(g) == n and not word.startswith("{") else None
+
+
+class _Place:
+    """One sound of a phrase as a rule sees it."""
+    __slots__ = "p prev next next2 first last slot weak word letter".split()
+
+
+def accented(syl, has=lambda sound, lang: True, told=None):
+    """A phrase's syllables (vocal.phrase) in the sounds of the accent its line names, for a voice that `has(sound, language)`; the phrase itself when the line names none.
+    told: a list that receives (what the rule does, the word) for every sound a rule changed. A phrase sung into another language's sounds carries that language on every syllable."""
+    name = next((y["accent"] for y in syl if y.get("accent")), None)
+    if not name: return syl
+    A, level = accent(name); S = []; k = 0; wn = 0
+    while k < len(syl):  # the phrase as one row of sounds, each knowing its syllable, its word and whether a pause comes before it
+        w = syl[k]["word"]; st = _stress(w); n = max(1, len(st)); lt = _letters(w, n) or [None] * n
+        for j in range(min(n, len(syl) - k)):
+            y = syl[k + j]; i0 = len(S); nfo = dict(k=k + j, w=wn, weak=j < len(st) and st[j] == "0", word=re.sub(r"[^a-z']", "", w.lower()), letter=lt[j])
+            S += [dict(nfo, p=p, slot=sl) for sl, ps in (("on", y["on"]), ("v", [y["v"]]), ("co", y["co"])) for p in ps]
+            if k + j and y["t"] - (syl[k + j - 1]["t"] + syl[k + j - 1]["d"]) > .06: S[i0]["gap"] = True
+        k += n; wn += 1
+    chain = []; a = A
+    while a: chain.insert(0, a); a = ACCENT.get(a.get("base"))
+    for a in chain:
+        into = a.get("into", "en"); out = []; gap = False
+        for i, x in enumerate(S):
+            c = _Place(); c.p = x["p"]; nx = S[i + 1] if i + 1 < len(S) and not S[i + 1].get("gap") else None; n2 = S[i + 2] if nx and i + 2 < len(S) and not S[i + 2].get("gap") else None
+            c.prev = S[i - 1]["p"] if i and not x.get("gap") else None; c.next = nx and nx["p"]; c.next2 = n2 and n2["p"]; c.first = not i or S[i - 1]["w"] != x["w"]; c.last = i + 1 == len(S) or S[i + 1]["w"] != x["w"]
+            c.slot = x["slot"]; c.weak = x["weak"]; c.word = x["word"]; c.letter = x["letter"]; new = [x["p"] if into == "en" else f"en:{x['p']}"]; gap = gap or bool(x.get("gap"))
+            for snd, when, becomes, what, lvl in ((*r, 2)[:5] for r in a["rules"]):
+                if x["p"] in snd.split() and lvl <= level and (when is None or when(c)):
+                    alts = [b.split() for b in (becomes(c) if callable(becomes) else becomes).split("|")] or [[]]; got = next((b for b in alts if all(has(*home(s, into)) for s in b)), None)
+                    if got is None and into != "en": raise ValueError(f"the {a['name']} accent is sung with a voice's own {LANG[into]['name']} sounds, and this voice has not '{alts[0][0]}'")
+                    if got is not None and (into != "en" or got != [x["p"]]):  # (into another language every name is new: B is then its soft b)
+                        new = got
+                        if told is not None and what: told.append((what, x["word"]))
+                    break
+            if x["slot"] == "v":  # a vowel stays one vowel: what comes before it joins the consonants that lead to it, what comes after joins those that follow
+                v = next((q for q, s in enumerate(new) if _vowel(s, into)), None)
+                if v is None: raise ValueError(f"the {a['name']} accent leaves '{x['word']}' without a vowel ({x['p']} -> {' '.join(new) or 'nothing'})")
+                slots = ["on"] * v + ["v"] + ["co"] * (len(new) - v - 1)
+            else: slots = [x["slot"]] * len(new)
+            for s, sl in zip(new, slots):  # a pause before a sound that is gone stands before the next one
+                z = {q: v_ for q, v_ in x.items() if q != "gap"}; z.update(p=s, slot=sl)
+                if gap: z["gap"] = True; gap = False
+                out.append(z)
+        S = out
+    into = A.get("into", "en"); res = []
+    for k, y in enumerate(syl):
+        mine = [x for x in S if x["k"] == k]; z = {q: v for q, v in y.items() if q != "accent"}
+        res.append(dict(z, on=[x["p"] for x in mine if x["slot"] == "on"], v=next(x["p"] for x in mine if x["slot"] == "v"), co=[x["p"] for x in mine if x["slot"] == "co"], spoken=name, **(dict(lang=into) if into != "en" else {})))
+    return res
+
+
+def changed(told):
+    """What an accent did to a line, for a person: 'th as d at a word's start (the, that, this): the, the; ...' from the list `accented` fills."""
+    by = {}
+    for what, word in told: by.setdefault(what, []).append(word)
+    return "; ".join(f"{what.split(' (')[0]}: {', '.join(dict.fromkeys(ws))}" for what, ws in by.items())
