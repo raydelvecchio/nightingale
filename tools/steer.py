@@ -1965,7 +1965,7 @@ def sung(song_path, outdir, draft=False):
     made = lambda no: "\n".join([SUNGV, text[no - 1], last_("bpm"), last_("swing"), last_("groove")] + under_)  # what NAME.txt holds beside a finished NAME.wav, as text the command file can compare
     st = "sung_" + re.sub(r"[^A-Za-z0-9]+", "_", os.path.basename(os.path.dirname(os.path.abspath(outdir))) or setname(song_path)); sc = f"{outdir}/{st}.txt"  # named after the song's build folder, so an older version of a song being rendered for comparison sings into the same place
 
-    def perform(todo, seeds=None, quiet=False):  # the lines of todo sung in one call of the singer: NAME.sung.wav for each
+    def perform(todo, seeds=None, quiet=False, only=None):  # the lines of todo sung in one call of the singer: NAME.sung.wav for each
         rows = [f"# made by tools/steer.py from {rel(song_path)}: the sung lines that changed, as the singer reads them (one bar of lead, the song's swing and groove). Edit the song, not this file", f"bpm {num(bpm)}", f"key {G['key']}"]
         for ln in todo:
             if (BARLEAD + warp(min(s[0]["edges"][0] for s in ln["syl"]))) * b < .7: raise ValueError(f"{rel(song_path)} line {ln['no']}: '{ln['name']}' starts too long before its bar for the singer to breathe in: start it later, or put it a bar earlier and add 4 to its beats")
@@ -1976,6 +1976,7 @@ def sung(song_path, outdir, draft=False):
                 rows.append(Score.text(dict(syl=s, note="")) + "  # " + " ".join(f"{k}={v}" for k, v in c.items()))
         open(sc, "w").write("\n".join(rows) + "\n"); t0 = time.time(); said = sing("neural", sc)
         if quiet: said = "\n".join(l for l in said.splitlines() if l.startswith("!"))
+        if only: said = "\n".join(l for l in said.splitlines() if not re.match(rf"(! )?{st}/\w+__0\b", l))
         for ln in todo:
             x, sr = sf.read(f"{ROOT}/sounds/{st}/{ln['name']}-v1-1.wav", dtype="float32"); x = x.mean(1) if x.ndim > 1 else x
             sf.write(f"{outdir}/{ln['name']}.sung.wav", x, sr, subtype="PCM_24"); open(f"{outdir}/{ln['name']}.sung.txt", "w").write(ln["stamp"])
@@ -1996,15 +1997,14 @@ def sung(song_path, outdir, draft=False):
     again = lambda rows: [r for r in rows if r["proven"] and r["check"] not in ("key", "robotic")]  # what another performance could cure: not the notes, and not who sings
     new = lambda rows, before: [r for r in rows if r["proven"] and (r["check"], r["says"]) not in {(q["check"], q["says"]) for q in before}]  # what a later step added to the faults
 
-    def off(ln):  # the stressed and held syllables of a sung line whose settled pitch is more than OFFCENTS from the written note: [(word, cents)], and how far all syllables are off on average
-        x, sr = sf.read(f"{outdir}/{ln['name']}.sung.wav", dtype="float32"); Y = [(y, j) for s in ln["syl"] for y in s for j in range(len(y["midi"]))]; st = [q for s in ln["syl"] for q in stressof(s)]; k = -1; rows = []
+    def off(ln, f=None):  # how far each sung note of a line sits from its written note, in cents, from the settled part of its sound: dict(cents, strong: which are stressed, held or end a phrase, words, far: [(word, cents)] the strong ones more than OFFCENTS off, mean)
+        x, sr = sf.read(f or f"{outdir}/{ln['name']}.sung.wav", dtype="float32"); rows = []
         for s in ln["syl"]:
-            for y in s:
-                k += 1
+            for y, st in zip(s, stressof(s)):
                 for j, m in enumerate(y["midi"]):
-                    a_, b_ = (BARLEAD + warp(y["edges"][j])) * b, (BARLEAD + warp(y["edges"][j + 1])) * b; rows.append((word(y["word"]).split("/")[min(y["k"], word(y["word"]).count("/"))], a_, b_ - a_, m, (st[k] == 2 and j == 0) or y["edges"][j + 1] - y["edges"][j] >= 1 or y is s[-1]))
-        c, _ = pitches(x, sr, [(a_, d_, m) for _, a_, d_, m, _ in rows]); c = [float(v) if v == v else 0. for v in c]
-        return [(w, v) for (w, _, _, _, strong), v in zip(rows, c) if strong and abs(v) > OFFCENTS], float(np.mean(np.abs(c))) if c else 0.
+                    a_, b_ = (BARLEAD + warp(y["edges"][j])) * b, (BARLEAD + warp(y["edges"][j + 1])) * b; rows.append((word(y["word"]).split("/")[min(y["k"], word(y["word"]).count("/"))], a_, b_ - a_, m, (st == 2 and j == 0) or y["edges"][j + 1] - y["edges"][j] >= 1 or y is s[-1]))
+        c, _ = pitches(x, sr, [(a_, d_, m) for _, a_, d_, m, _ in rows]); c = [float(v) if v == v else 0. for v in c]; strong = [r[4] for r in rows]
+        return dict(cents=c, strong=strong, words=[r[0] for r in rows], far=[(r[0], v) for r, v in zip(rows, c) if r[4] and abs(v) > OFFCENTS], mean=float(np.mean(np.abs(c))) if c else 0.)
 
     stamp = lambda ln: sha(SUNGV, ln["voice"], sorted(ln["ctl"].items()), ln["seed"], ln["phrases"], bpm, sw, gr, ln["feel"] == "robot") if ln["kind"] == "sung" else sha(SUNGV, CHANTV, "chant", ln["who"], ln["words"], ln["repeat"], ln["seed"], bpm, sw, gr, chantnotes(G, ln, song_path)["notes"])
     for ln in L: ln["stamp"] = stamp(ln)
@@ -2015,18 +2015,32 @@ def sung(song_path, outdir, draft=False):
         chanted(ln, song_path, outdir, G); ln["stamp"] = stamp(ln); open(f"{outdir}/{ln['name']}.sung.txt", "w").write(ln["stamp"])
     for ln in L: ln["bad"] = []
     if [ln for ln in stale if ln["kind"] == "sung"]:
-        ss = [ln for ln in stale if ln["kind"] == "sung"]; dt = perform(ss); print(f"sung    {len(ss)} line{'s' * (len(ss) != 1)} ({', '.join(ln['name'] for ln in ss)}) in {dt:.1f} s, singer loaded once; {sum(l['kind'] == 'sung' for l in L) - len(ss)} played from what was already sung")
-        for ln in ss:  # each new performance is judged: by the gate, and by how far its stressed and held syllables sit from their notes. A line that fails is sung again as another
-            nm = ln["name"]; src = f"{outdir}/{nm}.sung.wav"; best = None; t0 = time.time(); robot = ln["feel"] == "robot" or float(ln["ctl"].get("expr", 1)) < .6  # performance of the same notes, TRIES times at most, and the best is kept
-            for k in range(TRIES + 1):
-                sd = ln["seed"] + 100 * k
-                if k: perform([ln], {nm: sd}, quiet=True)
-                rows = passes(ln, src, "", quiet=True); far, mean = off(ln) if not robot else ([], 0.); cost = (len(again(rows)), len(far), mean)
-                if best is None or cost < best[0]: best = (cost, sd, far, k); shutil.copyfile(src, src[:-4] + ".best.wav")
-                if not again(rows) and not far: break
-            os.replace(src[:-4] + ".best.wav", src); far = best[2]
-            if k: print(f"sung    {nm} {k} more time{'s' * (k != 1)} as other performances of the same notes, in {time.time() - t0:.1f} s: " + (f"performance {best[3] + 1} is kept" + (", with every stressed and held syllable within 50 cents of its note" if not far else "")))
-            for w, v in far: print(f"! {nm}: '{w}' is sung {abs(v):.0f} cents {'sharp' if v > 0 else 'flat'} of its written note in the best of {k + 1} performances: the singer leans away from this note here. Change the note, or the notes around it")
+        # The singer's own pitch style is kept (every take rated 4 or 5 has it). Its tuning control (tune, 1 by default) centres each NOTE on the score, and a note includes the
+        # unvoiced end of a syllable such as 'shake' or 'left', so the vowel itself can come out two or three semitones sharp; with the control off the singer's own intonation is
+        # closer but flat on high notes. Until the singer has a tuning that centres the vowel, every line is sung both ways in the same call, each stressed and held syllable is
+        # measured in both, and the line is sung once more with the amount of tuning in between that puts them nearest their notes. A line that says tune= or feel=robot is left alone
+        ss = [ln for ln in stale if ln["kind"] == "sung"]; free = lambda ln: ln["feel"] != "robot" and "tune" not in ln["ctl"] and float(ln["ctl"].get("expr", 1)) >= .6 and str(ln["ctl"].get("pitch", "model")) != "notes"
+        twins = [dict(ln, name=ln["name"] + "__0", ctl=dict(ln["ctl"], tune="0")) for ln in ss if free(ln)]; dt = perform(ss + twins, only=ss)
+        print(f"sung    {len(ss)} line{'s' * (len(ss) != 1)} ({', '.join(ln['name'] for ln in ss)}) in {dt:.1f} s" + (", each also with the singer's own intonation," if twins else "") + f" singer loaded once; {sum(l['kind'] == 'sung' for l in L) - len(ss)} played from what was already sung")
+        for ln in ss:
+            nm = ln["name"]; src = f"{outdir}/{nm}.sung.wav"; t0 = time.time(); m = None
+            if free(ln):
+                m1 = off(ln); m0 = off(ln, f"{outdir}/{nm}__0.sung.wav"); S_ = [i for i, q in enumerate(m1["strong"]) if q]; at = lambda t: [m0["cents"][i] + t * (m1["cents"][i] - m0["cents"][i]) for i in S_]
+                t_ = min((k / 10 for k in range(10, -1, -1)), key=lambda t: (sum(abs(v) > OFFCENTS for v in at(t)), round(max([abs(v) for v in at(t)] or [0]) / 10))); m = m1 if t_ == 1 else m0
+                if t_ == 0: os.replace(f"{outdir}/{nm}__0.sung.wav", src)
+                elif t_ < 1: perform([dict(ln, ctl=dict(ln["ctl"], tune=num(t_)))], quiet=True); m = off(ln)
+                worst = lambda q: max((abs(v) for v, k_ in zip(q["cents"], q["strong"]) if k_), default=0.)
+                if t_ < 1: print((f"sung    {nm} again in {time.time() - t0:.1f} s" if t_ else f"sung    {nm}: the performance") + f" with the singer's tuning at {num(t_)} of its usual amount is kept: its stressed and held syllables now sit within {worst(m):.0f} cents of their notes (at the usual amount the furthest, '{max(zip(m1['cents'], m1['words'], m1['strong']), key=lambda q: abs(q[0]) * q[2])[1]}', was {worst(m1):.0f} cents off; with none, {worst(m0):.0f})")
+                for f in (f"{outdir}/{nm}__0.sung.wav", f"{outdir}/{nm}__0.sung.txt"): os.path.exists(f) and os.remove(f)
+            rows = passes(ln, src, "", quiet=True); redo = False
+            for k in (1, 2):  # the gate: a fault that another performance can cure gets one, twice at most
+                if not again(rows): break
+                keep = src[:-4] + ".first.wav"; shutil.copyfile(src, keep) if k == 1 else None; perform([dict(ln, ctl=dict(ln["ctl"], **(dict(tune=num(t_)) if free(ln) and t_ < 1 else {})))], {nm: ln["seed"] + 100 * k}, quiet=True); r2 = passes(ln, src, "", quiet=True)
+                print(f"sung    {nm} as another performance of the same notes (try {k}): " + ("it passes the checks" if not again(r2) else "it fails them too")); rows = r2 if not again(r2) else rows; redo = redo or not again(r2)
+                if again(r2) and k == 2: os.replace(keep, src)
+            os.path.exists(src[:-4] + ".first.wav") and os.remove(src[:-4] + ".first.wav")
+            if m and redo: m = off(ln)
+            for w, v in (m["far"] if m else []): print(f"! {nm}: '{w}' is sung {abs(v):.0f} cents {'sharp' if v > 0 else 'flat'} of its written note, whatever the tuning: the singer leans away from this note here. Change the note or the ones around it")
             ln["bad"] = [r for r in passes(ln, src, "as sung") if r["proven"]]
     for ln in stale:
         if ln["kind"] == "spoken": ln["bad"] = [r for r in passes(ln, f"{outdir}/{ln['name']}.sung.wav", "as spoken") if r["proven"]]
