@@ -185,8 +185,8 @@ def hear(y, lang=None):
         lang = "en"
         try:
             top, p_top, allp = _W[name].detect_language(z); p_en = dict(allp).get("en", 0.)
-            if top != "en" and p_top >= .85 and p_en < .05: return [], top, float(p_top)
-            p_top = max(p_en, 1 - p_top) if top != "en" else p_top
+            if top != "en" and p_top >= .85 and p_en < .05: lang = top   # heard in its own language: the words cut the phrases; its sounds wait for a recogniser
+            else: p_top = max(p_en, 1 - p_top) if top != "en" else p_top
         except Exception: pass
     seg, info = _W[name].transcribe(z, language=lang, beam_size=5, temperature=0., condition_on_previous_text=False, word_timestamps=True, vad_filter=False)
     W = [(w.word.strip(), float(w.start), float(w.end), float(w.probability)) for s in seg for w in (s.words or []) if w.word.strip()]

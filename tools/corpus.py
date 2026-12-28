@@ -502,10 +502,11 @@ def look(stem, rest=None, f0=None):
     return Looker(stem, rest, f0).measure()
 
 
-def truth_calibrate(bar=-30., only=None, chains=None):
+def truth_calibrate(bar=-27., only=None, chains=None):
     """Run the no-truth checker over the stems of the truth test (and over the true voices, which have no band left at all) and compare what it
-    says with the truth. Prints how its estimates track the real leftover band, and for the dry gate how often it lets bleed through
-    (true leftover band above `bar` dB under the voice, yet passed) and how often it refuses a clean voice. Table kept in truth/checks.json."""
+    says with the truth. Prints how its estimate tracks the real leftover band, and for the dry gate how often it lets bleed through
+    (true leftover band above `bar` dB under the voice, yet passed), how often it refuses a clean stem, and what it does with voices that carry
+    reverb and delay. Measurements kept in truth/checks.json, so asking again with another bar costs nothing."""
     S = jload(f"{T}/set.json", []); K = jload(f"{T}/checks.json", {}); rows = []
     for it in S:
         i = it["id"]; mix = None
@@ -516,17 +517,22 @@ def truth_calibrate(bar=-30., only=None, chains=None):
             if k not in K:
                 if mix is None: mix = read(f"{T}/mix/{i}.wav")
                 st = read(f)[:len(mix)]; K[k] = look(st, mix[:len(st)] - st); jsave(f"{T}/checks.json", K)
-            tr = dict(under_net=-99., between=-99.) if ch == "truth" else jload(f"{T}/stems/{ch}/result.json")[i]
-            rows.append((ch, i, it["vbr"], bool(it["wet"]), tr, K[k]))
-    tru = np.array([r[4].get("under_net", -99.) for r in rows]); sep = np.array([r[0] != "truth" for r in rows])
-    log(f"{len(rows)} stems measured ({sep.sum()} separated, {(~sep).sum()} true voices). Truth: band that came through while the voice sings, dB under the voice.")
-    for key in ("under", "leak", "sub", "between"):
-        est = np.array([r[5].get(key, np.nan) if r[5].get(key) is not None else np.nan for r in rows]); ok = sep & np.isfinite(est)
-        if ok.sum() > 5: d = est[ok] - tru[ok]; log(f"  `{key}` against the truth on separated stems: correlation {np.corrcoef(est[ok], tru[ok])[0, 1]:.2f}, reads {np.median(d):+.1f} dB against the truth, spread {np.std(d):.1f} dB; on true voices it reads {np.nanmedian(est[~sep]):.0f} dB (worst {np.nanmax(est[~sep]):.0f})")
-    g = GATE["dry"]; passed = np.array([grade(r[5], False, 1., "en")[0] == "dry" for r in rows]); bad = sep & (tru > bar); good = ~bad
-    log(f"Dry gate {g} against a true bar of {bar} dB under the voice:")
-    log(f"  bleed let through: {(bad & passed).sum()} of {bad.sum()} stems with more band than the bar ({(bad & passed).sum() / max(1, bad.sum()):.0%}); worst let through {max([t for t, p_ in zip(tru, passed) if p_ and t > -90] or [-99]):.1f} dB")
-    log(f"  clean refused: {(good & sep & ~passed).sum()} of {(good & sep).sum()} separated stems under the bar; true voices refused: dry {sum(1 for r, p_ in zip(rows, passed) if r[0] == 'truth' and not r[3] and not p_)} of {sum(1 for r in rows if r[0] == 'truth' and not r[3])}, with reverb and delay {sum(1 for r, p_ in zip(rows, passed) if r[0] == 'truth' and r[3] and not p_)} of {sum(1 for r in rows if r[0] == 'truth' and r[3])} (these should be refused: they are not dry)")
+            rows.append((ch, i, it["vbr"], bool(it["wet"]), -99. if ch == "truth" else jload(f"{T}/stems/{ch}/result.json")[i]["left_net"], K[k]))
+    tru = np.array([r[4] for r in rows]); sep = np.array([r[0] != "truth" for r in rows]); wet = np.array([r[3] for r in rows]); g = GATE["dry"]
+    lk = np.array([r[5].get("leak", -90.) for r in rows]); d = lk[sep] - tru[sep]
+    log(f"{len(rows)} stems looked at ({sep.sum()} separated by {len({r[0] for r in rows}) - 1} separators, {(~sep).sum()} true voices). Truth: band left in the stem, dB under the voice (cannot read below about -30).")
+    log(f"  the checker's `leak` against the truth: correlation {np.corrcoef(np.clip(lk[sep], -70, 0), tru[sep])[0, 1]:.2f}; it reads {-np.median(d):.0f} dB lower than the truth (middle half {-np.percentile(d, 75):.0f} to {-np.percentile(d, 25):.0f} dB lower); on true voices it reads {np.median(lk[~sep]):.0f} dB (worst {lk[~sep].max():.0f})")
+    band = np.array([all(r[5].get(k) is None or r[5][k] <= g[k] for k in ("leak", "rest_level", "leak_gap")) for r in rows]); bad = sep & (tru > bar); good = sep & ~bad
+    log(f"Band (bars: leak {g['leak']}, rest_level {g['rest_level']}, leak_gap {g['leak_gap']}), against a true bar of {bar} dB under the voice:")
+    log(f"  bleed let through: {(bad & band).sum()} of {bad.sum()} stems with more band than the bar ({(bad & band).sum() / max(1, bad.sum()):.0%}); the worst stem that passed truly has {tru[sep & band].max() if (sep & band).any() else -99:.1f} dB")
+    log(f"  clean stems refused: {(good & ~band).sum()} of {good.sum()} ({(good & ~band).sum() / max(1, good.sum()):.0%}; they go to the wet tier, not to waste); true voices refused: {(~sep & ~band).sum()} of {(~sep).sum()}")
+    for ch in sorted({r[0] for r in rows} - {"truth"}): m_ = np.array([r[0] == ch for r in rows]); log(f"    {ch}: {(m_ & band).sum()} of {m_.sum()} stems pass")
+    tl = np.array([r[5].get("tail", np.nan) if r[5].get("tail") is not None else np.nan for r in rows]); room = (tl <= g["tail"])
+    log(f"Room (bar: the sound falls {-g['tail']:.0f} dB within a third of a second after a phrase; no phrase end, no pass):")
+    log(f"  voices given reverb and delay that pass as dry: {(sep & wet & room).sum()} of {(sep & wet).sum()} separated ({(~sep & wet & room).sum()} of {(~sep & wet).sum()} before separation)")
+    log(f"  voices with nothing added that are refused: {(sep & ~wet & ~room).sum()} of {(sep & ~wet).sum()} separated ({(~sep & ~wet & ~room).sum()} of {(~sep & ~wet).sum()} before separation)")
+    full = np.array([grade(r[5], False, 1., "en")[0] == "dry" for r in rows])
+    log(f"Whole dry gate: {(sep & full).sum()} of {sep.sum()} separated stems pass; of those, {(sep & full & (bad | wet)).sum()} should not have (more band than the bar, or reverb and delay added).")
     return rows
 
 
@@ -1031,10 +1037,18 @@ def singers_of(E, bar=None):
 # ---------------------------------------------------------------- from a stretch of singing to labelled clips
 # GATE: the bars a clip has to clear. Set on the truth test (corpus.py truth calibrate) and by the listener's ratings of the "acapella check" files.
 GATE = dict(
-    dry=dict(leak=-40., sub=-30., low_gap=-45., tail=-22., between=-9.),   # tier "dry": voice only, nothing audible behind it, no room: trains everything
-    wet=dict(leak=-24., sub=-18.),                                          # tier "wet": the voice is clearly in front: trains pitch, timing and expression only
+    # tier "dry": voice only, nothing audible behind it, no room: trains everything. Set on the truth test (truth calibrate): `leak` reads about 14 dB
+    # under the real leftover band and wanders 5 dB either way, so the bar sits where no stem with more band than 27 dB under the voice got through;
+    # the voice may not be buried (rest_level: the band at most 9 dB over it), because there the estimate is least sure and the separator works hardest;
+    # the sound must die away after a phrase (tail), and a clip with no phrase end to measure cannot be shown to be dry.
+    dry=dict(leak=-42., rest_level=9., leak_gap=-45., tail=-40., sub=-24., between=-9.),
+    # tier "wet": the voice is clearly in front: trains pitch, timing and expression only. On real records `leak` reads higher than on the truth test,
+    # because the voice's own reverb and delay are split between the stem and the rest and move in step: the stem the listener called "pretty good"
+    # read -28. So this bar is set by that ear, not by the truth test.
+    wet=dict(leak=-24., sub=-15.),
     words=.55, sure_dry=.5, sure_wet=.35, flat=.45, jumps=.8,
     ramp=12., top=3000., sweep=1.6, thin=-25.)   # a fade over the phrase (dB), the voice's top (Hz), a moving filter (octaves), a missing bottom (dB)
+LANGS = ("en", "es", "it", "de", "fr", "zh", "ja", "ko", "ru")  # what the own model has a place for
 
 
 def grade(m, al=None, wp=None, lang="en", prod=None):
@@ -1049,7 +1063,7 @@ def grade(m, al=None, wp=None, lang="en", prod=None):
     if m.get("voiced", 0) < .15: drop.append("hardly any sung pitch")
     if m.get("flat", 0) > g["flat"]: drop.append("pitch held machine-still (vocoder, hard tuning or a synth)")
     if m.get("jumps", 0) > g["jumps"]: drop.append("notes change without any slide (hard tuning or a chopped sample)")
-    if lang != "en": drop.append(f"language {lang}")
+    if lang not in LANGS: drop.append(f"language {lang}")
     if al is None: drop.append("words could not be placed")
     elif al is not False:
         if al.get("unknown"): drop.append("a word the dictionary does not have")
@@ -1060,27 +1074,36 @@ def grade(m, al=None, wp=None, lang="en", prod=None):
         if m.get(k) is not None and m[k] > lim: drop.append(f"{k} {m[k]} over {lim}")
     for k, lim in g["dry"].items():
         if m.get(k) is not None and m[k] > lim: why.append(f"{k} {m[k]} over {lim}")
+    if m.get("tail") is None: why.append("no phrase end to hear whether the voice rings on")
     if "leak" in m and m.get("leak_floor", -99) > g["dry"]["leak"]: why.append("band too loud to prove the voice clean")
     return (None, drop) if drop else ("wet", why) if why else ("dry", [])
 
 
 def phrases(v, words, total, least=3., most=12., gap=.3, edge=.3):
-    """Cut a stretch of singing into clips of 3 to 12 s at its silences. v: voiced per 10 ms. words: [(text, start, end, p)]. Returns [(start, end)] seconds."""
+    """Cut a stretch of singing into clips of 3 to 12 s: at its silences, and where a line runs on longer than a clip may be, between two words (at the
+    widest space between words there is). v: voiced per 10 ms. words: [(text, start, end, p)]. Returns [(start, end)] seconds."""
     busy = np.zeros(int(total * FPS) + 2, bool); busy[:len(v)] |= v[:len(busy)]
     for _, a, b, _ in words: busy[int(a * FPS):int(b * FPS) + 1] = True
     P = [(a / FPS, b / FPS) for a, b in _runs(busy)]; M = []
     for a, b in P:
         if M and a - M[-1][1] < gap: M[-1][1] = b
         else: M.append([a, b])
-    M = [m for m in M if m[1] - m[0] > .25]; out = []; cur = None
+    M = [m for m in M if m[1] - m[0] > .25]; W = sorted(words, key=lambda q: q[1]); cuts = [(max(0., W[i + 1][1] - W[i][2]), (W[i][2] + max(W[i][2], W[i + 1][1])) / 2) for i in range(len(W) - 1)]; pieces = []
     for a, b in M:
+        while b - a > most:
+            cand = [q for q in cuts if a + least + 1 <= q[1] <= a + most]; fit = [q for q in cand if q[1] <= b - least]
+            if not (fit or cand): a = None; break   # one unbroken sound longer than a clip may be, and no words to cut between
+            g, t = max(fit or cand, key=lambda q: (round(q[0], 2), q[1])); pieces.append([a, t]); a = t
+        if a is not None: pieces.append([a, b])
+    out = []; cur = None
+    for a, b in pieces:
         if cur is None: cur = [a, b]
         elif b - cur[0] <= most and (cur[1] - cur[0] < least or a - cur[1] < 1.2): cur[1] = b
         else: out.append(cur); cur = [a, b]
     if cur: out.append(cur)
     res = []
     for i, (a, b) in enumerate(out):
-        if b - a < 1.5 or b - a > most + 1: continue  # too short to learn from, or one unbroken line longer than a clip may be
+        if b - a < 1.5 or b - a > most + 1: continue  # too short to learn from
         lo = out[i - 1][1] if i else 0.; hi = out[i + 1][0] if i + 1 < len(out) else total; ed = edge if b - a >= least else min(.5, max(edge, (least + .1 - (b - a)) / 2))  # a short phrase takes a little more of the silence around it
         res.append((max(lo, a - min(ed, (a - lo) / 2 if i else a)), min(hi, b + min(ed, (hi - b) / 2 if i + 1 < len(out) else total - b))))
     return [(round(a, 3), round(b, 3)) for a, b in res if b - a >= least]
@@ -1165,6 +1188,7 @@ def label_clip(c, y, ctx):
     Needs the aligner (tools/align.py); until that is trained the clip stays `labels: pending` and is graded on its sound alone."""
     import align
     if not os.path.exists(align.CK): c["labels"] = "pending"; return c
+    if c["lang"] != "en": c["labels"] = "waiting: no way yet to place the sounds of this language"; return c   # kept on disk with its voice; labelled when a recogniser for it exists
     fc = np.asarray(c["f0"], "f4"); al = align.align(y, [(w, s_, e_) for w, s_, e_, _ in c["heard"]]); c["tier"], c["why"] = grade(c["checks"], al, c["words_sure"], c["lang"], c.get("prod")); c["labels"] = "none"
     if al is None or c["tier"] is None: return c
     tune = c.get("tuning_cents", 0) / 100; ph, durs, notes, widx, syl = notes_of(al, fc, tune); durs[-1] = round(max(0., durs[-1] + (len(y) / SR - sum(durs))), 4)
@@ -1224,7 +1248,7 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
             if q[0] not in done_r: pick.append(q); acc += q[1][1] - q[1][0]
         todo = sorted(pick)
     todo = [(ri, reg) for ri, reg in todo if (only is None or ri in only) and ri not in done_r]
-    def no(why, sec): rej[why] = round(rej.get(why, 0) + sec, 1)
+    def no(why, sec): why = re.sub(r" -?\d+\.?\d* over", " over", why); rej[why] = round(float(rej.get(why, 0) + sec), 1)
     # first every stretch through the chain, then the models are let go before the listening starts: memory stays small
     for ri, reg in todo:
         f = f"{d}/voice-{ri:03d}-{chain_name.replace('&', 'and')}.flac"
@@ -1238,7 +1262,6 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
         sm = stem.mean(1); f0 = pitch_of(sm)
         if (f0 > 0).mean() < .08: no("no sung pitch once the band was removed (a synth or an effect, not a voice)", b - a); continue
         W, lang, lp_ = align.hear(sm)
-        if lang != "en": no(f"language: {lang}", b - a); continue
         if not W: no("no words heard (a wordless voice, a chopped sample or a synth)", b - a); continue
         tune = tuning(f0); P = phrases(f0 > 0, W, b - a); used = 0.; L = Looker(stem, rest, f0); PR, gain = produced(stem, f0, P, ctx.get("bpm")); smc = sm if gain is None else sm * np.pad(gain, (0, max(0, len(sm) - len(gain))), constant_values=1.)[:len(sm)]
         for (ca, cb), pr in zip(P, PR):
@@ -1249,9 +1272,9 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
                 on = np.flatnonzero(gain[int(ca * SR):int(cb * SR)] > .5)
                 if len(on) and on[-1] + int(.15 * SR) < len(y): y = y[:on[-1] + int(.15 * SR)]
             fc = f0[int(ca * FPS):int(ca * FPS) + int(len(y) / SR * FPS) + 1]; m = L.measure(ca, ca + len(y) / SR); wp = float(np.mean([q[3] for q in cw]))
-            tier, why = grade(m, False, wp, "en", pr); cid = f"{key}-{n:03d}"; n += 1; used += cb - ca
+            tier, why = grade(m, False, wp, lang, pr); cid = f"{key}-{n:03d}"; n += 1; used += cb - ca
             c = dict(id=cid, src=src, origin=origin, track=key, region=ri, at=round(a + ca, 3), seconds=round(len(y) / SR, 3), tier=tier, why=why, chain=chain_name if kind == "track" else "acapella", checks=m, prod=pr,
-                     text=" ".join(q[0] for q in cw), heard=cw, words_sure=round(wp, 3), lang="en", lang_sure=round(lp_, 2), tuning_cents=round(tune * 100), f0=[int(round(q)) for q in fc], labels="none", made=time.strftime("%Y-%m-%d %H:%M"))
+                     text=" ".join(q[0] for q in cw), heard=cw, words_sure=round(wp, 3), lang=lang, lang_sure=round(lp_, 2), tuning_cents=round(tune * 100), f0=[int(round(q)) for q in fc], labels="none", made=time.strftime("%Y-%m-%d %H:%M"))
             y = y.copy(); k = int(.008 * SR); y[:k] *= np.linspace(0, 1, k); y[-k:] *= np.linspace(1, 0, k); save(f"{d}/c{n - 1:03d}.wav", y)  # kept whatever the tier, so the bars can be moved without separating again
             if tier is not None:
                 label_clip(c, y, ctx); e = voiceprint(y)
@@ -1560,7 +1583,7 @@ def main():
             only = chains = None
             if "--only" in a: i = a.index("--only"); lo, hi = a[i + 1].split("-"); only = set(range(int(lo), int(hi) + 1)); a = a[:i] + a[i + 2:]
             if "--chains" in a: i = a.index("--chains"); chains = set(a[i + 1].split(",")); a = a[:i] + a[i + 2:]
-            truth_calibrate(float(a[2]) if len(a) > 2 else -30., only, chains)
+            truth_calibrate(float(a[2]) if len(a) > 2 else -27., only, chains)
         else: truth_report()
     elif a[0] == "check": check_file(a[1], a[a.index("--mix") + 1] if "--mix" in a else None)
     elif a[0] == "scan": scan()
@@ -1582,5 +1605,5 @@ def main():
     else: print(__doc__)
 
 
-CHAIN = "bs1296"  # the chain used for real work: accepted by the listener's ear; `kimbl` measures the same on the truth test and is twice as fast (see notes/data.md)
+CHAIN = os.environ.get("CORPUS_CHAIN", "kimbl")  # the chain used for real work: accepted by the listener's ear; `kimbl` measures the same on the truth test and is twice as fast (see notes/data.md)
 if __name__ == "__main__": main()

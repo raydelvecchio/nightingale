@@ -1717,6 +1717,9 @@ def speech_tasks(args):
         name = addr.rsplit('/', 1)[-1][:-4]
         cache = 'speech/%s.entries.json' % name
         where = os.path.join(CACHE, 'speech', name + '.where.json')
+        if getattr(args, 'forecast', False) and not (os.path.exists(where) and os.path.exists(os.path.join(CACHE, cache))):
+            sets.append((name, dataset, accent, sex, lang, page, None, None, [], [], 0))
+            continue
         try:
             if os.path.exists(where) and os.path.exists(os.path.join(CACHE, cache)):
                 with open(where) as f:
@@ -1757,6 +1760,10 @@ def speech_tasks(args):
         log('speech: %s, %s %s: %d speakers, %d clips wanted, about %.1f hours' % (dataset, accent, sex, len(by), len(picked), secs / 3600))
     for phase in (0, 1):
         for name, dataset, accent, sex, lang, page, url, rz, picked, texts, n_speakers in sets:
+            if url is None:
+                if phase == 0:
+                    yield ('speech-set:' + name, 'set not listed yet', None, 0, 'sets not listed yet')
+                continue
             group = 'speech:%s' % name
             base = {'file_url': url, 'page_url': page or 'https://huggingface.co/datasets/chikingsley/l2-arctic-release-v5.0',
                     'dataset': dataset, 'licence': SLR_LICENCE if dataset.startswith('OpenSLR') else 'CC BY-NC 4.0, as the copy states',
@@ -1951,8 +1958,19 @@ def voices():
         print('| %s | %s | %s | %s | %d | %.1f |' % (k[0], k[1], k[2], k[3], len(people), secs / 3600))
 
 
+ASSUMED_RATE = {'archive': 0.055e6, 'sets': 0.45e6, 'gtsinger-more': 0.45e6, 'stems': 0.45e6, 'packs': 0.2e6,
+                'jamendo': 0.3e6, 'speech': 0.15e6, 'ccmixter': 0.15e6}     # bytes a second, from earlier measurements here
+
+
 def recent_rate(source):
-    """Bytes a second over the source's last twenty minutes of work, from the record's own times."""
+    """Bytes a second of the source's current run (at most its last twenty minutes), from the
+    record's own times. None when the run is too young to say."""
+    start = 0
+    try:
+        with open(os.path.join(REC, 'progress-%s.json' % source)) as f:
+            start = time.mktime(time.strptime(json.load(f)['started'], '%Y-%m-%dT%H:%M:%S'))
+    except (OSError, ValueError, KeyError):
+        pass
     rows = []
     for r in read_jsonl(os.path.join(REC, source + '.jsonl')):
         if r.get('fetched') and r.get('path'):
@@ -1960,23 +1978,27 @@ def recent_rate(source):
                 rows.append((time.mktime(time.strptime(r['fetched'], '%Y-%m-%dT%H:%M:%S')), r.get('bytes') or 0))
             except ValueError:
                 pass
-    if len(rows) < 3:
-        return None
     rows.sort()
-    win = [x for x in rows if x[0] >= rows[-1][0] - 1200]
+    if not rows:
+        return None
+    win = [x for x in rows if x[0] >= max(rows[-1][0] - 1200, start)]
+    if len(win) < 3:
+        return None
     span = win[-1][0] - win[0][0]
     return sum(b for _, b in win[1:]) / span if span >= 120 else None
 
 
 def forecast():
-    """What is left per lane and when it ends at the rate measured over the last twenty minutes."""
+    """What is left per lane and when it ends at the measured rate. Nothing is fetched."""
     class A:
         limit, dry, retry, big, nolock, forecast = 0, True, False, False, True, True
     QUIET[0] = True
     failed = Failed()
-    print('| Lane | Source | Part | Files left | GB left | Rate now | Done by |')
+    print('Made %s. Rate: this run of the source, from the times in the record; "assumed" where the source has not run yet.' % time.strftime('%m-%d %H:%M'))
+    print()
+    print('| Lane (connections) | Source | Part, in the order it is fetched | Files left | GB left | Rate | Done by |')
     print('| --- | --- | --- | --- | --- | --- | --- |')
-    grand = 0
+    grand, last, ends = 0, time.time(), []
     for lane, conns, sources in LANES:
         t = time.time()
         for src in sources:
@@ -1996,16 +2018,19 @@ def forecast():
                 print('| %s | %s | could not be listed: %s | | | | |' % (lane, src, str(e)[:60]))
                 continue
             rate = recent_rate(src)
+            how = '%.2f MB/s' % (rate / 1e6) if rate else '%.2f MB/s assumed' % (ASSUMED_RATE.get(src, 0.2e6) / 1e6)
+            rate = rate or ASSUMED_RATE.get(src, 0.2e6)
             for part, (files, size) in parts.items():
                 grand += size
-                if rate and size:
+                if size:
                     t += size / rate
                     when = time.strftime('%m-%d %H:%M', time.localtime(t))
                 else:
-                    when = 'not sized' if not size else 'no rate measured yet'
-                print('| %s (%d) | %s | %s | %d | %.1f | %s | %s |' % (
-                    lane, conns, src, part, files, size / 1e9, '%.2f MB/s' % (rate / 1e6) if rate else '', when))
-    print('| all | | | | %.1f | | |' % (grand / 1e9))
+                    when = 'not sized yet'
+                print('| %s (%d) | %s | %s | %d | %.2f | %s | %s |' % (lane, conns, src, part, files, size / 1e9, how, when))
+        ends.append((lane, t))
+        last = max(last, t)
+    print('| all lanes | | | | %.1f | | %s |' % (grand / 1e9, time.strftime('%m-%d %H:%M', time.localtime(last))))
 
 
 # ---------------------------------------------------------------- main

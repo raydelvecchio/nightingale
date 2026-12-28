@@ -27,6 +27,7 @@ Voices
     ending   -1..1   word endings (a model that learned releases apart): 0 = every final stop before a rest is released, -1 = left as people often leave them, 1 = also the ones people swallow
     style    studio | house | teacher, with an optional amount (house:1.5, house:.5): which world the take is sung in, both how it is voiced and how it moves
     depth    0..1    how much of the sound the flow decoder re-imagines from the smooth first guess (0 = smooth and plain, 1 = everything; default .3)
+    temp     0..1    how large the chance is that the flow decoder starts from (1 = as trained; lower = steadier loudness inside held notes, the decoder's detail kept)
     accent   american | southern | london | caribbean | westafrican | spanish | native, with an optional amount (london:0.7): how the words are pronounced (version 3, once that accent has been heard)
   In a score, `take body=NAME` picks the voice (ana, leo, nox, wisp, belt exist, so every vocal.py score sings unchanged), and a take may override
   breath= tension= energy= vibrato= tech= (any voice key) for that take alone. A word ending in ! is sung with more effort, ? with less,
@@ -48,6 +49,8 @@ if os.path.exists(PY) and os.path.realpath(sys.prefix) != os.path.realpath(f"{OW
     os.execv(PY, [PY, os.path.abspath(__file__), *sys.argv[1:]])
 sys.path.insert(0, f"{ROOT}/tools")
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+NTH = os.environ.get("OWN_THREADS", "2")  # the machine is shared with the data work: every process this file starts keeps to two processor threads
+for _k in ("OMP_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"): os.environ.setdefault(_k, NTH)
 import warnings; warnings.filterwarnings("ignore")
 import numpy as np, soundfile as sf
 
@@ -619,7 +622,9 @@ class Data:
                 if s.hrs.get((perf, c)): sh[c] = x * min(1., s.hrs[(perf, c)] / need)
             first = sum(v for c, v in sh.items() if c in ("lib", "house")); rest = {c: v for c, v in sh.items() if c not in ("lib", "house")}  # house vocals keep their full share; the others divide what is left
             if s.hrs.get((perf, "studio")): rest["studio"] = max(.25 if not perf else .15, 1. - first - sum(rest.values()))
-            k = (1. - first) / (sum(rest.values()) or 1.); sh.update({c: v * k for c, v in rest.items()}); tot = sum(sh.values()) or 1.; s.share[perf] = {c: v / tot for c, v in sh.items()}
+            k = (1. - first) / (sum(rest.values()) or 1.); sh.update({c: v * k for c, v in rest.items()}); tot = sum(sh.values()) or 1.; sh = {c: v / tot for c, v in sh.items()}; fl = FLOOR[perf]
+            if 0 < sh.get("studio", 0) < fl: sh = {c: fl if c == "studio" else v * (1 - fl) / (1 - sh["studio"]) for c, v in sh.items()}
+            s.share[perf] = sh
 
     def hours(s, inv=False): return sum(it["n"] for it in s.items if it["inv"] == inv) / FPS / 3600
 
@@ -641,6 +646,7 @@ def techvec(t):
 
 # ---------------------------------------------------------------- the networks
 import torch, torch.nn as nn, torch.nn.functional as F
+torch.set_num_threads(int(NTH))
 DEV = "mps" if torch.backends.mps.is_available() else "cuda" if torch.cuda.is_available() else "cpu"
 MMU, MSD = -5., 3.   # mel is trained as (mel - MMU) / MSD
 
@@ -863,7 +869,9 @@ def load_ck(name):
 # What a batch is made of. category: (share of every batch once there is enough of it, hours that count as enough). Below "enough" the share shrinks in
 # proportion, so a few minutes of house are not repeated until they are memorised. Studio singers get what is left: they keep words and notes right.
 # lib = vocals from the listener's own house records, house = other house vocals, song = other sung music, teach = teacher clips (acoustic only).
-SHARE = dict(ac=dict(lib=(.35, 1.), house=(.2, 2.), song=(.1, 3.), teach=(.15, 1.5), world=(.2, 4.), vow=(.06, 1.), spoken=(.1, 2.)), pi=dict(lib=(.5, .5), house=(.3, 1.), song=(.05, 3.), world=(.15, 4.)))
+SHARE = dict(ac=dict(lib=(.35, 1.), house=(.2, 2.), song=(.1, 3.), teach=(.15, 1.5), world=(.4, 4.), vow=(.12, 1.), spoken=(.1, 2.)), pi=dict(lib=(.5, .5), house=(.3, 1.), song=(.05, 3.), world=(.35, 4.)))
+FLOOR = (.15, .1)  # the English studio singers keep words and notes right: never less than this share of a batch (acoustic, performance), however much else arrives
+STRONG = sum(1 << TECH.index(t) for t in ("vibrato", "glissando", "fry", "trill"))  # techniques that move the voice: a clip sung with one always says so
 INVENT = .35  # of the lines drawn from a category, this share comes from its invented people
 ALT = .3      # and this share of all lines is the clip's second analysis (another key and speed, told to the model)
 CW = 2.5      # a consonant frame counts this much against a vowel frame: vowels are long and easy, the words are in the consonants
@@ -892,7 +900,7 @@ def batch_ac(D, B, T, rng):
         X["mel"][b, :L] = m[a:a + L]; X["w"][b, :L] = np.where(ph >= REL0, RW, np.where(ISC[ph], CW, 1.)); X["ph"][b, :L] = ph; X["f0"][b, :L] = it["f0"][ix] * 2 ** (key / 12); X["pos"][b, :L] = it["pos"][ix]; X["pos"][b, :L, 1] -= math.log(sp) / 4
         X["lang"][b] = it["lang"]; X["src"][b] = it["src"]; X["acc"][b] = it["acc"] if rng.random() > .15 else 0; X["shift"][b] = key / 12; X["speed"][b] = math.log2(sp)
         X["ctrl"][b, :L] = it["ctrl"][ix] * (rng.random(4) > .15) * (rng.random() > .4)  # often no expression is given at all, so "all zeros" sings naturally
-        if rng.random() > .15: X["tech"][b, :L] = techvec(it["tech"][ix])
+        if rng.random() > .15 or (it["tech"][ix] & STRONG).any(): X["tech"][b, :L] = techvec(it["tech"][ix])  # the flag is dropped now and then so that no flag sings plainly: never from a clip with vibrato, trill, fry or a slide in it
         # who is singing: the singer's slot in the table (half the time, when they have one) plus what the speaker embedding says (this clip's own
         # reading of the voice, or the singer's average), so a voice can later be given by name, by a mix, or by any recording
         slot = D.spk.get(it["nm"]); has = bool(np.any(it["emb"])); X["spk"][b] = slot or 0
@@ -910,7 +918,7 @@ def batch_pi(D, B, T, rng):
         if rng.random() < .5: num[:, 0] += rng.integers(-2, 3) / 12  # the same performance a little higher or lower: a singer's habits reach past the keys they recorded in
         st = 69 + 12 * np.log2(it["f0"][a:z] / 440); X["num"][b, :L] = num; X["y"][b, :L, 0] = np.clip(st - nf, -12, 12) / PSC; X["y"][b, :L, 1:] = it["ctrl"][a:z, :3]; X["w"][b, :L] = np.where((it["note"][a:z] > 0) & ~it["uv"][a:z], 1., .05)
         X["ph"][b, :L] = it["ph"][a:z]; X["src"][b] = it["src"]
-        if rng.random() > .15: X["tech"][b, :L] = techvec(it["tech"][a:z])
+        if rng.random() > .15 or (it["tech"][a:z] & STRONG).any(): X["tech"][b, :L] = techvec(it["tech"][a:z])
         slot = D.spk.get(it["nm"]); has = bool(np.any(it["emb"])); X["spk"][b] = slot or 0
         if has: X["emb"][b] = it["emb"] if rng.random() < .5 or it["nm"] not in D.semb else D.semb[it["nm"]]
         X["keep"][b] = 0. if slot is None else 1. if not has or not D.emb else float(rng.random() < .5)
@@ -1099,7 +1107,7 @@ def timeline(syl, durs, lead=.45, tail=.4):
 
 
 # ---------------------------------------------------------------- voices
-VKEYS = dict(mix="", pitch="", breath=0., tension=0., energy=0., vibrato=1., tech="", oct=0., steps=24., depth=.3, life=1., clarity=0., sharp=1., tune=.7, style="", like="", ref="", size=0., ending=0., accent="")
+VKEYS = dict(mix="", pitch="", breath=0., tension=0., energy=0., vibrato=1., tech="", oct=0., steps=24., depth=.3, life=1., clarity=0., sharp=1., tune=.7, style="", like="", ref="", size=0., ending=0., accent="", temp=1.)
 BUILTIN = dict(  # the names vocal.py scores already use, sung by learned singers; replaced by better ones as more singers are trained
     ana="mix=EN-Alto-1:1", leo="mix=EN-Tenor-1|IT-Bass-2|DE-Tenor-1|ES-Bass-1|EN-Alto-1:1", wisp="mix=EN-Alto-2:1 breath=1.5 tension=-1 tech=breathy", nox="mix=IT-Bass-1|ES-Bass-1|EN-Tenor-1|EN-Alto-1:1 tension=-1 energy=-.5", belt="mix=EN-Alto-2:1 tension=1.5 energy=1.5 tech=mix",
     alto1="mix=EN-Alto-1:1", alto2="mix=EN-Alto-2:1", tenor="mix=EN-Tenor-1|DE-Tenor-1|EN-Alto-1:1", duo="mix=EN-Alto-1:.5,EN-Alto-2:.5",
@@ -1132,11 +1140,18 @@ def voice(name, own=None):
     raise ValueError(f"no voice '{name}'. Voices: {', '.join([*V, *(own or {})])}; or any singer: {', '.join(ck['spk']) if ck else 'none trained yet'}")
 
 
+def _use():
+    """Which checkpoints a render sings with when none is named: the pair pinned in ckpt/use.json (the last ones measured, while a new version is still
+    learning its new singers), else the newest. `own.py use` shows and sets it; OWN_ACOUSTIC / OWN_PITCH still name one outright."""
+    try: return json.load(open(f"{CK}/use.json"))
+    except Exception: return {}
+
+
 _M = {}
 def _models():
     if not _M:
         for nm, cls in (("acoustic", Acoustic), ("pitch", Pitcher)):
-            ck = load_ck(os.environ.get(f"OWN_{nm.upper()}", nm))
+            ck = load_ck(os.environ.get(f"OWN_{nm.upper()}") or _use().get(nm) or nm) or load_ck(nm)
             if ck: m = cls(**ck.get("cfg", {})); m.load_state_dict(ck["ema"]); ck["net"] = m.eval().to(DEV); _M[nm] = ck
         _M["_"] = 1
     return _M
@@ -1283,7 +1298,7 @@ def perform(syl, V, seed=1, lead=.45, stage="net", f0=None):
     tech = np.zeros((tl["n"], len(TECH)), "f4")
     for t in filter(None, V["tech"].split("+")): tech[tl["ph"] > 1, TECH.index(t)] = 1
     tech = np.maximum(tech, tl["wtech"])
-    e, _ = spkvec(net, ck, V["mix"], V["ref"]); g = anchored(tl, int(seed) + 7919, NMEL); T = lambda a: torch.as_tensor(a, device=DEV)[None]
+    e, _ = spkvec(net, ck, V["mix"], V["ref"]); g = anchored(tl, int(seed) + 7919, NMEL) * V["temp"]; T = lambda a: torch.as_tensor(a, device=DEV)[None]
     ph_, pos_ = sounds(tl, V, ck)
     mel = net.sing(T(ph_), T(hz), e, T(tech), T(controls(tl, V, live, ph_ if ck.get("rel") else None)), T(pos_), None, _style(V, net), torch.tensor([V["size"] / 12], device=DEV) if net.cfg.get("shift") else None, None, _accent(V, net), steps=int(V["steps"]), start=1 - float(os.environ.get("OWN_DEPTH", V["depth"])), gen=g, aux_only=float(os.environ.get("OWN_DEPTH", V["depth"])) <= 0, g=float(os.environ.get("OWN_SHARP", V["sharp"])))[0].cpu().numpy()
     return vocode(mel, hz), tl["lead"]
@@ -1503,7 +1518,7 @@ def heard(x, sr=SR):
     from faster_whisper import WhisperModel
     from scipy.signal import resample_poly
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
-    global _w; _w = globals().get("_w") or WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=6)
+    global _w; _w = globals().get("_w") or WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=int(NTH))
     s, _ = _w.transcribe(resample_poly(x, 160, 441).astype("f4"), language="en", beam_size=5, condition_on_previous_text=False); return " ".join(t.text.strip() for t in s)
 
 
@@ -1653,6 +1668,42 @@ def round3(dl=False, tries=5):
         say(n, lab, x, e, src, w0, f"; words {w:.0%} the same; pitch {np.median(np.abs(1200 * np.log2(g[v] / f2[v]))):.0f} cents from where it was moved to; sung around {note_name(69 + 12 * math.log2(np.median(f2[f2 > 0]) / 440))}; settings: {', '.join(f'{k_} {v_:+.1f}' for k_, v_ in P.items())}")
 
 
+# The cast: clearly different real singers, each named by who stands behind the voice, to sing the same lines so that the difference between voices is
+# what is heard. Any learned singer is a voice by its own name (--voice ES-Soprano-1); this is the list a retest sings, in this order.
+CAST = [("ES-Soprano-1", "a woman: the Spanish soprano"), ("DE-Soprano-1", "a woman: the German soprano"), ("IT-Soprano-1", "a woman: the Italian soprano"), ("FR-Soprano-1", "a woman: the French soprano"),
+        ("KO-Soprano-1", "a woman: a Korean soprano"), ("EN-Tenor-1", "a man: the English tenor"), ("ES-Bass-1", "a man: the Spanish bass"), ("DE-Tenor-1", "a man: the German tenor"), ("IT-Bass-1", "a man: an Italian bass"),
+        ("FR-Tenor-1", "a man: the French tenor"), ("KO-Tenor-1", "a man: the Korean tenor"), ("EN-Alto-1", "a woman: the first English alto (heard so far as ana)"), ("EN-Alto-2", "a woman: the second English alto (heard so far as soft, belt, wisp)")]
+CASTLINES = [("hold:A4:1 me:G4:0.5 close:E4:1.5 to/night:G4/A4:0.5/2.5", "hold me close tonight"), ("don't:A4:0.5 let:G4:0.5 go:E4:1 till:D4:0.5 the:E4:0.5 light:G4:2", "don't let go till the light")]
+
+
+def cast(seeds=2, dl=False, bpm=128):
+    """The same two lines in every cast voice the model has learned, each in its singer's own octave, measured: words heard, whether the speaker model
+    takes the take for its own singer (against all real singers analysed), and how far apart the cast's voices are from each other, beside how far
+    apart the real singers are. One line in the research log. Files: models/own/renders/cast-STEP/ (or ~/Downloads with --downloads, for a retest)."""
+    M = _models(); ck = M["acoustic"]; step = ck["step"]; out = os.path.expanduser("~/Downloads") if dl else f"{OWN}/renders/cast-{step}"; os.makedirs(out, exist_ok=True); E = {}
+    for d in glob.glob(f"{FEAT}/*") + glob.glob(f"{FEATX}/*"):
+        fs = sorted(glob.glob(f"{d}/*.emb.npy"))[::5]
+        if "~" not in d and not os.path.basename(d).startswith("T-") and len(fs) > 20: v = np.stack([np.load(f) for f in fs]).mean(0); E[os.path.basename(d)] = v / np.linalg.norm(v)
+    who = [(s_, what) for s_, what in CAST if s_ in ck["spk"]]; skip = [s_ for s_, _ in CAST if s_ not in ck["spk"]]; R = {}; tot = []
+    print(f"cast at acoustic step {step}: {len(who)} of {len(CAST)} voices learned" + (f" (not yet: {', '.join(skip)})" if skip else ""), flush=True)
+    for s_, what in who:
+        V = voice(s_); c = voicecard(s_, True); med = 69 + 12 * math.log2(c["median_hz"] / 440) if c else 64.; ws = []; es = []
+        nt = np.concatenate([timeline([dict(y) for y in phrase(ln, bpm)], _durs())["note"] for ln, _ in CASTLINES]); V["oct"] = float(round((med - np.median(nt[nt > 0])) / 12))
+        for k in range(seeds):
+            xs = []
+            for ln, words in CASTLINES: x, lead = perform(phrase(ln, bpm), V, k + 1); ws.append(match(words, heard(x))); xs.append(x)
+            x = np.concatenate(xs); es.append(embed(x))
+            if k == 0: sf.write(f"{out}/{'own model - cast - ' if dl else ''}{s_} ({what}).wav", np.stack([x, x], 1), SR, subtype="PCM_24")
+        e = np.mean(es, 0); e /= np.linalg.norm(e); sim = {k: float(v @ e) for k, v in E.items()}; best = max(sim, key=sim.get) if sim else "?"
+        R[s_] = dict(e=e, words=float(np.mean(ws)), own=sim.get(s_, float("nan")), best=best, oct=V["oct"]); tot.append(R[s_]["words"])
+        print(f"  {s_:14s} {what:58s} words {R[s_]['words']:4.0%}; sounds like its singer {R[s_]['own']:.2f}; the speaker model's first guess: {best} ({sim.get(best, 0):.2f}){'' if best == s_ else '  <- not its own singer'}; octave {V['oct']:+.0f}", flush=True)
+    ks = list(R); off = lambda S: float(np.mean([S[a] @ S[b] for i, a in enumerate(ks) for b in ks[i + 1:]])) if len(ks) > 1 else float("nan"); real = {k: E[k] for k in ks if k in E}
+    apart = off({k: R[k]["e"] for k in ks}); rapart = float(np.mean([real[a] @ real[b] for i, a in enumerate(real) for b in list(real)[i + 1:]])) if len(real) > 1 else float("nan"); right = sum(R[k]["best"] == k for k in ks)
+    line = (f"Cast at acoustic step {step} ({seeds} seeds, both hook lines, each voice in its own octave): {len(ks)} voices; words heard {np.mean(tot):.0%} on average (lowest {min(tot):.0%}: {min(R, key=lambda k: R[k]['words'])}); "
+            f"{right} of {len(ks)} takes are taken for their own singer by the speaker model; the cast's voices are {apart:.2f} alike on average, the real singers behind them {rapart:.2f} (1 = the same voice: the nearer the first number is to the second, the more the voices differ as real people do).")
+    print(line); logline("measure", line); return R
+
+
 def setup():
     import subprocess
     os.makedirs(f"{OWN}/voc", exist_ok=True)
@@ -1678,7 +1729,15 @@ if __name__ == "__main__":
         elif c == "voices":
             M = _models(); ck = M.get("acoustic")
             for k, v in voices().items(): print(f"{k}: {v}")
-            print("singers learned:", ", ".join(ck["spk"]) if ck else "none yet", "| acoustic step", ck["step"] if ck else 0, "| pitch step", M["pitch"]["step"] if "pitch" in M else 0)
+            print("singers learned:", ", ".join(ck["spk"]) if ck else "none yet", "| acoustic step", ck["step"] if ck else 0, "| pitch step", M["pitch"]["step"] if "pitch" in M else 0, "| sung with:", _use() or "the newest checkpoints")
+        elif c == "use":  # own.py use | use acoustic=NAME pitch=NAME | use newest
+            if len(a) > 1:
+                u = {} if a[1] == "newest" else {**_use(), **dict(x.split("=", 1) for x in a[1:])}; bad = [v for v in u.values() if not os.path.exists(f"{CK}/{v}.pt")]
+                if bad: sys.exit(f"no checkpoint {', '.join(bad)} in models/own/ckpt")
+                json.dump(u, open(f"{CK}/use.json", "w")) if u else os.path.exists(f"{CK}/use.json") and os.remove(f"{CK}/use.json")
+                logline("training", f"Renders that name no checkpoint now sing with {u or 'the newest checkpoints'} (models/own/ckpt/use.json; `own.py use`).")
+            print("renders sing with:", _use() or "the newest checkpoints (acoustic.pt, pitch.pt)")
+        elif c == "cast": cast(int(opt("--seeds", 2)), "--downloads" in a)
         elif c == "check": check(a[1])
         elif c == "verify": verify(a[1] if len(a) > 1 else "ana", a[2] if len(a) > 2 else "A4")
         elif c == "data": D = Data(); D.nspk = 1024; D.nph = NPH; D.emb = True; D.shift = True; D.nsrc = len(SRCS); D.scan((load_ck("acoustic") or {}).get("spk")); print(D.table())
