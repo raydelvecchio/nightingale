@@ -1,5 +1,5 @@
 """The judge: does this voice sound like a person singing? Trained on real singers, on every version of the built voice, and on what the person said on the auditions page.
-judge.py FILE.wav [...] | rank FILES | why FILE | train [EXTRA_SYNTH.wav ...] | auditions | progress | sweep [SOUND] [KEY=V1,V2 ...] | calibrate | setup
+judge.py FILE.wav [...] | rank FILES | why FILE | train [EXTRA_SYNTH.wav ...] | auditions | progress | sweep [same] [SOUND] [KEY=V1,V2 ...] [seeds=N] | calibrate | setup
 stars: its guess at the person's 1 (a robot) to 5 (a person), learnt from their ratings; a take they rated shows their stars. Every run prints how well it has agreed with them, held out, and how its
 written-down forecasts did. Read that line before trusting a number: on a kind of voice they have not rated it is weak.
 score: "fools the judge", 100 x the chance over 1.5 s windows that a discriminator takes the voice for a real singer it never heard, times the chance that it lies where real singing lies at all.
@@ -668,7 +668,7 @@ def written(path):
     """Which written line a render sings, and whether its place in the file is known: (score, sound, known). Checkpoint renders in models/own/renders sing the two lines of scores/first.txt
     after an unknown lead-in; takes named hook, soft, belt, alt or man sing that sound of scores/grid.txt with the first word on the written beat."""
     b = os.path.basename(path).lower()
-    if "/own/renders/" in path: return ("first", "low" if "leo" in b else "solo", False)
+    if "/own/renders/" in path: return ("first", "low" if b.endswith("-leo.wav") else "solo", False) if re.search(r"-(ana|leo)\.wav$", b) else None  # the checkpoint test lines; anything else kept there is measured for tone only
     tok = re.split(r"[^a-z0-9]+", b); return next((("grid", k, True) for k in ("soft", "belt", "alt", "man", "hook") if k in tok), None)
 
 
@@ -752,14 +752,14 @@ def _cells(r):
             f"{r['judge']:.1f}", f"{r['fools']:.0f}", f"{r['person']:.0f}" if r.get("person") else ""]
 
 
-def better(a, b):
-    """Is render b better than render a on the three things the person named? (yes or no, in words); None when one of them was not measured.
-    Better means more of the words heard, more of the word endings found, and harmonics at least 1 dB clearer of the gaps (less mud)."""
+def better(a, b, mw=.15, me=1.):
+    """Is render b better than render a on the three things the person named? (yes or no, in words); None when one of them was not measured. Better means clearly more of the words heard
+    (mw: 15 points for single renders, since the same checkpoint moves that much from one render to the next), at least me more word endings found, and harmonics at least 1 dB clearer of the gaps."""
     da, db = a["d"], b["d"]
     if None in (da.get("words"), db.get("words"), da.get("clear"), db.get("clear")) or not da.get("ends_of") or not db.get("ends_of"): return None
-    c = [("words heard", da["words"], db["words"], 0, f"{da['words']:.0%} to {db['words']:.0%}"), ("word endings", da["ends"] / da["ends_of"], db["ends"] / db["ends_of"], 0, f"{da['ends']:.3g} of {da['ends_of']:.3g} to {db['ends']:.3g} of {db['ends_of']:.3g}"),
+    c = [("words heard", da["words"], db["words"], mw, f"{da['words']:.0%} to {db['words']:.0%}"), ("word endings", da["ends"] / da["ends_of"], db["ends"] / db["ends_of"], me / max(da["ends_of"], db["ends_of"]) - 1e-9, f"{da['ends']:.3g} of {da['ends_of']:.3g} to {db['ends']:.3g} of {db['ends_of']:.3g}"),
          ("mud (harmonics over the gaps)", da["clear"], db["clear"], 1, f"{da['clear']:.0f} to {db['clear']:.0f} dB")]
-    return all(n_ > o + m and n_ > o for _, o, n_, m, _ in c), "; ".join(f"{k} {t} ({'better' if n_ > o + m and n_ > o else 'worse' if n_ < o - m else 'the same'})" for k, o, n_, m, t in c)
+    return all(n_ >= o + m for _, o, n_, m, _ in c), "; ".join(f"{k} {t} ({'better' if n_ >= o + m else 'worse' if n_ <= o - m else 'about the same'})" for k, o, n_, m, t in c)
 
 
 def _notes(mark, txt):
@@ -775,7 +775,8 @@ READ = ("How to read it. Rows are in the order they were sung, line by line. ste
         "the DiffSinger rows sing the same words and show what a 4-star take scores). pitch: typical distance of a held note from the written one, and notes within 50 cents. "
         "timing: average lateness of vowels against the beat (only where the take's place on the grid is known) and their spread. air: level above 4 kHz against the body below 1 kHz, dB (lower = duller, 'too soft'). "
         "low-mid: 150-500 Hz against 1-4 kHz, dB. harmonics over gaps: how far the harmonics stand above the gaps between them, 300-3000 Hz, dB: THE MUD MEASURE (low = smeared or noisy). "
-        "judge 1-5 is the estimate of the person's stars (rough: see the agreement lines); person is what they said.")
+        "judge 1-5 is the estimate of the person's stars (rough: see the agreement lines); person is what they said. "
+        "A render 'beats' another when it has at least 15 points more of the words, at least one more word ending and at least 1 dB more harmonics over gaps.")
 
 
 def progress(J):
@@ -805,6 +806,7 @@ def progress(J):
     top = ("**A RENDER BEATS THE ONE BEFORE IT on words, word endings and mud: " + "; ".join(f"{r['name']} ({r['line']}, sung {hm(r)[-5:]}, `{r['file']}`)" for r in wins) + ". That is a take for the person to hear.**") if wins else \
           "No render of the own model beats the one before it on words, word endings and mud together: nothing new for the person to hear yet."
     top += (" Not ahead on all three of a take the person has already rated on: " + "; ".join(behind) + ".") if behind else ""
+    top += " (Each row is one render, and one render's words move by 15 points or more by chance: `judge.py sweep` sings the hook three times per setting and compares checkpoints on the averages.)"
     out = [f"## The own model, checkpoint by checkpoint (`judge.py progress`, {time.strftime('%Y-%m-%d %H:%M')})", "", top, "", *head, "", *TABLE]
     for r in ownr + refr: out.append("| " + " | ".join([r["name"] + (" †" if r["pver"] != PVER else ""), hm(r) if r["cat"] == "own" else "", str(r["step"] or ""), r["line"], *_cells(r)]) + " |")
     out.append(f"| real singers ({len(real)} recordings): 5th to 95th percentile (middle) | | | | | | | | " + " | ".join(f"{rr[k][0]:.0f} to {rr[k][2]:.0f} ({rr[k][1]:.0f})" for k in ("air", "mud", "clear")) + " | | | |")
@@ -825,16 +827,17 @@ def progress(J):
 
 def sweep(J, args):
     """Sing one sound of scores/grid.txt with the own model's current checkpoint over a small grid of its render settings, measure each, and say which settings are best.
-    judge.py sweep [SOUND] [KEY=V1,V2 ...] [seeds=N]   (hook, the grid in GRID and 3 seeds by default: one render's words move a lot with the seed, so every setting is sung N times
+    judge.py sweep [same] [SOUND] [KEY=V1,V2 ...] [seeds=N]   (hook, the grid in GRID and 3 seeds by default: one render's words move a lot with the seed, so every setting is sung N times
     and averaged). One render at a time through `tools/own.py write`, at low priority; renders already made for this checkpoint are reused."""
     import shutil
     from scipy.stats import rankdata
+    same = "same" in args; args = [a for a in args if a != "same"]  # `same`: the checkpoint copy of the last sweep again (nothing is sung twice), instead of the newest checkpoint
     sound = next((a for a in args if "=" not in a), "hook"); grid = {a.split("=")[0]: a.split("=")[1].split(",") for a in args if "=" in a}; ns = int(grid.pop("seeds", [3])[0]); grid = grid or {k: [f"{v:g}" for v in vs] for k, vs in GRID.items()}
     src = {k: f"{ROOT}/models/own/ckpt/{k}.pt" for k in ("acoustic", "pitch")}; os.makedirs(f"{SWEEP}/ck", exist_ok=True); w = ("grid", sound, True)
     if not os.path.exists(src["acoustic"]): sys.exit("the own model has no checkpoint yet (models/own/ckpt/acoustic.pt)")
     try: stamp = json.load(open(f"{SWEEP}/ck/stamp.json"))
     except (OSError, ValueError): stamp = {}
-    if stamp.get("acoustic") != os.path.getmtime(src["acoustic"]) or not os.path.exists(f"{SWEEP}/ck/acoustic.pt"):  # a copy of the checkpoint as it is now: every setting is sung by the same model while training goes on
+    if not (same and stamp) and (stamp.get("acoustic") != os.path.getmtime(src["acoustic"]) or not os.path.exists(f"{SWEEP}/ck/acoustic.pt")):  # a copy of the checkpoint as it is now: every setting is sung by the same model while training goes on
         stamp = {}
         for k, f in src.items():
             for _ in range(30):
@@ -849,6 +852,8 @@ def sweep(J, args):
         except Exception: stamp["step"] = None
         json.dump(stamp, open(f"{SWEEP}/ck/stamp.json", "w"))
     step = stamp.get("step"); ident = f"step{step}" if step is not None else time.strftime("at-%m%d-%H%M", time.localtime(stamp.get("acoustic", time.time()))); os.makedirs(f"{SWEEP}/{ident}", exist_ok=True); py = f"{ROOT}/models/own/.venv/bin/python"
+
+    new = []  # what this run sang itself: only then does it go in the studio's log
 
     def render(st, seed):
         nm = " ".join(f"{k}={v}" for k, v in st.items()) or "default"; out = f"{SWEEP}/{ident}/{sound} {nm} seed{seed}.wav"; lines = []; on = False; took = False; ex = " ".join(f"{k}={v}" for k, v in {**st, "seed": seed}.items())
@@ -866,7 +871,7 @@ def sweep(J, args):
         except subprocess.TimeoutExpired: err = "took more than 15 minutes"
         got = f"{ROOT}/sounds/judge-sweep/{sound}-v1-1.wav"
         if err or not os.path.exists(got): print(f"  {nm}, seed {seed}: the render failed: {err}", file=sys.stderr, flush=True); return None
-        shutil.move(got, out); print(f"  sung: {nm}, seed {seed}", file=sys.stderr, flush=True); return out
+        shutil.move(got, out); new.append(out); print(f"  sung: {nm}, seed {seed}", file=sys.stderr, flush=True); return out
 
     def one(nm, fs):
         """The average of one setting over its seeds, shaped like a row of the progress table."""
@@ -895,7 +900,17 @@ def sweep(J, args):
         fs = [f for f in (render(best, k) for k in range(1, ns + 1)) if f]; nm = " ".join(f"{k}={v}" for k, v in best.items())
         if fs: R[nm] = one(nm, fs); order = table(R)
     shutil.rmtree(f"{ROOT}/sounds/judge-sweep", ignore_errors=True); ref = f"{ROOT}/sounds/grid/{sound}-v1-1.wav"; last = sorted([f for f in glob.glob(f"{ROOT}/auditions/own-model/*.wav") if written(f) == w and said(f)], key=os.path.getmtime)[-1:]; top = R[order[0][1]]
-    out = [f"## Render settings of the own model's current checkpoint (`judge.py sweep`, {time.strftime('%Y-%m-%d %H:%M')})", "",
+    SH = f"{ROOT}/research/voice/notes/judge-sweeps.json"
+    try: hist = json.load(open(SH))
+    except (OSError, ValueError): hist = {}
+    prev = max([h for k, h in hist.items() if h["sound"] == sound and h["ident"] != ident], key=lambda h: h["t"], default=None)
+    hist[f"{ident}/{sound}"] = dict(ident=ident, sound=sound, t=time.time(), at=time.strftime("%Y-%m-%d %H:%M"), seeds=ns, best=top["name"], rows={n_: dict(d=r["d"], judge=r["judge"], fools=r["fools"], span=r["span"], file=r["file"]) for n_, r in R.items()})
+    json.dump(hist, open(SH, "w"), indent=1, sort_keys=True); vs = ""
+    if prev:
+        v1 = better(prev["rows"]["default"], R["default"], .1, .5); v2 = better(prev["rows"][prev["best"]], top, .1, .5)
+        vs = (f"**Against the checkpoint swept before it ({prev['ident']}, {prev['at'][-5:]}), default settings: {v1[1]}. " + ("THIS CHECKPOINT BEATS THE LAST ONE ON ALL THREE: a take for the person to hear.**" if v1[0] else "Does not beat it on all three.**")
+              + f" Best setting against its best setting (`{prev['best']}`): {v2[1]}." + (" **Beats it on all three.**" if v2[0] and not v1[0] else ""))
+    out = [f"## Render settings of the own model's current checkpoint (`judge.py sweep`, {time.strftime('%Y-%m-%d %H:%M')})", "", *([vs, ""] if vs else ["This is the first checkpoint swept: the next sweep is compared with it.", ""]),
            f"Checkpoint: {'step %d' % step if step is not None else ident} of `models/own/ckpt/acoustic.pt` (a copy taken at {time.strftime('%H:%M', time.localtime(stamp.get('acoustic', 0)))}). Line: `{sound}` of `scores/grid.txt`, each setting sung with {ns} seeds and averaged "
            f"(words heard also shows the lowest and highest seed). Each setting was moved alone away from the model's default" + (", then the best of each were sung together" if len(best) >= 2 else "")
            + ". Best first: ordered by the sum of ranks on words heard, word endings and harmonics over gaps (mud).", "",
@@ -903,17 +918,17 @@ def sweep(J, args):
     for rk, n_ in order: out.append("| " + " | ".join([f"`{n_}`", *cells(R[n_]), f"{rk:.1f}"]) + " |")
     X = {f: one("DiffSinger, the same line (the 4-star bar)" if f == ref else f"the last take of the own model the person rated ({os.path.basename(f)[:-4]}: {said(f):.0f} stars)", [f]) for f in [ref, *last] if os.path.exists(f)}
     for f in X: out.append("| " + " | ".join([X[f]["name"], *cells(X[f], False), ""]) + " |")
-    v = better(R["default"], top) if top["name"] != "default" else None
+    v = better(R["default"], top, .1, .5) if top["name"] != "default" else None
     out += ["", f"Best setting: `{top['name']}` (its best-understood render: `{top['file']}`)." + (f" Against the default: {v[1]}." if v else " No setting beats the default on the sum of the three." if top["name"] == "default" else "")]
     for f in last:
-        v = better(X[f], top)
+        v = better(X[f], top, .1, .5)
         if v: out.append(f"Against the last take the person rated on this line: {v[1]}. " + ("**Beats it on all three: this render is worth their ears.**" if v[0] else "Does not beat it on all three: not worth their ears yet."))
     out += ["", f"Read it with care: {ns} seeds per setting. The same checkpoint and settings give 'words heard' anywhere in the range shown, so a difference smaller than that range between two settings is chance; "
-            "trust a setting only when it wins by more, or wins again on the next checkpoint. How the columns are measured is under the progress table."]
+            "trust a setting only when it wins by more, or wins again on the next checkpoint. On these averages 'better' means at least 10 points more of the words, half a word ending more, 1 dB more harmonics over gaps. How the columns are measured is under the progress table."]
     txt = "\n".join(out); print(txt); _notes("sweep", txt); d = top["d"]; dd = R["default"]["d"]
-    log(f"sweep of the own model's render settings (judge.py sweep), checkpoint {'step %d' % step if step is not None else ident}, {sound} of scores/grid.txt, {len(R)} settings x {ns} seeds: best `{top['name']}`: words {d['words']:.0%}, word endings {d['ends']:.3g} of {d['ends_of']:.3g}, "
+    if new: log(f"sweep of the own model's render settings (judge.py sweep), checkpoint {'step %d' % step if step is not None else ident}, {sound} of scores/grid.txt, {len(R)} settings x {ns} seeds: best `{top['name']}`: words {d['words']:.0%}, word endings {d['ends']:.3g} of {d['ends_of']:.3g}, "
         f"mud {d['clear']:.0f} dB of harmonics over gaps, pitch {d['pitch']:.0f} cents, timing {('%+.0f ' % d['late']) if d.get('late') is not None else ''}±{d.get('spread') or 0:.0f} ms, judge {top['judge']:.1f} of 5; default: words {dd['words']:.0%}, "
-        f"word endings {dd['ends']:.3g} of {dd['ends_of']:.3g}, mud {dd['clear']:.0f} dB. Table: research/voice/notes/judge.md")
+        f"word endings {dd['ends']:.3g} of {dd['ends_of']:.3g}, mud {dd['clear']:.0f} dB. " + (vs.replace("**", "") + " " if vs else "") + "Table: research/voice/notes/judge.md")
 
 
 def short(path):

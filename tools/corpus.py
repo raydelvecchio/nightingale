@@ -125,9 +125,10 @@ def _load(name):
     else:
         import logging
         from audio_separator.separator import Separator
-        if device() == "cpu": torch.backends.mps.is_available = lambda: False
         if not os.path.exists(f"{C}/sep/{fn}"): raise SystemExit(f"! the separation model {fn} is not downloaded yet (models/corpus/dl_models.sh)")
-        m = Separator(log_level=logging.ERROR, model_file_dir=f"{C}/sep", output_dir=f"{H}/tmp", output_format="WAV", normalization_threshold=1.0, sample_rate=SR, use_soundfile=True)
+        m = Separator(log_level=logging.ERROR, model_file_dir=f"{C}/sep", output_dir=f"{H}/tmp", output_format="WAV", normalization_threshold=1.0, sample_rate=SR, use_soundfile=True,
+                      mdxc_params=dict(segment_size=256, override_model_segment_size=False, batch_size=1, overlap=int(os.environ.get("CORPUS_OVERLAP", "2")), pitch_shift=0))
+        if device() == "cpu": m.torch_device = m.torch_device_cpu; m.torch_device_mps = None; m.onnx_execution_provider = ["CPUExecutionProvider"]
         m.load_model(model_filename=fn)
     _sep[name] = m; return m
 

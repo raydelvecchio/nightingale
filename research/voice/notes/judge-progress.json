@@ -76,8 +76,8 @@
    "words": 0.7272727272727273
   },
   "file": "auditions/own-model/early-alto-hook-12k-steps.wav",
-  "fools": 35.9,
-  "judge": 2.24,
+  "fools": 34.3,
+  "judge": 2.26,
   "line": "grid/hook",
   "name": "early-alto-hook-12k-steps",
   "person": 2.0,
@@ -164,14 +164,252 @@
    "words": 0.5
   },
   "file": "auditions/own-model/early-alto-soft-12k-steps.wav",
-  "fools": 60.5,
-  "judge": 2.82,
+  "fools": 62.9,
+  "judge": 2.78,
   "line": "grid/soft",
   "name": "early-alto-soft-12k-steps",
   "person": 3.0,
   "pver": 4,
   "step": 12000,
   "t": 1798428122.0011737
+ },
+ "models/own/renders/own model - invented people round 2 - 1 (original).wav@ee367dbc": {
+  "cat": "own",
+  "d": {
+   "air": -32.650397911880304,
+   "clear": 31.655154044961975,
+   "definition": 16.507099122280163,
+   "endings": [
+    [
+     "hold",
+     "d",
+     28,
+     true
+    ],
+    [
+     "close",
+     "s",
+     11,
+     true
+    ],
+    [
+     "tonight",
+     "t",
+     0,
+     true
+    ]
+   ],
+   "ends": 0,
+   "ends_of": 3,
+   "found": 0.97,
+   "heard": "Whatever you say, do you believe it? Can you receive it? God is a girl, however you live.",
+   "in_tune": 0.0,
+   "late": null,
+   "line": "first/solo",
+   "missing": [
+    "hold (d)",
+    "close (s)",
+    "tonight (t)"
+   ],
+   "mud": 12.871977381607955,
+   "notes": 5,
+   "onsets": 4,
+   "pitch": 371.7759301456372,
+   "presence": -19.98227695216925,
+   "seconds": 8.625,
+   "spread": 39.587719055282705,
+   "unjudged": [],
+   "unsung": 0,
+   "want": "hold me close tonight",
+   "words": 0.0
+  },
+  "file": "models/own/renders/own model - invented people round 2 - 1 (original).wav",
+  "fools": 94.8,
+  "judge": 4.72,
+  "line": "first/solo",
+  "name": "own model - invented people round 2 - 1 (original)",
+  "person": null,
+  "pver": 4,
+  "step": null,
+  "t": 1798431445.817666
+ },
+ "models/own/renders/own model - invented people round 2 - 2 (altered recording).wav@9d754809": {
+  "cat": "own",
+  "d": {
+   "air": -38.23117617922486,
+   "clear": 27.725330740904013,
+   "definition": 17.480022643601846,
+   "endings": [
+    [
+     "hold",
+     "d",
+     0,
+     false
+    ],
+    [
+     "close",
+     "s",
+     0,
+     true
+    ],
+    [
+     "tonight",
+     "t",
+     133,
+     true
+    ]
+   ],
+   "ends": 1,
+   "ends_of": 3,
+   "found": 0.0,
+   "heard": "Whatever you say, do you believe it? Can you receive it? God is a girl, however you live.",
+   "in_tune": 0.0,
+   "late": null,
+   "line": "first/solo",
+   "missing": [
+    "hold (d)",
+    "close (s)"
+   ],
+   "mud": 15.782280050761578,
+   "notes": 5,
+   "onsets": 5,
+   "pitch": 817.7355929983678,
+   "presence": -24.48672080371569,
+   "seconds": 8.615,
+   "spread": 67.11184694225005,
+   "unjudged": [],
+   "unsung": 0,
+   "want": "hold me close tonight",
+   "words": 0.0
+  },
+  "file": "models/own/renders/own model - invented people round 2 - 2 (altered recording).wav",
+  "fools": 96.4,
+  "judge": 4.46,
+  "line": "first/solo",
+  "name": "own model - invented people round 2 - 2 (altered recording)",
+  "person": null,
+  "pver": 4,
+  "step": null,
+  "t": 1798431448.7371979
+ },
+ "models/own/renders/own model - invented people round 2 - 3 (altered recording).wav@fe00afd3": {
+  "cat": "own",
+  "d": {
+   "air": -37.22420865326262,
+   "clear": 32.761151314009105,
+   "definition": 16.94877927322066,
+   "endings": [
+    [
+     "hold",
+     "d",
+     0,
+     true
+    ],
+    [
+     "close",
+     "s",
+     9,
+     true
+    ],
+    [
+     "tonight",
+     "t",
+     0,
+     true
+    ]
+   ],
+   "ends": 0,
+   "ends_of": 3,
+   "found": 1.6300000000000001,
+   "heard": "Whatever you say, do you believe it? Can you receive it? God is a girl, however you live.",
+   "in_tune": 0.2,
+   "late": null,
+   "line": "first/solo",
+   "missing": [
+    "hold (d)",
+    "close (s)",
+    "tonight (t)"
+   ],
+   "mud": 15.136399593347743,
+   "notes": 5,
+   "onsets": 4,
+   "pitch": 215.83533821720994,
+   "presence": -24.795610077292793,
+   "seconds": 8.615,
+   "spread": 31.721443851123762,
+   "unjudged": [],
+   "unsung": 0,
+   "want": "hold me close tonight",
+   "words": 0.0
+  },
+  "file": "models/own/renders/own model - invented people round 2 - 3 (altered recording).wav",
+  "fools": 93.6,
+  "judge": 5.0,
+  "line": "first/solo",
+  "name": "own model - invented people round 2 - 3 (altered recording)",
+  "person": null,
+  "pver": 4,
+  "step": null,
+  "t": 1798431451.513099
+ },
+ "models/own/renders/own model - invented people round 2 - 4 (altered recording).wav@d6b596e2": {
+  "cat": "own",
+  "d": {
+   "air": -32.48518475866344,
+   "clear": 28.789693149758804,
+   "definition": 16.930991102881546,
+   "endings": [
+    [
+     "hold",
+     "d",
+     4,
+     false
+    ],
+    [
+     "close",
+     "s",
+     0,
+     true
+    ],
+    [
+     "tonight",
+     "t",
+     123,
+     true
+    ]
+   ],
+   "ends": 1,
+   "ends_of": 3,
+   "found": 0.0,
+   "heard": "Whatever you say, do you believe it? Can you receive it? God is a girl, however you live.",
+   "in_tune": 0.0,
+   "late": null,
+   "line": "first/solo",
+   "missing": [
+    "hold (d)",
+    "close (s)"
+   ],
+   "mud": 10.58545477867634,
+   "notes": 5,
+   "onsets": 5,
+   "pitch": 712.4954014789346,
+   "presence": -18.13252410475959,
+   "seconds": 8.615,
+   "spread": 64.68384651518488,
+   "unjudged": [],
+   "unsung": 0,
+   "want": "hold me close tonight",
+   "words": 0.0
+  },
+  "file": "models/own/renders/own model - invented people round 2 - 4 (altered recording).wav",
+  "fools": 96.3,
+  "judge": 4.29,
+  "line": "first/solo",
+  "name": "own model - invented people round 2 - 4 (altered recording)",
+  "person": null,
+  "pver": 4,
+  "step": null,
+  "t": 1798431454.0423107
  },
  "models/own/renders/step10000-ana.wav@d5fb6788": {
   "cat": "own",
@@ -222,8 +460,8 @@
    "words": 1.0
   },
   "file": "models/own/renders/step10000-ana.wav",
-  "fools": 54.0,
-  "judge": 3.23,
+  "fools": 54.8,
+  "judge": 3.31,
   "line": "first/solo",
   "name": "step10000-ana",
   "person": null,
@@ -286,14 +524,136 @@
    "words": 0.8
   },
   "file": "models/own/renders/step10000-leo.wav",
-  "fools": 88.8,
-  "judge": 4.11,
+  "fools": 87.7,
+  "judge": 4.27,
   "line": "first/low",
   "name": "step10000-leo",
   "person": null,
   "pver": 4,
   "step": 10000,
   "t": 1798430282.3584926
+ },
+ "models/own/renders/step15000-ana.wav@950ae40e": {
+  "cat": "own",
+  "d": {
+   "air": -32.711528835015514,
+   "clear": 35.26125465217324,
+   "definition": 16.47737636159082,
+   "endings": [
+    [
+     "hold",
+     "d",
+     9,
+     false
+    ],
+    [
+     "close",
+     "s",
+     120,
+     false
+    ],
+    [
+     "tonight",
+     "t",
+     40,
+     true
+    ]
+   ],
+   "ends": 2,
+   "ends_of": 3,
+   "found": 0.42,
+   "heard": "Hold me close tonight",
+   "in_tune": 1.0,
+   "late": null,
+   "line": "first/solo",
+   "missing": [
+    "hold (d)"
+   ],
+   "mud": 4.6733659094643905,
+   "notes": 5,
+   "onsets": 4,
+   "pitch": 7.249620583392243,
+   "presence": -22.647111792669655,
+   "seconds": 5.715,
+   "spread": 43.928208477013975,
+   "unjudged": [],
+   "unsung": 0,
+   "want": "hold me close tonight",
+   "words": 1.0
+  },
+  "file": "models/own/renders/step15000-ana.wav",
+  "fools": 70.4,
+  "judge": 3.63,
+  "line": "first/solo",
+  "name": "step15000-ana",
+  "person": null,
+  "pver": 4,
+  "step": 15000,
+  "t": 1798431242.724742
+ },
+ "models/own/renders/step15000-leo.wav@e7c99bb4": {
+  "cat": "own",
+  "d": {
+   "air": -39.73291400682011,
+   "clear": 8.374781543750892,
+   "definition": 14.949073859568358,
+   "endings": [
+    [
+     "life",
+     "f",
+     135,
+     false
+    ],
+    [
+     "is",
+     "z",
+     107,
+     false
+    ],
+    [
+     "but",
+     "t",
+     87,
+     false
+    ],
+    [
+     "dream",
+     "m",
+     126,
+     true
+    ]
+   ],
+   "ends": 3,
+   "ends_of": 3,
+   "found": 0.45,
+   "heard": "Life is but a dream",
+   "in_tune": 0.8,
+   "late": null,
+   "line": "first/low",
+   "missing": [],
+   "mud": 24.5340215352036,
+   "notes": 5,
+   "onsets": 5,
+   "pitch": 18.683108630801144,
+   "presence": -32.73144891712038,
+   "seconds": 5.705,
+   "spread": 40.620192023179825,
+   "unjudged": [
+    "dream (m)"
+   ],
+   "unsung": 0,
+   "want": "life is but a dream",
+   "words": 1.0
+  },
+  "file": "models/own/renders/step15000-leo.wav",
+  "fools": 91.2,
+  "judge": 4.5,
+  "line": "first/low",
+  "name": "step15000-leo",
+  "person": null,
+  "pver": 4,
+  "step": 15000,
+  "t": 1798431246.9349651
  },
  "models/own/renders/step5000-ana.wav@19891050": {
   "cat": "own",
@@ -344,8 +704,8 @@
    "words": 1.0
   },
   "file": "models/own/renders/step5000-ana.wav",
-  "fools": 66.4,
-  "judge": 3.45,
+  "fools": 66.8,
+  "judge": 3.56,
   "line": "first/solo",
   "name": "step5000-ana",
   "person": null,
@@ -533,8 +893,8 @@
    "words": 1.0
   },
   "file": "models/own/renders/step5000-leo.wav",
-  "fools": 89.5,
-  "judge": 4.6,
+  "fools": 90.5,
+  "judge": 4.71,
   "line": "first/low",
   "name": "step5000-leo",
   "person": null,
@@ -592,8 +952,8 @@
    "words": 1.0
   },
   "file": "models/own/renders/steptest-ana.wav",
-  "fools": 48.1,
-  "judge": 3.67,
+  "fools": 44.7,
+  "judge": 3.77,
   "line": "first/solo",
   "name": "steptest-ana",
   "person": null,
@@ -658,14 +1018,99 @@
    "words": 0.8
   },
   "file": "models/own/renders/steptest-leo.wav",
-  "fools": 46.3,
-  "judge": 4.39,
+  "fools": 44.6,
+  "judge": 4.42,
   "line": "first/low",
   "name": "steptest-leo",
   "person": null,
   "pver": 4,
   "step": null,
   "t": 1798429254.7899723
+ },
+ "sounds/grid-own/alt-v1-1.wav@77cb0cce": {
+  "cat": "own",
+  "d": {
+   "air": -33.179064734381036,
+   "clear": 35.24612469273514,
+   "definition": 13.846547710036305,
+   "endings": [
+    [
+     "hold",
+     "d",
+     97,
+     false
+    ],
+    [
+     "close",
+     "s",
+     51,
+     false
+    ],
+    [
+     "tonight",
+     "t",
+     10,
+     true
+    ],
+    [
+     "don't",
+     "t",
+     36,
+     false
+    ],
+    [
+     "let",
+     "t",
+     null,
+     false
+    ],
+    [
+     "till",
+     "l",
+     1,
+     false
+    ],
+    [
+     "light",
+     "t",
+     349,
+     true
+    ]
+   ],
+   "ends": 4,
+   "ends_of": 6,
+   "found": 1.84,
+   "heard": "Oh, we're close tonight! Don't let balls in the night!",
+   "in_tune": 0.9090909090909091,
+   "late": -30.681818181818233,
+   "line": "grid/alt",
+   "missing": [
+    "tonight (t)",
+    "till (l)"
+   ],
+   "mud": -0.06705750885671335,
+   "notes": 11,
+   "onsets": 11,
+   "pitch": 16.698182855669074,
+   "presence": -24.09496709510645,
+   "seconds": 9.875,
+   "spread": 33.570074421934486,
+   "unjudged": [
+    "let (t)"
+   ],
+   "unsung": 0,
+   "want": "hold me close tonight don't let go till the light",
+   "words": 0.5
+  },
+  "file": "sounds/grid-own/alt-v1-1.wav",
+  "fools": 28.8,
+  "judge": 2.76,
+  "line": "grid/alt",
+  "name": "grid-own alt (step15000)",
+  "person": null,
+  "pver": 4,
+  "step": 15000,
+  "t": 1798431251.8138032
  },
  "sounds/grid-own/alt-v1-1.wav@dc029271": {
   "cat": "own",
@@ -838,6 +1283,94 @@
   "pver": 4,
   "step": 5000,
   "t": 1798430742.332066
+ },
+ "sounds/grid-own/belt-v1-1.wav@118a4851": {
+  "cat": "own",
+  "d": {
+   "air": -28.81704381089363,
+   "clear": 32.92152806812278,
+   "definition": 14.985433446869663,
+   "endings": [
+    [
+     "hold",
+     "d",
+     0,
+     false
+    ],
+    [
+     "close",
+     "s",
+     131,
+     false
+    ],
+    [
+     "tonight",
+     "t",
+     22,
+     true
+    ],
+    [
+     "don't",
+     "t",
+     15,
+     false
+    ],
+    [
+     "let",
+     "t",
+     null,
+     false
+    ],
+    [
+     "till",
+     "l",
+     1,
+     false
+    ],
+    [
+     "light",
+     "t",
+     16,
+     true
+    ]
+   ],
+   "ends": 1,
+   "ends_of": 6,
+   "found": 1.81,
+   "heard": "Hold me close to the light Hold me close to the light",
+   "in_tune": 0.9090909090909091,
+   "late": -60.87499999999997,
+   "line": "grid/belt",
+   "missing": [
+    "hold (d)",
+    "tonight (t)",
+    "don't (t)",
+    "till (l)",
+    "light (t)"
+   ],
+   "mud": 7.237001365216036,
+   "notes": 11,
+   "onsets": 10,
+   "pitch": 18.8545613183569,
+   "presence": -22.501431371804323,
+   "seconds": 9.875,
+   "spread": 81.14329531760468,
+   "unjudged": [
+    "let (t)"
+   ],
+   "unsung": 0,
+   "want": "hold me close tonight don't let go till the light",
+   "words": 0.45454545454545453
+  },
+  "file": "sounds/grid-own/belt-v1-1.wav",
+  "fools": 68.6,
+  "judge": 3.41,
+  "line": "grid/belt",
+  "name": "grid-own belt (step15000)",
+  "person": null,
+  "pver": 4,
+  "step": 15000,
+  "t": 1798431255.3721757
  },
  "sounds/grid-own/belt-v1-1.wav@151216f3": {
   "cat": "own",
@@ -1187,6 +1720,92 @@
   "step": 10000,
   "t": 1798430285.1384811
  },
+ "sounds/grid-own/hook-v1-1.wav@f30ff5b7": {
+  "cat": "own",
+  "d": {
+   "air": -34.6669367657393,
+   "clear": 36.36050708260638,
+   "definition": 15.724981521914618,
+   "endings": [
+    [
+     "hold",
+     "d",
+     0,
+     false
+    ],
+    [
+     "close",
+     "s",
+     100,
+     false
+    ],
+    [
+     "tonight",
+     "t",
+     27,
+     true
+    ],
+    [
+     "don't",
+     "t",
+     41,
+     false
+    ],
+    [
+     "let",
+     "t",
+     null,
+     false
+    ],
+    [
+     "till",
+     "l",
+     1,
+     false
+    ],
+    [
+     "light",
+     "t",
+     48,
+     true
+    ]
+   ],
+   "ends": 3,
+   "ends_of": 6,
+   "found": 1.82,
+   "heard": "Hold me close tonight, don't let go tonight",
+   "in_tune": 0.9090909090909091,
+   "late": -14.140624999999963,
+   "line": "grid/hook",
+   "missing": [
+    "hold (d)",
+    "tonight (t)",
+    "till (l)"
+   ],
+   "mud": 8.014967206208576,
+   "notes": 11,
+   "onsets": 8,
+   "pitch": 12.106797070950051,
+   "presence": -23.49354669263636,
+   "seconds": 9.875,
+   "spread": 18.349731509871614,
+   "unjudged": [
+    "let (t)"
+   ],
+   "unsung": 0,
+   "want": "hold me close tonight don't let go till the light",
+   "words": 0.7777777777777778
+  },
+  "file": "sounds/grid-own/hook-v1-1.wav",
+  "fools": 52.4,
+  "judge": 3.03,
+  "line": "grid/hook",
+  "name": "grid-own hook (step15000)",
+  "person": null,
+  "pver": 4,
+  "step": 15000,
+  "t": 1798431250.208457
+ },
  "sounds/grid-own/man-v1-1.wav@19eb8f81": {
   "cat": "own",
   "d": {
@@ -1363,6 +1982,94 @@
   "step": 5000,
   "t": 1798430745.523154
  },
+ "sounds/grid-own/man-v1-1.wav@e95ac879": {
+  "cat": "own",
+  "d": {
+   "air": -40.771325003534685,
+   "clear": 14.758830041727695,
+   "definition": 16.51423741042513,
+   "endings": [
+    [
+     "hold",
+     "d",
+     0,
+     false
+    ],
+    [
+     "close",
+     "s",
+     106,
+     false
+    ],
+    [
+     "tonight",
+     "t",
+     1,
+     true
+    ],
+    [
+     "don't",
+     "t",
+     6,
+     false
+    ],
+    [
+     "let",
+     "t",
+     null,
+     false
+    ],
+    [
+     "till",
+     "l",
+     7,
+     false
+    ],
+    [
+     "light",
+     "t",
+     0,
+     true
+    ]
+   ],
+   "ends": 1,
+   "ends_of": 6,
+   "found": 1.81,
+   "heard": "Hold me close tonight Don't let go of the light",
+   "in_tune": 0.9090909090909091,
+   "late": -67.08333333333323,
+   "line": "grid/man",
+   "missing": [
+    "hold (d)",
+    "tonight (t)",
+    "don't (t)",
+    "till (l)",
+    "light (t)"
+   ],
+   "mud": 24.642402341974677,
+   "notes": 11,
+   "onsets": 9,
+   "pitch": 12.242927003740988,
+   "presence": -34.448814840982564,
+   "seconds": 9.875,
+   "spread": 82.49894780473821,
+   "unjudged": [
+    "let (t)"
+   ],
+   "unsung": 0,
+   "want": "hold me close tonight don't let go till the light",
+   "words": 0.9
+  },
+  "file": "sounds/grid-own/man-v1-1.wav",
+  "fools": 93.4,
+  "judge": 5.0,
+  "line": "grid/man",
+  "name": "grid-own man (step15000)",
+  "person": null,
+  "pver": 4,
+  "step": 15000,
+  "t": 1798431257.127687
+ },
  "sounds/grid-own/soft-v1-1.wav@8e665618": {
   "cat": "own",
   "d": {
@@ -1536,5 +2243,92 @@
   "pver": 4,
   "step": 5000,
   "t": 1798430743.4588869
+ },
+ "sounds/grid-own/soft-v1-1.wav@fec5619c": {
+  "cat": "own",
+  "d": {
+   "air": -31.509967596419173,
+   "clear": 22.50225735144415,
+   "definition": 12.837614312406643,
+   "endings": [
+    [
+     "hold",
+     "d",
+     0,
+     false
+    ],
+    [
+     "close",
+     "s",
+     96,
+     false
+    ],
+    [
+     "tonight",
+     "t",
+     1,
+     true
+    ],
+    [
+     "don't",
+     "t",
+     27,
+     false
+    ],
+    [
+     "let",
+     "t",
+     null,
+     false
+    ],
+    [
+     "till",
+     "l",
+     1,
+     false
+    ],
+    [
+     "light",
+     "t",
+     6,
+     true
+    ]
+   ],
+   "ends": 2,
+   "ends_of": 6,
+   "found": 1.81,
+   "heard": "Hold me close tonight Don't let go of your light",
+   "in_tune": 0.9090909090909091,
+   "late": -68.4090909090909,
+   "line": "grid/soft",
+   "missing": [
+    "hold (d)",
+    "tonight (t)",
+    "till (l)",
+    "light (t)"
+   ],
+   "mud": 15.93222294401783,
+   "notes": 11,
+   "onsets": 11,
+   "pitch": 16.305540433580973,
+   "presence": -31.711923118100433,
+   "seconds": 9.875,
+   "spread": 96.09948518966695,
+   "unjudged": [
+    "let (t)"
+   ],
+   "unsung": 0,
+   "want": "hold me close tonight don't let go till the light",
+   "words": 0.8
+  },
+  "file": "sounds/grid-own/soft-v1-1.wav",
+  "fools": 56.3,
+  "judge": 2.71,
+  "line": "grid/soft",
+  "name": "grid-own soft (step15000)",
+  "person": null,
+  "pver": 4,
+  "step": 15000,
+  "t": 1798431253.3872838
  }
 }

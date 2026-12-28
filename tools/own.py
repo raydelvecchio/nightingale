@@ -1,5 +1,5 @@
 """The studio's own singer: a singing model trained on this computer from recordings of real singers. It reads the same scores as vocal.py.
-own.py write scores/NAME.txt [--voice V] [--set key=value,...] [--stage bank|net] [--out SET] | try "words" [VOICE] [NOTE] | voices | train [acoustic|pitch|all] [--steps N] [--only house] [--as NAME] [--from NAME] [--grow] [--batch B] [--lr R] | check SET | verify [VOICE] [NOTE] | data | prep [--workers N] [--budget SECONDS] [--invent] | people WAV | record | forget | setup
+own.py write scores/NAME.txt [--voice V] [--set key=value,...] [--stage bank|net] [--out SET] | try "words" [VOICE] [NOTE] | voices | train [acoustic|pitch|all] [--steps N] [--only house] [--as NAME] [--from NAME] [--grow] [--batch B] [--lr R] | check SET | verify [VOICE] [NOTE] | data | prep [--workers N] [--budget SECONDS] [--invent] | sweep SCORE [SETTINGS...] | demo KEY LOW HIGH [VOICE] | people WAV | record | forget | setup
 
 What it is
   Nothing here is a hand-set formant. Three learned parts, all in models/own (never committed):
@@ -355,6 +355,14 @@ def record():
         if os.path.exists(o2) and c2 not in R["altered"]:
             R["altered"][c2] = dict(id=c2, kind="invented person: formants moved, tilt changed, re-sung by the vocoder on the pitch that was sung", made_from=cid, singer=nm, settings=json.loads(str(np.load(o2)["made"])),
                                     made=time.strftime("%F", time.localtime(os.path.getmtime(o2))))
+    for k, root, ds, url in (("gtsinger", "gts", "GTSinger", "https://huggingface.co/datasets/GTSinger/GTSinger/resolve/main/"), ("vocalset", "vocalset", "VocalSet", "")):
+        for wav in glob.glob(f"{DATA}/{root}/**/*.wav", recursive=True):  # recordings fetched but not (or not yet) analysed are recorded too
+            if rel(wav) in R[k]: continue
+            try: sec = round(sf.info(wav).duration, 2)
+            except Exception: sec = 0
+            wid = rel(wav).split("/", 1)[1]; q = wid.split("/")
+            R[k][rel(wav)] = dict(id=rel(wav), dataset=ds, singer=q[1] if k == "gtsinger" and len(q) > 1 else q[0], file=wid, url=(url + wid) if url else "https://zenodo.org/records/10200775 (VocalSet.zip)", seconds=sec,
+                               fetched=time.strftime("%F", time.localtime(os.path.getmtime(wav))), clips=[])
     for k, d in R.items():
         if d:
             with open(f"{RECORD}/{k}.jsonl.tmp", "w") as f:
@@ -365,6 +373,7 @@ def record():
 
 def logline(area, text):
     """One line in the research log (research/voice/LOG.md): every start, stop and change of training, every change of the training set, every checkpoint's numbers."""
+    if os.environ.get("OWN_NOLOG"): return  # test runs do not belong in the research log
     try:
         with open(f"{ROOT}/research/voice/LOG.md", "a") as f: f.write(f"- {time.strftime('%m-%d %H:%M')} [{area}] {text}\n")
     except Exception: pass
@@ -758,7 +767,7 @@ def load_ck(name):
 # What a batch is made of. category: (share of every batch once there is enough of it, hours that count as enough). Below "enough" the share shrinks in
 # proportion, so a few minutes of house are not repeated until they are memorised. Studio singers get what is left: they keep words and notes right.
 # lib = vocals from the listener's own house records, house = other house vocals, song = other sung music, teach = teacher clips (acoustic only).
-SHARE = dict(ac=dict(lib=(.35, 1.), house=(.2, 2.), song=(.1, 3.), teach=(.1, 1.)), pi=dict(lib=(.5, .5), house=(.3, 1.), song=(.05, 3.)))
+SHARE = dict(ac=dict(lib=(.35, 1.), house=(.2, 2.), song=(.1, 3.), teach=(.15, 1.5)), pi=dict(lib=(.5, .5), house=(.3, 1.), song=(.05, 3.)))
 INVENT = .35  # of the lines drawn from a category, this share comes from its invented people
 ALT = .3      # and this share of all lines is the clip's second analysis (another key and speed, told to the model)
 CW = 2.5      # a consonant frame counts this much against a vowel frame: vowels are long and easy, the words are in the consonants
@@ -1173,7 +1182,7 @@ def polish(x):
 
 
 TAKE = dict(body="ana", seed=1, gain=0, pan=0, late=0, harm=0, oct=0, loose=12)
-def write(path, force=None, stage="net", out=None, sets=None):
+def write(path, force=None, stage="net", out=None, sets=None, quiet=False):
     bpm = 120.; key = "A minor"; cur = None; S = {}; st = out or os.path.splitext(os.path.basename(path))[0]; own = {}
     for no, l in enumerate(open(path), 1):
         l = re.sub(r"(^|\s)#.*", "", l).strip()
@@ -1211,7 +1220,8 @@ def write(path, force=None, stage="net", out=None, sets=None):
                 x, lead = perform(sy, t["v"], int(t["seed"]) * 131 + j * 7 + k, stage=stage); x = polish(x) * 10 ** (t["gain"] / 20); i = int((at - lead + t["late"] / 1000) * SR)
                 if i < 0: x = x[-i:]; i = 0
                 x = x[:len(y) - i]; a = (t["pan"] + 1) * np.pi / 4; y[i:i + len(x), 0] += x * np.cos(a) * 1.414; y[i:i + len(x), 1] += x * np.sin(a) * 1.414
-        y *= .8 / max(.8, np.abs(y).max()); sf.write(f"{ROOT}/sounds/{st}/{nm}-v1-1.wav", y, SR, subtype="PCM_24"); words[nm] = " ".join(t for _, _, t in d["lines"]); print(f"{st}/{nm}: {len(d['lines'])} lines, {len(d['takes']) or 1} takes, {L * bpm / 60:.1f} beats")
+        y *= .8 / max(.8, np.abs(y).max()); sf.write(f"{ROOT}/sounds/{st}/{nm}-v1-1.wav", y, SR, subtype="PCM_24"); words[nm] = " ".join(t for _, _, t in d["lines"])
+        if not quiet: print(f"{st}/{nm}: {len(d['lines'])} lines, {len(d['takes']) or 1} takes, {L * bpm / 60:.1f} beats")
     json.dump(words, open(f"{ROOT}/sounds/{st}/words.json", "w")); json.dump(wrote, open(f"{ROOT}/sounds/{st}/notes.json", "w")); json.dump(phones, open(f"{ROOT}/sounds/{st}/phones.json", "w"))
 
 
@@ -1274,20 +1284,24 @@ def measure(x, seq, singer=None):
     return zt, weak, float(np.mean(zs)) if zs else 0.
 
 
-def check(st):
+NUM = {}  # the numbers of the last check, per sound
+def check(st, quiet=False):
     """For every sound of a set written by this file: the share of words speech-to-text gets back, how far the sung pitch is from the written notes,
     how the tone measures against the real recordings of that singer, and which consonants came out weak."""
-    W = json.load(open(f"{ROOT}/sounds/{st}/words.json")); N = json.load(open(f"{ROOT}/sounds/{st}/notes.json")); P = json.load(open(f"{ROOT}/sounds/{st}/phones.json")) if os.path.exists(f"{ROOT}/sounds/{st}/phones.json") else {}; tot = []; out = []
+    W = json.load(open(f"{ROOT}/sounds/{st}/words.json")); N = json.load(open(f"{ROOT}/sounds/{st}/notes.json")); P = json.load(open(f"{ROOT}/sounds/{st}/phones.json")) if os.path.exists(f"{ROOT}/sounds/{st}/phones.json") else {}; tot = []; out = []; NUM.clear()
     for nm, t in W.items():
         x, _ = sf.read(f"{ROOT}/sounds/{st}/{nm}-v1-1.wav"); x = x.mean(1); h = heard(x); r = match(t, h); f0 = pitch(x.astype("f4"), len(x) // HOP); stt = 69 + 12 * np.log2(np.maximum(f0, 1) / 440); e = []
         for at, d, m in N[nm]:
             a = int((at + .3 * d) * FPS); z = int((at + .9 * d) * FPS); v = stt[a:z][f0[a:z] > 0]
             if len(v) > 2: e.append(abs(100 * (np.median(v) - m)))
         tot.append(r); l = f"{nm}: words {r:.0%} (heard: {h}); pitch {np.median(e):.0f} cents off, {np.mean(np.array(e) < 50):.0%} of {len(e)} notes within 50"
+        NUM[nm] = dict(words=r, cents=float(np.median(e)), within=float(np.mean(np.array(e) < 50)))
         if nm in P:
-            zt, weak, zc = measure(x, P[nm]["seq"], P[nm]["singer"]); l += f"\n   tone against real {P[nm]['singer']} (sd): contrast {zt[0]:+.1f}, air {zt[1]:+.1f}, definition {zt[2]:+.1f}, movement {zt[3]:+.1f}; consonants {zc:+.1f}" + (f"; weak: {', '.join(weak)}" if weak else "")
-        print(l, flush=True); out.append(l)
-    print(f"words understood: {np.mean(tot):.0%}"); return out, float(np.mean(tot))
+            zt, weak, zc = measure(x, P[nm]["seq"], P[nm]["singer"]); NUM[nm].update(contrast=zt[0], air=zt[1], definition=zt[2], cons=zc, weak=len(weak), weakend=sum("word end" in w_ for w_ in weak)); l += f"\n   tone against real {P[nm]['singer']} (sd): contrast {zt[0]:+.1f}, air {zt[1]:+.1f}, definition {zt[2]:+.1f}, movement {zt[3]:+.1f}; consonants {zc:+.1f}" + (f"; weak: {', '.join(weak)}" if weak else "")
+        if not quiet: print(l, flush=True)
+        out.append(l)
+    if not quiet: print(f"words understood: {np.mean(tot):.0%}")
+    return out, float(np.mean(tot))
 
 
 def verify(vname="ana", note="A4"):
@@ -1361,6 +1375,32 @@ def snap(tag, stage="net", dl=False):
             for nm in ("hook", "soft", "belt", "man"):
                 if os.path.exists(f"{ROOT}/sounds/grid-own/{nm}-v1-1.wav"): shutil.copy(f"{ROOT}/sounds/grid-own/{nm}-v1-1.wav", f"{D}/own model - {dl} {nm} ({steps} steps).wav")
     open(f"{OWN}/logs/renders.log", "a").write("\n".join(out) + "\n")
+    if NUM and tag.startswith("step"):
+        m = lambda k: float(np.mean([v[k] for v in NUM.values() if k in v])); ps = (_models().get("pitch") or {}).get("step", 0)
+        logline("measure", f"Snapshot at acoustic step {steps:,} (performance model at {ps:,}), `scores/grid.txt` at 128 BPM in 5 voices: words understood {m('words'):.0%} (" + ", ".join(f"{k} {v['words']:.0%}" for k, v in NUM.items()) +
+                f"); pitch {m('cents'):.0f} cents from the written notes, {m('within'):.0%} of notes within 50; tone against the real singers in their standard deviations: contrast {m('contrast'):+.1f}, definition {m('definition'):+.1f}; consonants {m('cons'):+.1f}, weak word endings {sum(v.get('weakend', 0) for v in NUM.values())}.")
+
+
+SWEEP = ["", "depth=0", "depth=.3", "depth=.7", "depth=1", "sharp=1.5", "sharp=2", "sharp=2.5", "depth=.7,sharp=1.5", "depth=.7,sharp=2", "depth=1,sharp=2", "clarity=1", "clarity=2", "clarity=1,sharp=2", "steps=48", "tune=1", "life=.5", "life=1.5"]
+def sweep(path, which=None):
+    """Sing a score with each render setting in turn and measure it, so listening files are picked by numbers: words, word endings, mud (contrast and
+    definition against real singers), pitch. Sets land in sounds/NAME-sweep-K."""
+    base = os.path.basename(path)[:-4]; rows = []
+    for k, st in enumerate(which or SWEEP):
+        sets = dict(x.split("=", 1) for x in st.split(",") if x); out = f"{base}-sweep-{k}"; write(path, out=out, sets=sets, quiet=True); check(out, quiet=True); m = lambda q: float(np.mean([v[q] for v in NUM.values() if q in v]))
+        r = dict(set=st or "(defaults)", out=out, words=m("words"), hook=NUM.get("hook", {}).get("words", m("words")), cents=m("cents"), within=m("within"), contrast=m("contrast"), definition=m("definition"), cons=m("cons"), weakend=sum(v.get("weakend", 0) for v in NUM.values()))
+        rows.append(r); print(f"{r['set']:22s} words {r['words']:4.0%} (hook {r['hook']:4.0%})  pitch {r['cents']:3.0f} cents, {r['within']:4.0%} within 50  contrast {r['contrast']:+.1f}  definition {r['definition']:+.1f}  consonants {r['cons']:+.1f}  weak word endings {r['weakend']}  sounds/{out}", flush=True)
+    steps = (_models().get("acoustic") or {}).get("step", 0); open(f"{OWN}/logs/sweep.log", "a").write(f"# {time.strftime('%F %T')} {path} acoustic step {steps}\n" + "\n".join(json.dumps(r) for r in rows) + "\n"); return rows
+
+
+def demo(key, lo, hi, vname="ana", out=None, line="@0 hold:A4:1 me:G4:0.5 close:E4:1.5 to/night:G4/A4:0.5/2.5", bpm=128):
+    """One file that proves a control: the same line twice on the same seed, first with the control at `lo`, then at `hi`. Prints what was measured."""
+    syl = phrase(line.split(" ", 1)[1], bpm); res = []; parts = []
+    for v in (lo, hi):
+        V = dict(voice(vname)); V[key] = v if isinstance(VKEYS[key], str) else float(v); x, lead = perform([dict(s_) for s_ in syl], V, 3); mel, f0, en, br, tilt = analyse(x.astype("f4")); vv = f0 > 0
+        res.append(dict(loud=float(en[vv].mean()), breath=float(np.nanmean(br[vv])), tilt=float(tilt[vv].mean()), heard=heard(x))); parts += [polish(x), np.zeros(int(.5 * SR), "f4")]
+    x = np.concatenate(parts[:-1]); out = out or f"{OWN}/renders/demo-{key}.wav"; sf.write(out, np.stack([x, x], 1), SR, subtype="PCM_24")
+    print(f"{key} {lo} then {hi} ({vname}): loudness {res[0]['loud']:.1f} -> {res[1]['loud']:.1f} dB; noise between harmonics {res[0]['breath']:.1f} -> {res[1]['breath']:.1f} dB; brightness {res[0]['tilt']:.1f} -> {res[1]['tilt']:.1f} dB; heard '{res[0]['heard']}' / '{res[1]['heard']}'; {out}"); return res
 
 
 ROUND2 = [("a lower voice with a longer throat", dict(reg=-4., lo=-2.4, hi=-2., tilt=-.5, pres=-1., vib=.85)), ("a higher, fuller voice with some air", dict(reg=3.5, lo=.8, hi=-2.2, tilt=-.6, pres=-2.5, breath=.3, vib=1.15)),
@@ -1420,6 +1460,8 @@ if __name__ == "__main__":
             if not os.environ.get("OWN_NOPREP"): prep(invent=False)
             for which in (["pitch", "acoustic"] if w == "all" else [w]): train(which, n if which == "acoustic" else max(2000, n // 4) if w == "all" else n, int(opt("--batch", 16)), int(opt("--frames", 256)), float(opt("--lr", 4e-4)), opt("--only"), opt("--as"), opt("--from"), "--grow" in a)
         elif c == "snap": snap(f"step{a[1]}", opt("--stage", "net"), opt("--downloads", False))
+        elif c == "sweep": sweep(a[1], [x for x in a[2:] if not x.startswith("--")] or None)
+        elif c == "demo": demo(a[1], a[2], a[3], a[4] if len(a) > 4 and not a[4].startswith("--") else "ana", opt("--out"))
         elif c == "people": people_check(a[1], "--downloads" in a)
         elif c == "setup": setup()
         else: raise ValueError(__doc__.split("\n\n")[0])

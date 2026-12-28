@@ -3,7 +3,7 @@ steer.py fit SCORE SONG [--out NEW] [--half] [--straight] [--snap] [--range A3-E
 steer.py fit SCORE --bpm N --key "X minor" [--swing N]                                   the same without a song
 steer.py from AUDIO [--dry]                                 any track (wav, aiff, mp3): tempo, every beat and bar line, key, loud and quiet parts; writes the numbers and a score to start from
 steer.py check SCORE [SET] [SOUND] [--song SONG] [--tol 20] [--fast] [--each]           a sung take against its score: where every vowel opens against the beat (ms), every note (cents), the words heard
-steer.py lock SCORE [--engine own|neural] [--tol 10] [--feel late=12|early=8|human=15] [--sound NAME] [--voice V] [--rounds 5]
+steer.py lock SCORE [--engine own|neural] [--tol 10] [--feel late=12|early=8|human=15] [--sound A,B] [--voice V] [--rounds 5]
                                                             sing, measure, move each syllable's start (its end stays), sing again, until the vowels open on the beat; writes SCORE_lock
 steer.py harmony SCORE SOUND third|fifth|octave|low [--song SONG] [--bar N]             a second voice that follows the key, and the song's chords when a song is given
 steer.py double SCORE SOUND [--wide]                        the same line sung again a few ms and cents apart, to the side (--wide: one each side)
@@ -456,7 +456,7 @@ def check(path, st=None, only=None, song_path=None, tol=20., cents=30., words=Tr
     if G:
         if abs(G["bpm"] - sc.bpm) > .01: warn(f"the score is at {num(sc.bpm)} BPM and the song at {num(G['bpm'])}: the voice drifts off the beat. Fit it: steer.py fit {rel(path)} {rel(song_path)}")
         if tonic(G["key"]) != tonic(sc.key) and set(scale(G["key"])) != set(scale(sc.key)): warn(f"the score is in {sc.key} and the song in {G['key']}. Fit it: steer.py fit {rel(path)} {rel(song_path)}")
-    for nm in [only] if only else list(S):
+    for nm in [only] if only else list(Score(path).sounds()):
         f = f"{ROOT}/sounds/{st}/{nm}-v1-1.wav"
         if not os.path.exists(f): warn(f"sounds/{st}/{nm}-v1-1.wav is not there: sing the score first"); continue
         rows = measure(sc, nm, f); x, sr = sf.read(f, dtype="float32"); late = float(S[nm]["takes"][0]["opts"].get("late", 0)) / 1000 if S[nm]["takes"] else 0.
@@ -529,8 +529,8 @@ def lock(path, engine, tol=10., feel="", only=None, out=None, rounds=5, voice=No
     """Closed loop. The score is sung; the start of every vowel is measured; each syllable's start is moved by what it was off (its end stays); it is sung again. Stops when the mean miss
     is under `tol` ms or it stops getting better, and keeps the best round. feel: late=MS, early=MS, human=MS (each syllable off by a random amount of that size), joined with commas."""
     import numpy as np
-    src = Score(path); names = [only] if only else list(src.sounds()); rng = np.random.default_rng(int(seed))
-    if only and only not in src.sounds(): raise ValueError(f"{rel(path)} has no sound '{only}'. Sounds: {', '.join(src.sounds())}")
+    src = Score(path); names = only.split(",") if only else list(src.sounds()); rng = np.random.default_rng(int(seed))
+    if set(names) - set(src.sounds()): raise ValueError(f"{rel(path)} has no sound '{', '.join(set(names) - set(src.sounds()))}'. Sounds: {', '.join(src.sounds())}")
     out = out or f"{ROOT}/songs/{re.sub(r'[^A-Za-z0-9]+', '_', setname(path))}_lock.txt"; st = setname(out)
     if os.path.abspath(out) == os.path.abspath(path): raise ValueError("that would overwrite the score: give another name with --out")
     F = dict(p.split("=") for p in feel.split(",") if p)
@@ -547,7 +547,8 @@ def lock(path, engine, tol=10., feel="", only=None, out=None, rounds=5, voice=No
         sing(engine, out, voice); got = {nm: measure(src, nm, f"{ROOT}/sounds/{st}/{nm}-v1-1.wav", plan[nm]) for nm in names}; rows = [x for nm in names for x in got[nm]]; t = timing(rows)
         if not t: raise ValueError("no vowel start could be timed in what was sung")
         print(f"  round {r}: {told(t, 'vowels open')}" + (" (as written)" if r == 0 else ""), flush=True); first = first or (t, rows)
-        if best is None or t["miss"] < best[0]["miss"] - .3: best = (t, r, open(out).read(), {nm: open(f"{ROOT}/sounds/{st}/{nm}-v1-1.wav", "rb").read() for nm in names}, rows)
+        t["cost"] = t["miss"] + 30 * (t["of"] - t["n"]) / t["of"]  # a round is not better for having fewer starts clear enough to time
+        if best is None or t["cost"] < best[0]["cost"] - .3: best = (t, r, open(out).read(), {nm: open(f"{ROOT}/sounds/{st}/{nm}-v1-1.wav", "rb").read() for nm in names}, rows)
         if t["miss"] <= tol or r - best[1] >= 2 or r == int(rounds): break
         for nm in names:  # each syllable keeps the start that served it best so far and tries again from there, in smaller steps after a try that made it worse: the singer answers a little differently every time
             for i, x in enumerate(got[nm]):
@@ -718,10 +719,10 @@ def place(path, song_path, bar=None, write=None, level=-11., lead=None, back=Non
     free = lambda want, have: next(n for n in [want, *[f"{want}{i}" for i in range(2, 99)]] if n not in have); tl = free("sung", G["tracks"]); tb = free("sungb", [*G["tracks"], tl]); pats = {}
     for n in [lead, *backs]: pats[n] = free(f"v{n}"[:24], [*G["patterns"], *pats.values()])
     one = lambda n: " ".join(([f".*{off * 16}"] if off else []) + [n] + ([f".*{keep * 16 - off * 16 - 1}"] if keep * 16 - off * 16 - 1 else []))
-    new = [f"track {tl} kit set={st} lead=1 level={num(level)} vary=0 hum=0"] + ([f"track {tb} kit set={st} level={num(level - 6)} vary=0 hum=0"] if backs else []) + [f"pattern {pats[n]} {tl if n == lead else tb} {one(n)}" for n in [lead, *backs]]
+    new = [f"track {tl} kit set={st} lead=1 level={num(level)} vary=0 hum=0"] + ([f"track {tb} kit set={st} lead=1 level={num(level - 6)} vary=0 hum=0"] if backs else []) + [f"pattern {pats[n]} {tl if n == lead else tb} {one(n)}" for n in [lead, *backs]]
     print(f"{st} in {rel(song_path)}: beat 0 of the score on bar {b0} (bar {off + 1} of {name}); the takes last {need} bar{'s' * (need != 1)}" + (f" and ring {off + need - bars} bar{'s' * (off + need - bars != 1)} into the next section" if off + need > bars else ""))
     print("\n".join("  " + l for l in new) + f"\n  section {name} {keep}: add  {' '.join(pats.values())}")
-    print("  vary=0 hum=0 matter: a kit track otherwise plays each hit a little faster or slower, and a long take drifts off the beat")
+    print("  vary=0 hum=0 matter: a kit track otherwise plays each hit a little faster or slower, and a long take drifts off the beat; lead=1 on both keeps the master from counting the voices as part of the band's balance")
     if not write: return None
     out = write if write.endswith(".song") else f"{ROOT}/songs/{write}.song"
     if os.path.abspath(out) == os.path.abspath(song_path): raise ValueError("that would overwrite the song: give another name")
@@ -778,13 +779,18 @@ def proof(path, song_file, bar, lead, backs, tl, tb):
     """Render the song and measure, on the stems, where the voice's vowels and the song's kick land against the beat the song file describes."""
     import numpy as np, soundfile as sf
     sc = Score(path); G = song(song_file); out, said = render(song_file); t0 = steptime(16 * (bar - 1), G["bpm"], G["swing"], G["groove"]); b = 60 / G["bpm"]
+    if "cut down to the section" in open(song_file).readline(): said = "\n".join(l for l in said.split("\n") if "silent or unused" not in l)  # the instruments of the sections that were cut away
     print(f"rendered {rel(out)}/mix.wav" + (f"\n  {said}" if said else ""))
     ev = [l.split("\t") for l in open(f"{out}/events.tsv")] if os.path.exists(f"{out}/events.tsv") else []; mine = [float(e[1]) for e in ev if e[0] == tl and e[4].strip() == lead]
     if mine: print(f"  the renderer starts '{lead}' at step {num(mine[0])} = {mine[0] * 15 / G['bpm']:.4f} s; this tool expected {t0:.4f} s ({(mine[0] * 15 / G['bpm'] - t0) * 1000:+.2f} ms)")
-    kick = next((n for n, t in G["tracks"].items() if t["kind"] == "kick" or n == "kick" or "kick" in t["opts"].get("set", "")), None)
+    if ev:
+        d = np.array([float(e[1]) * 15 / G["bpm"] - steptime(round(float(e[1])), G["bpm"], G["swing"], G["groove"]) for e in ev if e[0] not in (tl, tb)]) * 1000
+        if len(d): print(f"  grid    {len(d)} hits of the song's own instruments sit {np.median(d):+.2f} ms (the middle one) from where this tool puts each step, swing and groove included; half within {np.median(np.abs(d - np.median(d))):.1f} ms, which is their own looseness")
+        if len(d) and abs(np.median(d)) > 1: print("! this tool and the renderer disagree on where the steps are: the timing numbers below cannot be trusted")
+    kick = next((n for n, t in G["tracks"].items() if t["kind"] == "kick" or n == "kick"), None)
     if kick and os.path.exists(f"{out}/stems/{kick}.wav"):
-        x, sr = sf.read(f"{out}/stems/{kick}.wav", dtype="float32"); n = int(len(x) / sr / b); d = hits(x, sr, [steptime(4 * i, G["bpm"], G["swing"], G["groove"]) for i in range(n)]) * 1000; d = d[np.isfinite(d)]
-        if len(d): print(f"  beat    the song's own kick ({len(d)} hits) lands {d.mean():+.1f} ms from the beat this tool computes, spread {d.std():.1f} ms: the ruler agrees with the song")
+        x, sr = sf.read(f"{out}/stems/{kick}.wav", dtype="float32"); when = [float(e[1]) * 15 / G["bpm"] for e in ev if e[0] == kick]; d = attacks(x.mean(1), sr, when, .03) * 1000; d = d[np.isfinite(d)]
+        if len(d): print(f"  beat    in the sound itself the kick ({len(d)} hits) strikes {d.mean():+.1f} ms from its step, spread {d.std():.1f} ms" + ("" if abs(d.mean()) < 6 else "\n! the sound files and the steps do not line up"))
     for n, t in [(lead, tl)] + [(x, tb) for x in backs[:1]]:
         f = f"{out}/stems/{t}.wav"
         if not os.path.exists(f): continue
