@@ -33,11 +33,14 @@ async function send(m: object) {
 }
 function engine() {
   if (existsSync("bin/tt") && statSync("bin/tt").mtimeMs > statSync("engine/tt.c").mtimeMs) return;
-  mkdirSync("bin", { recursive: true }); const f = `${homedir()}/.ftlc/bin/ftlc`;
-  if (existsSync(f) && run([f, "engine/tt.c", "-o", "bin/tt"]).ok) { // instant build now; a slower-to-compile, faster-to-render one replaces it when ready
-    Bun.spawn(["sh", "-c", "cc -O3 -ffast-math -mcpu=native -pthread engine/tt.c -o bin/tt.fast -lm && mv bin/tt.fast bin/tt"], { stdio: ["ignore", "ignore", "ignore"] }).unref(); return;
-  }
-  const c = run(["cc", "-O3", "-ffast-math", "-pthread", "engine/tt.c", "-o", "bin/tt", "-lm"]); if (!c.ok) fail(c.err);
+  mkdirSync("bin", { recursive: true });
+  // One build for everything the person hears. It compiles in half a second and renders three times faster than the instant compiler's build,
+  // which also brings its own sort and maths: other drum takes and other rounding, so the same song would sound different for a moment after an engine edit.
+  const flags = ["-O3", "-ffast-math", "-pthread", "engine/tt.c", "-o", "bin/tt", "-lm"];
+  let c = run(["cc", "-mcpu=native", ...flags]); if (!c.ok) c = run(["cc", ...flags]); if (c.ok) return;
+  const f = `${homedir()}/.ftlc/bin/ftlc`; // only when there is no C compiler that works
+  if (existsSync(f) && run([f, "engine/tt.c", "-o", "bin/tt"]).ok) { console.log("! the renderer was built with the instant compiler because cc failed: drums play other takes than usual and a render is slower"); return; }
+  fail(c.err);
 }
 const SUNG = "4"; // the same number as SUNGV in tools/steer.py: raise both when a sung line would come out sounding different
 let waiting = false, held: string[] = [], slower: string[] = [], took = { sung: "0.0", render: "0.0", who: "" }; const sec = (t: number) => ((Date.now() - t) / 1000).toFixed(1);
