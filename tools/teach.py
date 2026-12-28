@@ -102,7 +102,7 @@ def plan(n):
     has = CONTROLS.get(v, ()); ctl = dict(tight=0., gender=float(np.round(np.clip(rng.normal(0, .2), -.4, .4), 2)) if v == "azure" else 0., speed=float(rng.choice([1, 1, 1, .88, 1.15])))  # only azure keeps its sound when its throat is resized
     if "breath" in has and rng.random() < .3: ctl["breath"] = float(rng.choice([-3, 3, 5])); tech = "breathy" if ctl["breath"] >= 3 and not tech else tech
     if "tension" in has and rng.random() < .3: ctl["tension"] = float(rng.choice([-.5, .5]))
-    return dict(n=n, voice=v, spec=spec, bpm=bpm, key=f"{NOTE[root]} {'minor' if minor else 'major'}", line=" ".join(toks), kind=kind, ctl=ctl, tech=tech, text=" ".join(text), sylw=sylw, seconds=round(t, 2))
+    return dict(n=n, id=f"t{n:05d}", voice=v, spec=spec, bpm=bpm, key=f"{NOTE[root]} {'minor' if minor else 'major'}", line=" ".join(toks), kind=kind, ctl=ctl, tech=tech, text=" ".join(text), sylw=sylw, seconds=round(t, 2))
 
 
 plan.voices = VOICES
@@ -110,7 +110,7 @@ plan.voices = VOICES
 
 def clip(P, lead=.5, tail=.35):
     """Sing a plan; returns the audio and the sidecar the own model's data contract asks for."""
-    syl = neural.phrase(P["line"], P["bpm"]); x, ld = neural.perform(syl, P["spec"], P["n"] + 1, lead=lead, tail=tail, **P["ctl"]); L = neural.perform.last; hop = L["hop"]
+    syl = neural.phrase(P["line"], P["bpm"]); x, ld = neural.perform(syl, P["spec"], seed(P), lead=lead, tail=tail, **P["ctl"]); L = neural.perform.last; hop = L["hop"]
     e = np.cumsum(np.r_[0, L["dur"]]) * hop; n = int(round(e[-1] * SR)); x = neural.polish(x); x = np.pad(x, (0, max(0, n - len(x))))[:n]
     wid = P["sylw"]; ph, du, no, wo = [], [], [], []; nw = 0; seen = {}; passed = set()
     if len(wid) != len(syl): raise ValueError(f"{len(syl)} syllables sung for {len(wid)} planned")
@@ -126,13 +126,170 @@ def clip(P, lead=.5, tail=.35):
         else: ph.append(nm); du.append(b - a); no.append(int(round(y["notes"][-1 if o in passed else 0][0]))); wo.append(("w", wid[o]))  # consonants carry the note of their syllable: the one they lead into, or the one they close
     for w in wo:
         if w not in seen: seen[w] = nw; nw += 1
-    side = dict(ph=ph, ph_durs=[round(d, 5) for d in du], notes=no, words=[seen[w] for w in wo], source="teacher", tier="dry", bpm=P["bpm"], beat0=round(ld + syl[0]["t"], 4), key=P["key"], lang="en", text=P["text"],
-                teacher=dict(model="DiffSinger", voice=P["spec"], controls=P["ctl"], line=P["line"], kind=P["kind"], n=P["n"], pitch_hop=hop, pitch_midi=[round(float(v), 2) for v in L["pitch"]]))
+    side = dict(ph=ph, ph_durs=[round(d, 5) for d in du], notes=no, words=[seen[w] for w in wo], source="teacher", tier="dry", bpm=P["bpm"], beat0=round(ld, 4), key=P["key"], lang="en", text=P["text"],
+                teacher=dict(model="DiffSinger", voice=P["spec"], controls=P["ctl"], line=P["line"], kind=P["kind"], n=P["n"], id=ident(P), **{k: P[k] for k in ("runs", "sounds_per_second", "fastest", "from") if k in P}, pitch_hop=hop, pitch_midi=[round(float(v), 2) for v in L["pitch"]]))
     if P["tech"]: side["tech"] = [P["tech"]]
     return x, side
 
 
-def path(P): return f"{OUT}/T-{P['voice']}/t{P['n']:05d}"
+FIRST = dict(t="general", r="runs", h="house")  # the first letter of a clip's name says what kind of line it is
+
+
+def seed(P): return P["n"] + 1 + dict(general=0, runs=50000, house=100000).get(FIRST.get(ident(P)[0], "general"), 0)
+
+
+def ident(P): return P.get("id") or P.get("clip") or f"t{P['n']:05d}"  # general clips are tNNNNN, runs rNNNNN: the two sets grow side by side
+
+
+def path(P): return f"{OUT}/T-{P['voice']}/{ident(P)}"
+
+
+# ---------------------------------------------------------------- runs of sixteenths
+# House lines are full of runs (in the listener's records two thirds of syllables are one or two sixteenths apart) and studio singers almost never sing one, so the own model could not.
+# These lines put light syllables (two sounds at most: "to", "the", "in", the "dy" of body) on runs of 3 to 8 sixteenths and every stressed or heavy syllable on an eighth or longer,
+# which is how people sing fast: a closed syllable on every sixteenth can only be sung by dropping sounds. Where syllables fall in the beat, how far apart they are and how the tune moves
+# are drawn from counts made on those records (models/steer/lines.json, numbers only); the words are club vocabulary put together here, never a line of a record.
+FUNC = set("a i oh you we me he she the to do so no go my be in on up it is at of if us as am all or are and out by an na la yeah hey".split())  # sung without stress when they carry a run
+RUN_A = [c.split() for c in """to the | in the | on the | at the | of the | by the | up to the | in to the | on to the | out on the | up on the | out of the | all of the | in my | on my | to my | of my | by my
+in a | on a | to a | up in the | all in the | out in the | up to my | in to my | all on the | you and the | me and the | we are the | it is the | i am the | be the | be my | you are my | you are the | so in to the
+oh in to the | all up in the | me in to the | we go to the | you go to the | up and on to the | in and out of the | you and me in the | you and i on the | so we go to the | oh we go in to the""".replace("\n", " | ").split("|")]
+RUN_B = [c.split() for c in """let me | let it | let us | we go | so we | do you | if you | you and i | i | you | we | we all | oh we | so i | so you | and we | and i | and you | if we | as we | do we | you do | we do
+are you | are we | oh let me | so let me | so let it | we go to | you know we | i know you | you know i | oh you | oh i | no i | all we do is | all i do is | let me see you | let me see it | oh let me see you
+so we all | you and me we | oh we all go | if you do it we | so if you are in to it we | you know we all | i know you are""".replace("\n", " | ").split("|")]
+FILL = [c.split() for c in "oh | oh oh | na na | na na na | la la | hey | yeah | oh na na | la la la | yeah yeah | hey you | oh yeah".split("|")]
+NOUNS = """floor night beat bass light sound heat club room sky sun fire groove drum crowd dark top edge stage bridge wave rush air ground street zone moon mood funk truth soul heart mind life time love dream
+world rain star flame smoke haze glow flash pulse flow dance track tune song voice noise bell wall door roof hall town block booth deck kick clap snare hat synth bounce sweat skin hands hips feet lips eyes
+breath touch move shake thing waist weight speed lights sounds beats nights""".split()
+VERBS = """move feel shake dance jump bounce rock ride burn shine rise fall fly glow breathe touch need want know see go stay sweat work spin turn slide glide clap stomp sing ring swing bring lose give live
+leave reach push rush crash wish watch catch change drop pump freak groove wind grind lift hold roll rave""".split()
+MULTI = """body baby lady party city music record speaker rhythm feeling moving shaking dancing higher deeper louder faster closer harder booty disco volume ocean water people energy melody memory radio
+tonight alive again around away inside alone control forever together electric underground nobody everybody anybody""".split()
+PAIRS = [c.split() for c in """up and down | left and right | in and out | high and low | on and off | round and round | back and forth | side to side | day and night | hot and cold | front to back | left to right
+top to the floor | hands to the sky | feet on the ground | body to body | heart to heart | wall to wall | beat by beat | night by night""".replace("\n", " | ").split("|")]
+
+
+def lend():
+    """The training agent's list of club phrases (the own model understood new club words half as often as words its singers sang): its phrases join the hooks, its words the words runs land on."""
+    try: ph = [h.strip() for l in open(f"{ROOT}/models/own/words/house_hooks.txt") if not l.startswith("#") for h in l.split("|") if h.strip()]
+    except OSError: return
+    global HOOKS
+    HOOKS += " | " + " | ".join(h for h in ph if all(known(w) for w in h.split()))
+    for w in sorted({w for h in ph for w in h.split() if known(w) and w not in FUNC and len(w) > 2}):
+        (NOUNS if known(w) == 1 else MULTI).append(w) if w not in NOUNS and w not in MULTI and w not in VERBS else None
+
+
+def table():
+    """What the listener's records do, as counts (the steering layer's study). Without that file, the numbers it gave on 12-28."""
+    if not hasattr(table, "t"):
+        t = dict(beat4=[.42, .10, .38, .10], ioi={"1": .28, "2": .35, "3": .14, "4": .13, "5": .04, "6": .024, "8": .024}, stress4=dict(strong=[.51, .08, .33, .08], weak=[.31, .14, .43, .12]),
+                 ioi_stress=dict(strong={"1": .28, "2": .32, "3": .12, "4": .16, "5": .044, "6": .024, "8": .028}, weak={"1": .28, "2": .38, "3": .16, "4": .10, "5": .03, "6": .025, "8": .02}),
+                 steps=dict(minor=[.17, .03, .06, .14, .025, .12, .03, .11, .10, .04, .12, .05], major=[.13, .04, .13, .09, .12, .11, .03, .12, .05, .04, .05, .07]),
+                 leaps={str(k): w for k, w in zip(range(-7, 8), [.007, .007, .014, .021, .051, .105, .141, .30, .119, .104, .053, .024, .018, .003, .006])}, source="the numbers given on 12-28")
+        try: t.update({k: v for k, v in json.load(open(f"{ROOT}/models/steer/lines.json")).items() if v and k in t}, source="models/steer/lines.json")
+        except (OSError, ValueError): pass
+        table.t = t
+    return table.t
+
+
+def shape(w):
+    """Each syllable of a word: (number of sounds, stressed?). Words that carry runs count as unstressed whatever the dictionary says."""
+    if w not in shape.c:
+        sy = syllables(say(w)); n = [len(a) + 1 + len(c) for a, _, c in sy]
+        if w in FUNC: st = [False] * len(sy)
+        else:
+            import cmudict
+            shape.d = getattr(shape, "d", None) or cmudict.dict(); pr = next((p for p in shape.d.get(w.lower(), []) if sum(x[-1].isdigit() for x in p) == len(sy)), None)
+            st = [x[-1] == "1" for x in pr if x[-1].isdigit()] if pr else [i == 0 for i in range(len(sy))]
+            if len(sy) == 1: st = [True]
+        shape.c[w] = list(zip(n, st))
+    return shape.c[w]
+
+
+shape.c = {}
+
+
+def runs(n):
+    """Everything about run clip n, decided by its number alone."""
+    rng = np.random.default_rng(n * 104729 + 71); voices = plan.voices; v = voices[(n // BLOCK) % len(voices)]; lo, hi = neural.span(v) or (48, 72); lo, hi = int(np.ceil(lo + 1)), int(min(hi - 1, TOP.get(v, 99)))
+    cs = COLOURS.get(v, [(None, 1, None)]); col, _, tech = cs[rng.choice(len(cs), p=np.array([c[1] for c in cs], float) / sum(c[1] for c in cs))]; spec = f"{v}/{col}" if col else v
+    bpm = float(rng.integers(120, 133) if rng.random() < .75 else rng.integers(100, 141)); six = 15 / bpm; T = table(); cons = [k for k in ENDS if k != "open"]
+    def pick(L):  # of the chunks that carry runs, the longer ones more often
+        p = np.array([len(x) ** 1.6 if isinstance(x, list) else 1. for x in L]); return L[int(rng.choice(len(L), p=p / p.sum()))]
+    def pr(tab, lo_=1, hi_=8): d = {int(k): float(w) for k, w in tab.items() if lo_ <= int(k) <= hi_}; return d
+    def draw(w):
+        k = list(w); p = np.array([max(1e-6, w[x]) for x in k]); return k[int(rng.choice(len(k), p=p / p.sum()))]
+    def words(j):
+        """One phrase of club talk: light words running into a word that lands. Its last word ends on the consonant whose turn it is."""
+        t = rng.random(); land = lambda pool: pick(pool) if rng.random() < .75 else pick(MULTI)
+        if t < .30: w = pick(RUN_B) + [pick(VERBS)] + pick(RUN_A) + [land(NOUNS)]
+        elif t < .50: w = (pick(FILL) if rng.random() < .5 else []) + pick(RUN_A) + [land(NOUNS)]
+        elif t < .65: w = pick(RUN_B) + [pick(VERBS)] + [pick(["the", "my", "a", "it to the", "it in the", "it on the", "to the", "in the"])] + [land(NOUNS)]
+        elif t < .78: w = [pick(MULTI)] + pick(RUN_A) + [land(NOUNS)]
+        elif t < .90: w = pick(RUN_A) + [pick(NOUNS)] + pick(RUN_A) + [land(NOUNS)]
+        else: w = (pick(RUN_B) + [pick(VERBS)] if rng.random() < .5 else []) + pick(PAIRS)
+        w = " ".join(w).split()
+        if rng.random() < .6 and t < .90: w[-1] = pick(ENDS[cons[(n + j) % len(cons)]].split())  # every final consonant, many times
+        return [x for x in w if known(x)]
+    root = int(rng.integers(0, 12)); mode = "minor" if rng.random() < .7 else "major"; deg = T["steps"][mode]; leap = {int(k): float(w) for k, w in T["leaps"].items()}; mid = int(lo + rng.beta(1.6, 2.2) * (hi - lo)); note = None
+    nm = lambda m: NOTE[m % 12] + str(m // 12 - 1)
+    for _ in range(80):  # until a line has its runs
+        toks = []; text = []; sylw = []; t = 0; pos = 0; R = []; dens = []; iois = []; starts = [0, 0, 0, 0]; lands = [0, 0, 0, 0]; target = rng.uniform(4.2, 7.8) / six; note = None; ok = True; nsyl = 0
+        for j in range(6):
+            W = words(j); S = [(wi, k, c, st) for wi, w in enumerate(W) for k, (c, st) in enumerate(shape(w))]; N = len(S)
+            light = [c <= 2 + (W[wi] == "and") and not st for wi, k, c, st in S]; cl = ["strong" if not l else "weak" for l in light]; i = 0
+            while i < N:  # three or more light syllables in a row are a run; a run longer than eight is broken in two
+                e = i
+                while e < N and light[e]: e += 1
+                if e - i >= 3:
+                    for q in range(i, e): cl[q] = "run"
+                    if e - i > 8: cl[i + (e - i) // 2] = "weak"
+                i = max(e, i + 1)
+            # where the first syllable falls: after a rest that puts the first landing where the records put stressed syllables
+            def aim(q, p):
+                """How well syllable q would sit at place p of the beat: a run is judged by where it lands."""
+                e = q
+                while e < N and cl[e] == "run": e += 1
+                return T["stress4"]["strong"][(p + e - q) % 4] if e > q and e < N else T["stress4"]["strong" if cl[q] == "strong" else "weak"][p % 4]
+            gap = draw({g: aim(0, pos + g) for g in ((0, 1, 2, 3) if not toks else (2, 3, 4, 5, 6, 8))})
+            if gap: toks.append(f"_:{gap / 4:g}"); t += gap; pos += gap
+            d_ = []
+            for q in range(N):
+                if q == N - 1: d = draw({4: .25, 6: .2, 8: .3, 12: .17, 16: .08})  # a phrase ends held
+                elif cl[q] == "run": d = 1
+                else:
+                    w = pr(T["ioi_stress"]["strong" if cl[q] == "strong" else "weak"], 2 if cl[q] == "strong" or S[q][2] > 2 else 1, 6); d = draw({k: x * aim(q + 1, pos + sum(d_) + k) for k, x in w.items()})
+                d_.append(d)
+            # the tune: the records' moves, on the notes they favour in this key
+            ns = []
+            for q in range(N):
+                if note is None: c = {m: deg[(m - root) % 12] for m in range(max(lo, mid - 4), min(hi, mid + 4) + 1)}
+                else: c = {m: leap.get(m - note, 0) * deg[(m - root) % 12] for m in range(max(lo, mid - 8, note - 7), min(hi, mid + 8, note + 7) + 1)}
+                note = draw(c) if sum(c.values()) > 0 else note; ns.append(note)
+            for wi, w in enumerate(W):
+                qs = [q for q in range(N) if S[q][0] == wi]; last = qs[-1]; d = d_[last]; g = 0; sung = "an" if w == "and" and cl[last] == "run" else w  # in a run "and" is sung as people sing it there
+                if last == N - 1: g = 0
+                elif cl[last] == "strong" and d >= 3 and rng.random() < .6: g = 1 if d <= 5 else 2  # the word is let go before the next: its last consonant sounds into a little silence
+                toks.append(f"{sung}:{'/'.join(nm(ns[q]) for q in qs)}:{'/'.join(f'{(d_[q] - (g if q == last else 0)) / 4:g}' for q in qs)}"); sylw += [len(text)] * len(qs); text.append(w)
+                if g: toks.append(f"_:{g / 4:g}")
+            p_ = pos
+            for q in range(N): starts[p_ % 4] += 1; lands[p_ % 4] += cl[q] == "strong"; iois.append(d_[q]) if q < N - 1 else None; p_ += d_[q]
+            i = 0
+            while i < N:
+                e = i
+                while e < N and cl[e] == "run": e += 1
+                if e > i: R.append(e - i); dens.append(sum(min(2, S[q][2]) for q in range(i, e)) / ((e - i) * six))
+                i = max(e, i + 1)
+            t += sum(d_); pos += sum(d_); nsyl += N
+            if t >= target or (t + 14) * six > 9.3: break
+        if len(R) >= 2 and 3.2 <= t * six <= 9.4 and (not CAP or max(dens) <= CAP): break
+    ctl = dict(tight=0., gender=float(np.round(np.clip(rng.normal(0, .15), -.3, .3), 2)) if v == "azure" else 0., speed=1.)
+    return dict(n=n, id=f"r{n:05d}", voice=v, spec=spec, bpm=bpm, key=f"{NOTE[root]} {mode}", line=" ".join(toks), kind="runs", ctl=ctl, tech=tech, text=" ".join(text), sylw=sylw, seconds=round(t * six, 2),
+                runs=R, sounds_per_second=round(float(np.mean(dens)), 1) if dens else 0., fastest=round(float(max(dens)), 1) if dens else 0., spacing=iois, places=starts, landings=lands)
+
+
+lend()
+CAP = float(os.environ.get("TEACH_RUNCAP", 0))  # the most sounds a second a run may ask for (0: whatever two sounds a sixteenth come to at the tempo)
+KINDS = dict(general=plan, runs=runs)
 
 
 def free():
@@ -141,23 +298,27 @@ def free():
     except Exception: return 100
 
 
-def make(total, voices, plans=None):
+def make(total, voices, plans=None, kind="general"):
     """Write every clip that is not there yet: clips 0 to total-1 as plan() decides them, or the plans given (the lines of data-record/teacher.jsonl, to make a deleted set again)."""
     try: os.nice(max(0, 10 - os.nice(0)))  # never in the way of whoever is listening or training
     except OSError: pass
-    plan.voices = voices; os.makedirs(LOG, exist_ok=True); os.makedirs(os.path.dirname(RECORD), exist_ok=True); t0 = time.time(); cur = None; new = 0; by = {}; ws = []; bad = 0
+    plan.voices = voices; os.makedirs(LOG, exist_ok=True); os.makedirs(os.path.dirname(RECORD), exist_ok=True); t0 = time.time(); cur = None; new = 0; by = {}; ws = []; bad = 0; kd = {}; wk = []
     for d in sorted(os.listdir(OUT)) if os.path.isdir(OUT) else []:  # what is already there
         for f in os.listdir(f"{OUT}/{d}") if d.startswith("T-") else []:
-            if f.endswith(".json"): S = json.load(open(f"{OUT}/{d}/{f}")); c = by.setdefault(d, [0, 0.]); c[0] += 1; c[1] += sum(S["ph_durs"]); ws.append(S["teacher"].get("words_heard"))
+            if f.endswith(".json"):
+                S = json.load(open(f"{OUT}/{d}/{f}")); c = by.setdefault(d, [0, 0.]); c[0] += 1; c[1] += sum(S["ph_durs"]); ws.append(S["teacher"].get("words_heard")); k_ = FIRST.get(f[0], "general"); c = kd.setdefault(k_, [0, 0.]); c[0] += 1; c[1] += sum(S["ph_durs"])
+                if k_ == kind: wk.append(S["teacher"].get("words_heard"))
     total = len(plans) if plans else total
     def note(last):
         n_ = sum(c[0] for c in by.values()); w = [x for x in ws if x is not None]
-        json.dump(dict(target=total, written=n_, hours=round(sum(c[1] for c in by.values()) / 3600, 3), voices={k: dict(clips=c[0], hours=round(c[1] / 3600, 3)) for k, c in by.items()}, words_understood=round(float(np.mean(w)), 3) if w else None,
+        w2 = [x for x in wk if x is not None]
+        json.dump(dict(making=kind, target=total, of_this_kind=kd.get(kind, [0, 0.])[0], words_understood_this_kind=round(float(np.mean(w2)), 3) if w2 else None, kinds={k: dict(clips=c[0], hours=round(c[1] / 3600, 3)) for k, c in kd.items()},
+                       written=n_, hours=round(sum(c[1] for c in by.values()) / 3600, 3), voices={k: dict(clips=c[0], hours=round(c[1] / 3600, 3)) for k, c in by.items()}, words_understood=round(float(np.mean(w)), 3) if w else None,
                        new_this_run=new, failed_this_run=bad, clips_per_hour=round(new / max(1e-6, time.time() - t0) * 3600), updated=time.strftime("%Y-%m-%d %H:%M:%S"), last=last, running=last != "done",
-                       resume="nohup nice -n 10 .venv/bin/python tools/teach.py make TARGET >> LOGFOLDER/make.log 2>&1 &".replace("TARGET", str(total)).replace("LOGFOLDER", os.path.relpath(LOG, ROOT))), open(f"{LOG}/progress.json.tmp", "w"), indent=1)
+                       resume="nohup nice -n 10 .venv/bin/python tools/teach.py make TARGET >> LOGFOLDER/make.log 2>&1 &".replace("TARGET", str(total) + ("" if kind == "general" else f" --kind {kind}")).replace("LOGFOLDER", os.path.relpath(LOG, ROOT))), open(f"{LOG}/progress.json.tmp", "w"), indent=1)
         os.replace(f"{LOG}/progress.json.tmp", f"{LOG}/progress.json")
     for n in range(total):
-        P = plans[n] if plans else plan(n); f = path(P)
+        P = plans[n] if plans else KINDS[kind](n); f = path(P)
         if os.path.exists(f + ".json") and os.path.exists(f + ".wav"): continue
         while free() < 30: note("paused: under 30% of memory free"); time.sleep(60)
         if new and new % 25 == 0 and not plans:  # hours of singing must not grow in memory: past 2.5 GB it starts itself again, and carries on where it was
@@ -166,17 +327,19 @@ def make(total, voices, plans=None):
             if big: print("  starting again to give memory back", flush=True); os.execv(sys.executable, [sys.executable, *sys.argv])
         if cur != P["voice"]: neural._banks.clear(); gc.collect(); cur = P["voice"]  # one voice's models in memory at a time
         try: x, side = clip(P)
-        except Exception as e: bad += 1; print(f"  t{P['n']:05d} {P['spec']} not written: {repr(e)[:200]}", flush=True); continue
+        except Exception as e: bad += 1; print(f"  {ident(P)} {P['spec']} not written: {repr(e)[:200]}", flush=True); continue
         h = neural.heard(x); side["teacher"]["words_heard"] = round(float(neural.match(P["text"], h)), 2); side["teacher"]["heard"] = h
         os.makedirs(os.path.dirname(f), exist_ok=True); sf.write(f + ".wav", x, SR, subtype="PCM_16"); json.dump(side, open(f + ".json.tmp", "w")); os.replace(f + ".json.tmp", f + ".json")
         if not plans:  # the record that outlives the clips: enough to sing each one again
-            with open(RECORD, "a") as r: r.write(json.dumps(dict(P, singer=f"T-{P['voice']}", clip=f"t{P['n']:05d}", seed=P["n"] + 1, seconds=round(len(x) / SR, 2), words_heard=side["teacher"]["words_heard"], made=time.strftime("%Y-%m-%d %H:%M"), by="tools/teach.py, DiffSinger through tools/neural.py")) + "\n")
-        new += 1; c = by.setdefault(f"T-{P['voice']}", [0, 0.]); c[0] += 1; c[1] += len(x) / SR; ws.append(side["teacher"]["words_heard"]); note(f"t{P['n']:05d}")
-        print(f"t{P['n']:05d} {P['spec']} {P['bpm']:.0f} bpm {P['kind']} {len(x) / SR:.1f} s, words {side['teacher']['words_heard']:.0%} | {new} new in {(time.time() - t0) / 60:.1f} min", flush=True)
+            with open(RECORD, "a") as r: r.write(json.dumps(dict(P, singer=f"T-{P['voice']}", clip=ident(P), seed=seed(P), seconds=round(len(x) / SR, 2), words_heard=side["teacher"]["words_heard"], made=time.strftime("%Y-%m-%d %H:%M"), by="tools/teach.py, DiffSinger through tools/neural.py")) + "\n")
+        new += 1; c = by.setdefault(f"T-{P['voice']}", [0, 0.]); c[0] += 1; c[1] += len(x) / SR; ws.append(side["teacher"]["words_heard"]); c = kd.setdefault(kind, [0, 0.]); c[0] += 1; c[1] += len(x) / SR; wk.append(side["teacher"]["words_heard"]); note(ident(P))
+        if kind != "general" and c[0] == 100 and not plans and not os.environ.get("TEACH_OUT"):  # whoever trains on them is told when the first hundred are there
+            with open(f"{ROOT}/research/voice/LOG.md", "a") as r: r.write(f"- {time.strftime('%m-%d %H:%M')} [data] teacher clips, kind `{kind}`: the first 100 are written ({c[1] / 60:.0f} minutes, files {ident(P)[0]}NNNNN in the T- folders of the own model's extra data; speech-to-text understood {np.mean([x for x in wk if x is not None]):.0%} of their words). More are being made.\n")
+        print(f"{ident(P)} {P['spec']} {P['bpm']:.0f} bpm {P['kind']} {len(x) / SR:.1f} s, words {side['teacher']['words_heard']:.0%} | {new} new in {(time.time() - t0) / 60:.1f} min", flush=True)
     note("done"); print(f"{new} new clips"); count()
     w = [x for x in ws if x is not None]
     if new and not os.environ.get("TEACH_OUT"):  # the studio's log of everything done to training data: one line, added, never rewritten
-        with open(f"{ROOT}/research/voice/LOG.md", "a") as r: r.write(f"- {time.strftime('%m-%d %H:%M')} [data] teacher clips: a run of `tools/teach.py make {total}` ended with {new} new clips ({bad} failed); the set is now {sum(c[0] for c in by.values())} clips, {sum(c[1] for c in by.values()) / 3600:.2f} hours ({', '.join(f'{k} {c[0]}' for k, c in sorted(by.items()))}), words understood by speech-to-text {np.mean(w):.0%}. Each clip is recorded in `data-record/teacher.jsonl`.\n")
+        with open(f"{ROOT}/research/voice/LOG.md", "a") as r: r.write(f"- {time.strftime('%m-%d %H:%M')} [data] teacher clips: a run of `tools/teach.py make {total}{'' if kind == 'general' else ' --kind ' + kind}` ended with {new} new clips ({bad} failed; {', '.join(f'{k} {c[0]}' for k, c in sorted(kd.items()))}); the set is now {sum(c[0] for c in by.values())} clips, {sum(c[1] for c in by.values()) / 3600:.2f} hours ({', '.join(f'{k} {c[0]}' for k, c in sorted(by.items()))}), words understood by speech-to-text {np.mean(w):.0%}. Each clip is recorded in `data-record/teacher.jsonl`.\n")
 
 
 def count():
@@ -190,10 +353,10 @@ def count():
     print(f"teacher clips in all: {n}, {tot / 3600:.2f} h")
 
 
-def check(k):
+def check(k, kind="general"):
     """A sample of what was written: do the lengths add up, are the sounds ones the own model knows, were the words understood, and do the vowels in the audio start where the sidecar says?"""
     OK = set("IY IH EH AE AA AO UH UW AH ER EY AY OW AW OY P B T D K G CH JH F V TH DH S Z SH ZH HH M N NG L R W Y SP AP".split())
-    fs = sorted(f"{OUT}/{d}/{f[:-5]}" for d in os.listdir(OUT) if d.startswith("T-") for f in os.listdir(f"{OUT}/{d}") if f.endswith(".json")); rng = np.random.default_rng(1); ws = []; es = []; wrong = 0
+    fs = sorted(f"{OUT}/{d}/{f[:-5]}" for d in os.listdir(OUT) if d.startswith("T-") for f in os.listdir(f"{OUT}/{d}") if f.endswith(".json") and FIRST.get(f[0], "general") == kind); rng = np.random.default_rng(1); ws = []; es = []; wrong = 0
     for f in sorted(rng.choice(fs, min(k, len(fs)), replace=False)):
         S = json.load(open(f + ".json")); x, sr = sf.read(f + ".wav"); T = S["teacher"]; w = T["words_heard"] if T.get("words_heard") is not None else neural.match(S["text"], neural.heard(x)); ws.append(w); t = np.cumsum(np.r_[0, S["ph_durs"]]); when = []
         for j, p in enumerate(S["ph"]):
@@ -206,13 +369,14 @@ def check(k):
 
 
 if __name__ == "__main__":
-    a = sys.argv[1:]; vs = a.pop(a.index("--voices") + 1).split(",") if "--voices" in a else VOICES; a = [x for x in a if x != "--voices"]; c = a[0] if a else ""
-    if c == "make": make(int(a[1]) if len(a) > 1 else 200, vs)
+    a = sys.argv[1:]; vs = a.pop(a.index("--voices") + 1).split(",") if "--voices" in a else VOICES; kind = a.pop(a.index("--kind") + 1) if "--kind" in a else "general"; a = [x for x in a if x not in ("--voices", "--kind")]; c = a[0] if a else ""
+    if kind not in KINDS: sys.exit(f"! kinds are: {', '.join(KINDS)}")
+    if c == "make": make(int(a[1]) if len(a) > 1 else 200, vs, kind=kind)
     elif c == "again":  # the same clips once more, from the record
         seen = {}
-        for l in open(a[1] if len(a) > 1 else RECORD): P = json.loads(l); seen[P["n"]] = P
+        for l in open(a[1] if len(a) > 1 else RECORD): P = json.loads(l); seen[ident(P)] = P
         make(0, vs, [seen[k] for k in sorted(seen)])
-    elif c == "check": check(int(a[1]) if len(a) > 1 else 12)
+    elif c == "check": check(int(a[1]) if len(a) > 1 else 12, kind)
     elif c == "count": count()
-    elif c == "plan": print(json.dumps(plan(int(a[1])), indent=1))
-    else: sys.exit("teach.py make [N] [--voices a,b] | again [RECORD.jsonl] | check [K] | count | plan N")
+    elif c == "plan": plan.voices = vs; print(json.dumps(KINDS[kind](int(a[1])), indent=1))
+    else: sys.exit("teach.py make [N] [--kind general|runs] [--voices a,b] | again [RECORD.jsonl] | check [K] [--kind K] | count | plan N [--kind K]")

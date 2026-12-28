@@ -367,7 +367,10 @@ def mlx_hear_server(model):
             t = time.time()
             try:
                 c.settimeout(600)
-                with c, c.makefile("rw") as io: io.write("@@" + json.dumps(_mlx_answer(json.loads(io.readline()), model)) + "\n"); io.flush()
+                with c, c.makefile("rw") as io:
+                    l = io.readline()
+                    if not l.strip(): continue   # someone only knocked to see whether the helper is alive
+                    io.write("@@" + json.dumps(_mlx_answer(json.loads(l), model)) + "\n"); io.flush()
             except Exception as e: print(f"! a request failed: {type(e).__name__}: {e}", flush=True)
             last = time.time(); n += 1; busy += last - t; mlx_tidy(say=f"{n} stretches heard, {busy / n:.1f} s each" if n % 25 == 0 or n in (1, 5) else None)
     finally:

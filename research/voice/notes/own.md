@@ -1,6 +1,6 @@
 # The studio's own singing model (`tools/own.py`, `models/own/`)
 
-Status file for the "own model" approach. A fresh agent can continue from this file alone. Last update: 2026-12-28 01:33. Every data and training action is also one line in `research/voice/LOG.md` (training itself appends there); where the data came from is in `research/voice/DATA.md` and `data-record/`.
+Status file for the "own model" approach. A fresh agent can continue from this file alone. Last update: 2026-12-28 02:52. Every data and training action is also one line in `research/voice/LOG.md` (training itself appends there); where the data came from is in `research/voice/DATA.md` and `data-record/`.
 
 ## What it is and why
 
@@ -22,23 +22,22 @@ Each take's noise is tied to its phonemes, not to the clock (`anchored`): when a
 
 Stage 1 (`--stage bank`): a voicebank without a network (real phoneme units of one singer, re-timed, joined, vocoded on our pitch). Rough joins; kept as a fallback. It needs the training data, so it stops working after `own.py forget`.
 
-## Tonight's plan (written 01:31; the retest is at 08:00)
+## Tonight's plan (written 01:31, revised 02:52; the retest is at 08:00)
 
 The listener rates nothing until morning. By about 08:00 the listening page is to hold **the same two house lines sung by a cast of clearly different real singers** (women who are not the two altos, men, the Spanish voices, a house singer if one measures well enough), each at its steadiest settings, plus the shake A/B, from a model that has trained through the night. Planned backwards:
 
 | when | what | decided by |
 | --- | --- | --- |
 | 07:20 to 07:50 | Sing the retest set with the chosen save: `own.py cast --downloads` (two lines, every cast voice in its own octave), the hook at `temp=1` against `temp=.6` (the shake A/B), house singers if they passed. Files `own model - ...` in `~/Downloads`; one `[listening]` line in the log saying what each file proves | the measurements of 06:40 |
-| 06:40 to 07:20 | Last measurements on the newest save, three seeds: `tools/judge.py progress` (words, word endings, mud), `own.py cast` (words per voice, taken for its own singer, how alike the cast is), `shake3_test.py`, `room_test.py` on the house singers. Choose the save (newest, or the last numbered one if the newest is worse) and per voice the settings. A voice under version 1's row (words 73%) is not sent, and the report says so | numbers only |
-| 04:00 to 06:40 | The main acoustic run trains on. If the room proof held: it is grown with the room input at about 04:00 and the wet house clips enter, share raised in steps (12%, 25%, toward half) while words hold; if not: it trains on as it is and house enters through the performance model and the style only. Every 5,000 steps: the snapshot, the cast and the three-seed numbers, on the processor | the proof |
-| 03:15 to 04:00 | The proof is measured (`models/own/src/room_test.py`): the room copy at step 23,000 against the main run's save at 23,000. Decision and numbers go to the log | see "The room" |
-| 01:40 to 03:15 | The proof copy (`ckpt/room.pt`, grown from the save at 20,000 with the room input) trains 3,000 steps beside the main run | |
-| from about 02:10 | The first house batch is handed over (the aligner is adopted then): the performance run resumes from 31,000 with the house clips; this is where house phrasing enters today | the data agent's log line |
-| 01:08 | The main acoustic run resumed from 20,000 (58 voices), sharing the graphics chip with the library's first pass | done |
+| 06:40 to 07:20 | Last measurements on the newest save, three seeds: `tools/judge.py progress` (words, word endings, mud), `own.py cast` (words per voice, taken for its own singer, how alike the cast is), `shake3_test.py`, `room_test.py` on the house singers (slot voice and `emb:` voice). Choose the save (newest, or the last numbered one if the newest is worse) and per voice the settings. A voice under version 1's row (words 73%) is not sent, and the report says so | numbers only |
+| 03:00 to 06:40 | The main acoustic run trains on (restarted 02:48 from 26,000, see the log). At 28,000: house singers' slot voices against their embedding-only voices (`room_test.py`); the tone shelf stays only if the slot voice is at least as good. Every 5,000 steps the snapshot (now with the sixteenth lines), the cast and the three-seed numbers, on the processor. The pin moves as soon as a version 3 pair matches the pinned pair on words | numbers only |
+| done 02:45 | The room proof: the room input works, wet lessons fail on words (see "The room"). House singers enter by their speaker embedding, and by the tone shelf if it measures | `room_test.py` |
+| done 02:28 | The performance run resumed with the house clips (38% of its lessons); 35,000 reached 02:46, running on to 43,000 | |
+| done 01:08 | The main acoustic run resumed from 20,000 | |
 
-What runs on the graphics chip: the main acoustic run all night; the proof copy for about an hour and a half; the performance run (small) from the first house batch; the proof's measurement for a few minutes. Everything else of mine (analysis of new clips, renders, word checks) runs on the processor within two threads.
+What runs on the graphics chip: the main acoustic run all night, the performance run (small), and short measurement bursts. Everything else of mine (analysis of new clips, snapshots, word checks) runs on the processor within two threads.
 
-If something fails: the main run is never stopped for an experiment (the proof runs on a copy), so the worst case at 08:00 is the cast from a model trained 6 more hours on 58 voices without house singers in the voice itself, and a plain statement of why.
+If something fails: the worst case at 08:00 is the cast from the last numbered save that measured well, without house singers in the voice itself, and a plain statement of why.
 
 ## Versions
 
@@ -93,7 +92,7 @@ What prep makes of each recording (`own.py prep`, run by `models/own/src/loop.sh
 
 **Emptying the data when training is over**: `python tools/own.py forget` shows what would be deleted and deletes nothing; `python tools/own.py forget --yes` deletes `TEMPORARY/own/data`. It refuses unless the record covers every recording on disk, both models load, the checkpoint carries the consonant lengths, and a test line sings. Not to be run by an agent: the coordinator runs it when the person says training is done.
 
-## The room: how wet house clips can teach the voice itself (built 12-28 01:10 to 01:30; proof running)
+## The room: how wet house clips can teach the voice itself (built 12-28 01:10 to 01:30; proof measured 02:45: the input works, wet lessons fail on words)
 
 **Why.** Every clip cut from the listener's house records so far is tier `wet` (the voice with its record's reverb, delay and a little of the band), and the rule was that wet clips never reach the acoustic model. With almost no dry house clips, that rule kept the library out of the voice itself. The listener asked for the opposite, so the rule is replaced by a design that lets a wet clip teach tone and words without teaching its echo, and by a proof that has to hold before it enters the main run.
 
@@ -112,7 +111,24 @@ What prep makes of each recording (`own.py prep`, run by `models/own/src/loop.sh
 - **What must hold** at room 0, against the main run: the ring after a phrase and the level between phrases stay at the studio level; words do not fall; `room=1` measurably adds the ring (the input carries the room); a singer heard only wet is taken by the speaker model for that singer and is as close to the singer's dry recordings as the main run's voice is.
 - **If it holds**: the main run is grown with the room input (nothing it has learned changes: the input starts at zero) and the wet shelf enters at 12%, then 25%, toward half as hours arrive and words hold; one or two house singers join the cast. **If it does not**: the main run trains on untouched and the report says which number failed.
 
-RESULT_ROOM
+**The result** (12-28 02:45; two lines with a two-beat rest, two seeds, room 0 unless said; `models/own/logs/room-proof-*.log`). The copy was grown from the save at 20,000 and trained to 23,000; from 22,000 on its wet shelf held only the fixtures (every real house clip came with `labels_ok: false` and was kept out).
+
+| what had to hold | the copy with the room input | the main run at 23,000 | verdict |
+| --- | --- | --- | --- |
+| echo stays out of the dry voice (four studio voices: ring after a phrase, level between phrases) | -45.1 dB, -46.6 dB | -45.1 dB, -46.5 dB | held |
+| the input carries the room (ring at room 1 against room 0, eight voices) | higher on all eight, by 3 to 13 dB | (no input) | held |
+| words on studio voices | 72% (first alto 96, tenor 92, Spanish soprano 42, Korean tenor 59) | 76% (90, 82, 59, 74) | not clean: the English voices held, the two other-language voices fell 15 to 17 points on eight takes each |
+| four singers known only from wet clips: like their dry recordings (speaker model) | 0.47 | 0.47 learned dry | held |
+| the same four: words | 44% (32, 36, 43, 67) | 87% (92, 100, 72, 84) | **failed** |
+| the same four: taken for their own singer | 0 of 4 | 2 of 4 | failed |
+
+**Decision.** Wet clips do not enter the main run as full lessons, whatever their labels. The room input itself is kept (it costs nothing at room 0 and is what the tone shelf below needs); artificial rooms are on 12% of dry plain lines (`OWN_ROOMS`).
+
+**What does hold: the speaker embedding alone.** The same copy asked for three of those singers with no slot in the voice table, only the average speaker embedding of their clips (`emb:SINGER` in `room_test.py`; a render does this with `ref=`): from their wet clips words 84%, 0.50 like the true singer, ring -39.6 dB; from their dry clips words 97%, 0.50; learned dry in the main run the same three were 92% and 0.53. So a singer the model never trained on, given by the embedding of a few wet clips, sings dry and keeps the words. On eight real house singers (main run at 23,000, which has never seen them; `room-house-emb*.log`): **words 90%** (80 to 100), ring -46.7 dB, between phrases -49.1 dB; but likeness to the singer's own clips is weak where measured (0.31 and 0.40 for two women, both first taken for the Russian alto): the embedding gives a clean voice of the right kind, not yet that singer. (A wet clip's embedding against a dry render also loses some likeness by itself.)
+
+**The tone shelf** (in the main run since 02:48, an experiment against the embedding-only voice). House clips are tone-only lessons when they are wet or their labels are unsure (`labels_ok: false`, every clip so far): they sit on the acoustic shelf `tone` (12% of a batch); a line from it sends its gradient to that singer's row of the voice table and to nothing else (a second pass in `train()`; checked: after four steps only those rows had moved), counts only where a pitch is sung and the voice stands clear of the leftover band, and is always told its room. Every house singer gets a row, starting at zero, so the slot voice starts as the embedding-only voice and can only move toward the singer's tone. Such clips stay out of the consonant-length and release statistics. A house clip whose sidecar is gone (withdrawn or re-cut by the data work) is not a lesson at all. To be judged at 28,000 and after: `room_test.py NAME H-...=H-...,emb:H-...=H-...` (slot voice against embedding-only: words, and likeness to the singer's clips). It is dropped if the slot voice is worse.
+
+Mistake to know about: the first restart with this code (02:43) ran 100 steps with 267 analysed house clips whose sidecars were gone counted as wet clips with good labels (17% of each batch as full lessons). It was stopped, nothing of it was kept (the run restarted from the same 26,000 save), and the rule above was added.
 
 ## Invented people (altered recordings as new singers): on, by the rule from the listener's two rounds
 
@@ -209,6 +225,22 @@ Which it is:
 
 **Not proven**: that this is what the listener hears. It needs their ears: the same line and seed with `--set temp=1` against `temp=0.6` isolates the decoder; `life=0.3,vibrato=0.4` (the coordinator's B take) isolates the performance model. To be measured again on version 3 at each checkpoint (`shake3_test.py "name:ACOUSTIC,PITCH:settings"`).
 
+## Fast lines: sixteenths (measured and acted on 12-28 02:20 to 02:50)
+
+**Finding** (`models/own/src/short_test.py`; three house lines with every short syllable a sixteenth at 128 BPM, 0.12 s; pinned pair, first alto, two seeds): the pitch of sixteenths is mostly there (14 cents from the note in the middle, 87% within 50, as asked by the performance model and as sung), **the words are not: 23%** (46% with the flow decoder off, 10% with clarity 1.5). Only the long last word of each line is understood.
+
+**Cause, measured** (`models/own/src/fast_check.py`, English singing with trusted labels): in 24,385 stretches of 0.6 s of unbroken singing the middle is 1.7 syllables and 5.0 sounds a second; 99 of 100 are under 5.0 syllables and 11.7 sounds; **0.02% reach 8 syllables a second** (sixteenths at 120 BPM). The model has never heard a run of sixteenths. Short vowels themselves are common (12% under 90 ms), and beside them real consonants keep their length: unvoiced stop closure 81 ms, voiced 58, fricative 104, nasal 93, liquid 93 (beside vowels over 400 ms: 116, 81, 116, 116, 116).
+
+**What the test lines ask**: 17 to 21 sounds a second (a closed syllable on every sixteenth). The render timeline can only fit that by squeezing consonants to 12 to 46 ms, shorter than any real example; people sing such lines by dropping sounds. So `SIXTEENTHS` in `tools/own.py` now has two sets: `dense` (those three lines, the 23% baseline) and `light` (open syllables, what singers put on sixteenths). **Advice to whoever writes lines**: keep runs of sixteenths to light syllables, two sounds a sixteenth at most (12 to 14 sounds a second, the fastest the studio singers reach).
+
+**Remedy in training: cut fast lines** (`quick()`, 15% of the lines drawn from dry clips with words and trusted labels; `OWN_FAST` sets the share). A fast line is cut from the clip's ordinary analysis when it is drawn: each vowel keeps its first and last frames (where the mouth moves) and loses its held middle, 2 to 5 times shorter for the whole line and never under 46 ms; consonants shrink only as real ones do (power 0.1 of the vowel's change, both ends kept); the release of a stop is untouched; rests shrink, breaths stay; the last vowel of a phrase stays long half the time. Every frame is a real frame at its sung pitch; nothing is stored. Measured the same way as the real data: consonants beside vowels under 90 ms come out 81, 58, 93, 81, 81 ms (real 81, 58, 104, 93, 93) and 60% of vowels are under 90 ms.
+
+**Rejected: the uniform fast analysis** (every frame 1.4 to 2.2 times further apart, my first remedy at 02:23). The coordinator's caution was right: it gave consonants of 50, 39, 53, 49, 48 ms beside short vowels, half of real. Its stored files were deleted before any run used them. `OWN_FASTMODE=uniform` still draws lines that way for a comparison arm; none was trained (the lengths settle it, and the chip is the main run's tonight).
+
+**Truer source, asked for**: teacher lines written in the records' rhythm with runs of sixteenths (the coordinator offered; yes). They enter under the teacher cap.
+
+**How it is judged**: every snapshot line in the log now carries "lines of sixteenths: words X% dense, Y% light" (first alto, two seeds) beside the standard words; `short_test.py` gives pitch per note length.
+
 ## New words
 
 The listener asked for a new line ("my booty shake from the left to the right"); "booty" was heard as "birdie". Ten club phrases the studio singers never sang, every syllable on one note, three seeds (`models/own/src/word_test.py`; version 2 at 17k; the hook's own words read 94% the same way):
@@ -236,7 +268,9 @@ With the newest version 3 save (`OWN_ACOUSTIC=acoustic OWN_PITCH=pitch` in front
 - **Any learned singer by its id** (`--voice ES-Soprano-1`): 12 other-language studio singers (6 women, 6 men; see the cast) and VocalSet's 20 (`VS-f1..9`, `VS-m1..11`, known from vowels only). They sing English words with their own timbre; nobody has checked by ear how well.
 - `ref=FILE` gives the speaker embedding of a recording to the model (the input exists and is trained on every clip's own embedding); how closely a take follows a reference is measured by `own.py verify` and has not been run on version 3.
 - `accent=`: the input exists; the only accent with data is `native` (a language sung by its own speakers). English in a Spanish, London, Caribbean or West African accent **cannot be asked for**: no such clip is trained in, and asking raises a clear error instead of singing something unaccented.
-- `style=house`: accepted, without effect until house clips are in.
+- `style=house`: the performance model has trained on the house clips since 02:28 (38% of its lessons); not yet measured against the plain style.
+- **`own.py voices`** lists every real singer the model in use has learned with sex, range and usual pitch, and who they are (`  NUS-KENN: man, sings C3 to B3, usually around 181 Hz (F#3); a man: NUS-48E singer KENN`): this is what casting reads (`voicecard()`; cards are made on first asking for any analysed singer). NUS-48E does not say who is a woman and who a man: a table in `tools/own.py` (`SEXES`) names its six women (ADIZ, MCUR, MPOL, MPUR, NJAT, PMAR) and six men (JLEE, JTAN, KENN, SAMF, VKOW, ZHIY), from pitch and the speaker model together, because two of the men sing high enough to be taken for women by pitch alone. With the pinned pair (version 2) the list is the three English singers.
+- **A house singer**: `ref=` with a clip of theirs (the embedding alone; words 90% on eight of them, likeness weak), or, in the main run since 02:48, by id (`--voice H-...`, the slot learned on the tone shelf; not measured yet).
 
 ### The cast (for the retest: the same lines in clearly different real singers)
 
@@ -247,7 +281,8 @@ With the newest version 3 save (`OWN_ACOUSTIC=acoustic OWN_PITCH=pitch` in front
 | `ES-Soprano-1`, `DE-Soprano-1`, `IT-Soprano-1`, `FR-Soprano-1`, `KO-Soprano-1` | five women: GTSinger's Spanish, German, Italian and French sopranos and a Korean soprano, each recorded singing her own language |
 | `EN-Tenor-1`, `ES-Bass-1`, `DE-Tenor-1`, `IT-Bass-1`, `FR-Tenor-1`, `KO-Tenor-1` | six men: GTSinger's English tenor, Spanish bass, German tenor, an Italian bass, French tenor, Korean tenor |
 | `EN-Alto-1`, `EN-Alto-2` | the two English altos every voice heard so far was made from, for comparison |
-| to come | NUS-48E's twelve English singers (`NUS-*`), house singers from the separated clips (`H-*`), speakers of the accent sets |
+| `NUS-ADIZ`, `NUS-MCUR`, `NUS-MPOL`, `NUS-MPUR`, `NUS-NJAT`, `NUS-PMAR`; `NUS-JLEE`, `NUS-JTAN`, `NUS-KENN`, `NUS-SAMF`, `NUS-VKOW`, `NUS-ZHIY` | NUS-48E's six women and six men, singing English (in the main run since 20,000; at 23,000 four of them sang 87% of the words and two were taken for themselves) |
+| to come | house singers from the separated clips (`H-*`) if they measure well, speakers of the accent sets |
 
 First measurement, at acoustic step 20,000 (3,000 steps after the new singers joined; two seeds; `models/own/logs/cast-20000.log`): **13 of 13 voices learned; words heard 82% on average** (lowest: French tenor 64%, Italian bass 71%, French soprano 73%; highest: Korean soprano, Spanish bass, second English alto 96%). **4 of 13 takes are taken for their own singer by the speaker model** (Italian soprano, English tenor, Italian bass, second alto); the others are taken for a neighbour of the same sex (the sopranos for the Japanese soprano or the second alto, the men for the tenor or the Italian bass). **The cast's voices are 0.67 alike on average; the real singers behind them 0.47.** So at this step the model has the words of the new voices and their sex and range, but not yet their identity: the voices differ less than real people do. That gap (0.67 against 0.47) and the count of takes recognised are the two numbers to watch through the night; they are measured again at every 5,000 steps.
 
@@ -331,6 +366,14 @@ Proof once house data is in: the same hook neutral and house (`style=house`, `ho
     python tools/own.py snap TAG [--downloads LABEL] | try "words" VOICE NOTE | voices | people WAV [--downloads] | round3 [--downloads]
     python tools/own.py use [acoustic=NAME pitch=NAME | newest]   # which checkpoints a render sings with when none is named
     OWN_ACOUSTIC=acoustic OWN_PITCH=pitch python tools/own.py cast [--seeds N] [--downloads]   # the same two lines in every cast voice the newest save has learned, measured
+    OWN_ACOUSTIC=acoustic OWN_PITCH=pitch python tools/own.py cast --only NUS-KENN,ES-Bass-1 --set depth=.3   # some voices only; settings for all
+    python tools/own.py data --room                # the shelves as a model with the room input sees them (the tone shelf)
+    python tools/own.py train acoustic --steps N --share lib=.25 [--grow] [--as NAME --from CHECKPOINT]   # a share set by hand; --grow adds what the checkpoint's shape lacks; --as/--from trains a copy
+    OWN_HIDE=WET-,NUS-ADIZ  OWN_ROOMS=.12  OWN_FAST=.15  OWN_FASTMODE=uniform   # per run: singers hidden from it (default WET-), share of artificial rooms, share of fast lines, the old uniform fast lines
+    python models/own/src/room_test.py NAME VOICE[=TRUTH],emb:SINGER,... [--rooms 0,1] [--seeds 2]   # ring, level between phrases, words, likeness to the true singer; emb: = from the speaker embedding alone
+    python models/own/src/short_test.py [VOICE] [--seeds 3] [--data]   # sixteenths: words, and pitch per note length
+    python models/own/src/fast_check.py [N] [--hear N]   # how real singers shorten syllables against the fast lines; --hear: can the fast lines be understood
+    python models/own/src/range_test.py VOICE "k=v,..." ...   # words and brightness per setting
     python models/own/src/nus.py [--read]          # NUS-48E -> clips in the data contract (the prep loop runs it)
     python tools/judge.py progress | sweep          # the evaluation agent's scoreboard (a minute) and three-seed sweep (six minutes): the numbers a take is judged by before it is sent
 
@@ -353,7 +396,8 @@ Every key can be set for a whole render without touching the score: `python tool
 | `tune` | 0..1 (.7) | how exactly notes are centred on the written pitch |
 | `clarity` | -2..2 (0) | consonant firmness. On version 2 anything above 0 costs words (it fills in the silence of stops); leave it at 0 until version 3, where it acts on the release only |
 | `ending` | -1..1 (0) | version 3: 0 releases every final stop before a rest, -1 leaves endings as people often leave them, 1 also releases the ones people swallow |
-| `energy`, `breath`, `tension` | -3..3 (0) | expression, in that singer's standard deviations |
+| `energy`, `breath`, `tension` | -2..2, tension -1.5..1.5 (0) | expression, in that singer's standard deviations; held inside the usable range below |
+| `room` | 0..1 (0) | version 3 with the room input: 0 a dry studio, 1 a typical house record's reverb (measured: adds 3 to 13 dB of ring); leave at 0 |
 | `style` | studio, house, house:1.5 ... (studio) | which world it is sung in (nothing but studio is learned yet) |
 | `accent` | american, southern, london, caribbean, westafrican, spanish, native, with an amount as in `london:0.7` | version 3: how the words are pronounced. An accent no clip was labelled with is refused with a clear message; today none is learned |
 | `tech` | names joined by + | mix falsetto breathy pharyngeal vibrato glissando (belt fry straight trill once VocalSet is in) |
@@ -361,6 +405,21 @@ Every key can be set for a whole render without touching the score: `python tool
 | `ref` | a path, or a name in `cast/` | v3: the voice on a recording (sung or spoken); `--voice cast/NAME/ref.wav` works too. On v2 it takes the three most similar singers it knows |
 | `size` | -4..4 (0) | v3: semitones the body is made larger (-) or smaller (+) while the notes stay |
 | `oct` | whole octaves | added to every note |
+
+**Usable range of each expression control** (`models/own/src/range_test.py`: second alto, both hook lines, two seeds, pinned pair; plain = 96% of words; `models/own/logs/range-17000.log`). Outside it the words fall, so `tools/own.py` now holds what a voice, an accent and a word ask for together inside it (`LIMS`), before the singer's own movement is added:
+
+| control | words at each value | held at |
+| --- | --- | --- |
+| `tension` | -2.5: 44%, -1.5: 96%, 1: 100%, 1.5: 100%, 2: 79%, 2.5: 58% | -1.5 to 1.5 |
+| `energy` | -2.5: 100%, -1.5: 75%, 1.5: 88%, 2: 88%, 2.5: 65% | -2 to 2 |
+| `breath` | -2.5: 58%, -1.5: 88%, 1.5: 100%, 2: 100%, 2.5: 83% | -2 to 2 |
+| `clarity` | -1.5: 92%, 1: 88%, 2: 62% | -1 to 1 |
+| together | tension 1 + energy 1: 100% (with `tech=belt` 100%, with `tech=mix` 92%); tension 1.5 + energy 1.5: 88% | |
+| soft settings | breath 1, tension -0.5, breathy: 96%; breath 1.5, tension -1, breathy: 78%; breath 2, energy -1, tension -1, breathy+falsetto: 53% | |
+
+`tech=mix` alone 96%, `tech=belt` alone 92%. The built-in **`belt`** was tension 1.5, energy 1.5, `tech=mix`, and an accented word pushed that to tension 2.1 and energy 2.7: heard 0 to 10%. It is now tension 1, energy 1, `tech=belt` (the grid's belt take: 74% on the proof copy at 23,000 with the new definition; 48% on the main run at 25,000 with the old one; different saves, so only a hint until the next snapshot). **`wisp`** is now breath 1, tension -0.5, breathy. **`soft`** (breath 2, energy -1, tension -1, breathy+falsetto) still costs words (53% here) and is left as defined until a softer setting is measured against it: for a soft take that keeps its words use `wisp`.
+
+Not helping, do not use: `apart` (moves a voice further from the average of all voices than it was learned): at 0.5 words fell from 72% to 62% on eight cast voices and no more takes were taken for their own singer (2 of 8 both ways).
 
 The same keys work per take in a score and (energy, breath, tension, clarity, vibrato, tech) per word: `hold:A4:2:energy=2,vibrato=0`. `take seed=N` gives another performance of the same line.
 
@@ -429,13 +488,13 @@ Its ruler (576 vowel starts): no overall lean (+3 ms at 128 BPM, 0 at 140; mean 
 
 ## Known problems and next steps (in order)
 
-1. **Tonight**: follow the plan at the top of this file. The main acoustic run is running (resumed 01:08 from 20,000); the performance run is stopped at 31,000 and resumes with `OWN_NOPREP=1 nohup caffeinate -i -s models/own/.venv/bin/python tools/own.py train pitch --steps 4000 >> models/own/logs/run-pitch.out 2>&1 &` when `TEMPORARY/own/data/house/` holds analysed clips (`python tools/own.py data` shows them on `lib`). Renders are pinned to the processor (`own.py use device=cpu`); `OWN_DEVICE=mps` in front of a command uses the chip for that command.
+1. **Tonight**: follow the plan at the top of this file. Running: the main acoustic run (restarted 02:48 from 26,000 with the room input, the tone shelf and the cut fast lines; `OWN_NOPREP=1 OWN_ROOMS=.12 nohup caffeinate -i -s models/own/.venv/bin/python tools/own.py train acoustic --steps N --batch 24 >> models/own/logs/run-acoustic.out 2>&1 &` resumes it, without `--grow` now); the performance run (from 35,000 to 43,000 with the house clips: `... train pitch --steps N --share lib=.2`); the prep loop. At 28,000 judge the tone shelf (see "The room").
 2. **At every 5,000 steps** (the snapshot logs itself): `python tools/judge.py progress` (three seeds), `OWN_ACOUSTIC=acoustic OWN_PITCH=pitch python tools/own.py cast`, `ending_test.py`, `shake3_test.py`. Move the pin (`own.py use newest`, or a numbered pair) when version 3 beats the pinned pair on words, word endings and mud. Watch words as the shares move (rule under "What each batch is made of"); next step up for `world` is 50%.
 3. **The retest** (called by the coordinator after the house material is trained in): the cast on the same lines (`own.py cast --downloads`), the hook neutral against `style=house`, the temp A/B, round 3 of the invented people. Nothing goes to `~/Downloads` before that.
 4. **Round 3's verdict**: if the two invented men are heard as the tenor, cut same-sex copies back to range-teaching only; if the changes of sex are rated 4 or more, let `cross()` copies into training as voices of their own (they are out now).
 5. **Accents**: nothing to train on yet. When the aligner's speech clips and the labelled sung clips arrive: check `own.py data` shows the `spoken` shelf and accents other than `native`, run the held-out test (a voice known from speech only sings the hook), then define the named voices. NUS-48E's clips appear by themselves when its `.txt` timings arrive (`nus.py` in the prep loop); look at the first ones.
 6. **New words** read about half as well as trained words at eighth notes: data (NUS-48E, house, teacher lines with club vocabulary); measure with `word_test.py` at each checkpoint.
 7. Mud ("harmonics over the gaps" 39 dB against DiffSinger's 45): no render setting moves it; it should come with steps and the larger decoder. Depth: the flow still costs a few words (79% at 0.5 against 84% at 0.3); if that has not turned by 40k steps of version 3, look at the flow's loss weights on consonant and release frames.
-8. `own.py check` reads pitch between 30% and 90% of each note including consonant frames, so its "notes within 50 cents" is too low (the evaluation agent's and the steering agent's readings are 11 to 16 cents); read inside vowels from `phones.json` instead.
+8. Done 12-28: `own.py check` and `try` read pitch inside vowels only (the snapshot's "notes within 50" went from 78% to 98% by that alone). Sixteenths: see "Fast lines"; the dense lines stay a known limit until lines are written light or the timeline learns to drop sounds as singers do.
 9. `verify` for `size`, `ref`, `ending`, `accent` on version 3; CH lateness (waiting for the ruler's reading on real singers); voices in `BUILTIN` for the cast once the listener has chosen among them; a bass for `nox`.
 10. MLX: the coordinator is timing one training step of a network shaped like the acoustic model in MLX against PyTorch on the same chip; nothing is to be ported on speculation. If it wins clearly, the natural moment is the long version 3 run (the model is two classes and a loss; the data pipeline is numpy already).
