@@ -26,7 +26,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); TOOLS = f"{R
 CASTPY = f"{ROOT}/models/cast/.venv/bin/python"; OWNPY = f"{ROOT}/models/own/.venv/bin/python"; CORPUSPY = f"{ROOT}/models/corpus/.venv/bin/python"; PY = f"{ROOT}/.venv/bin/python"
 for _k in ("OMP_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"): os.environ.setdefault(_k, "4")
 os.environ["MallocLargeCache"] = "0"
-_want = {"read": CASTPY, "_voc": OWNPY, "_acc": CORPUSPY}.get(sys.argv[1] if len(sys.argv) > 1 else "", PY)
+_want = {"read": CASTPY, "_voc": OWNPY}.get(sys.argv[1] if len(sys.argv) > 1 else "", PY)
 if __name__ == "__main__" and os.path.exists(_want) and os.path.realpath(sys.prefix) != os.path.realpath(os.path.dirname(os.path.dirname(_want))):
     os.execv(_want, [_want, os.path.abspath(__file__), *sys.argv[1:]])  # each step runs where its model lives: speech in models/cast, the sound generator in models/own
 try: os.nice(10) if __name__ == "__main__" else None
@@ -593,52 +593,59 @@ def take(name, path, words=None, who="a recording of a real person"):
 # ---------------------------------------------------------------- does a description steer the accent? cues a speech recogniser can hear (runs in models/corpus)
 PROBE = "i can't park the car over there this water is very hot it is better than last night"
 PROBE_TEXT = "I can't park the car over there. This water is very hot, it is better than last night."
-# cue: (what it means, [(word number in PROBE, the dictionary's sound, which one of that sound in the word)], the sound heard instead when the cue is present; None = how clearly the dictionary's own sound is there)
+# Cues read from the sound itself (resonances and voicing, by Praat), not from a recogniser: a recogniser taught on dictionary labels answers with the dictionary's sound
+# whatever was said (tried: its odds were the same -9 to -10 for every accent). Word numbers count from 0 in PROBE.
 CUES = dict(
-    r_kept=("the r after a vowel is said (park, car, there): American yes, London and Nigerian no", [(2, "R", 0), (4, "R", 0), (6, "R", 0)], None),
-    er_kept=("the last sound of over, water, better is r-coloured: American yes, London no", [(5, "ER", 0), (8, "ER", 0), (14, "ER", 0)], "AH"),
-    broad_a=("can't and last with the long a of London (ah), against the American a", [(1, "AE", 0), (16, "AE", 0)], "AA"),
-    th_as_d=("the, there, this, than begin with d: London street speech, Nigerian, Spanish accent", [(3, "DH", 0), (6, "DH", 0), (7, "DH", 0), (15, "DH", 0)], "D"),
-    i_as_ee=("this, is, it with the vowel of 'see': Spanish accent", [(7, "IH", 0), (9, "IH", 0), (12, "IH", 0), (13, "IH", 0)], "IY"),
-    z_as_s=("is ends in s, not z: Spanish accent", [(9, "Z", 0), (13, "Z", 0)], "S"),
-    v_as_b=("very and over with b for v: Spanish accent", [(10, "V", 0), (5, "V", 0)], "B"),
-    round_o=("hot with the rounded o of England, against the American ah", [(11, "AA", 0)], "AO"))
+    r_colour=("how far the third resonance dips at the end of park, car, there, over, water, better, against the speaker's usual: an r pulls it down. American about 0.65 to 0.8, England and Nigeria (no r) 0.9 to 1", "ratio"),
+    t_gap=("ms without voice inside the t of water and better: American (a flap) near 0, English or Nigerian t 40 to 100", "ms"),
+    broad_a=("can't and last: second minus first resonance (Hz). The American a about 1000 and over, the long ah of southern England about 500", "Hz"),
+    hot=("hot: second minus first resonance (Hz). American ah about 450 to 600, the rounded o of England lower, about 300 to 400", "Hz"),
+    i_as_ee=("this, is, it: second resonance against the same speaker's ee in very. English speakers about 0.8 to 0.9; a Spanish accent says ee, near 1", "ratio"),
+    z_voice=("share of the z of is, twice, that is voiced: English about 0.5 to 1, a Spanish accent (s for z) near 0", "share"),
+    d_for_th=("the, there, this, than: how sudden the start is, dB in 10 ms. A soft th under about 6, a d (street London, Nigerian, Spanish accent) over about 10", "dB"))
 
 
-def _acc(job):
-    import align
-    J = json.load(open(job)); out = []
-    for wav in J["wavs"]:
-        y, sr = sf.read(wav, dtype="float32", always_2d=True); y = y.mean(1); lp = align.posteriors(y, mix=0.); W = PROBE.split(); r = align.align(y, [(w, None, None) for w in W], lp=lp, flex=False); row = dict(wav=wav, sure=r["sure"] if r else 0.)
-        if r:
-            seg = {}
-            for ph, a, b, w in zip(r["ph"], r["starts"], r["ends"], r["word"]): seg.setdefault((w, ph), []).append((int(a * align.FPS), max(int(a * align.FPS) + 1, int(b * align.FPS))))
-            for cue, (_, where, alt) in CUES.items():
-                v = []
-                for w, ph, k in where:
-                    if (w, ph) not in seg or k >= len(seg[(w, ph)]): continue
-                    a, b = seg[(w, ph)][k]; own_ = lp[a:b, align.PID[ph]].mean(); v.append(float(own_ if alt is None else lp[a:b, align.PID[alt]].mean() - own_))
-                row[cue] = float(np.mean(v)) if v else None
-        out.append(row)
-    json.dump(out, open(J["out"], "w"))
+def accent_of(wav, hz=None):
+    """The cues of one reading of the test sentence, or None when its sounds could not be placed."""
+    import parselmouth
+    r = aligned(wav, PROBE); x, _ = sf.read(wav, dtype="float32"); snd = parselmouth.Sound(x.astype("f8"), SR); seg = {}
+    for ph, a, b, w in zip(r["ph"], r["starts"], r["ends"], r["word"]): seg.setdefault((w, ph), (a, b))
+    fm = snd.to_formant_burg(time_step=.005, max_number_of_formants=5, maximum_formant=5500 if (hz or 0) > 165 else 5000); lo, hi = pitch_range(hz); pit = snd.to_pitch_ac(time_step=.005, pitch_floor=lo, pitch_ceiling=hi); pf = pit.selected_array["frequency"]; pt = pit.xs()
+    F = lambda k, a, b: np.array([fm.get_value_at_time(k, t) for t in np.arange(a, b, .005)]); med = lambda v: float(np.nanmedian(v)) if len(v) and np.isfinite(v).any() else None
+    def mid(w, ph, k):   # a resonance over the middle half of a sound
+        if (w, ph) not in seg: return None
+        a, b = seg[(w, ph)]; return med(F(k, a + (b - a) * .25, b - (b - a) * .25))
+    V = [(a, b) for (w, ph), (a, b) in seg.items() if ph in VOWS]; usual3 = med(np.concatenate([F(3, a + (b - a) * .25, b - (b - a) * .25) for a, b in V])) if V else None; out = {}
+    v = []
+    for w, ph in ((2, "R"), (4, "R"), (6, "R"), (5, "ER"), (8, "ER"), (14, "ER")):   # the lowest the third resonance gets in the r, or in the last half of an r-coloured vowel
+        if (w, ph) in seg and usual3:
+            a, b = seg[(w, ph)]; a = a if ph == "R" else a + (b - a) * .4; f3 = F(3, a - (.03 if ph == "R" else 0), b); f3 = f3[np.isfinite(f3)]
+            if len(f3): v.append(float(np.percentile(f3, 20)) / usual3)
+    out["r_colour"] = float(np.mean(v)) if v else None; v = []
+    for w in (8, 14):
+        if (w, "T") in seg: a, b = seg[(w, "T")]; k = (pt >= a - .02) & (pt < b + .02); v.append(float((pf[k] == 0).sum() * 5.))
+    out["t_gap"] = float(np.mean(v)) if v else None
+    d = [mid(w, "AE", 2) - mid(w, "AE", 1) for w in (1, 16) if mid(w, "AE", 1) and mid(w, "AE", 2)]; out["broad_a"] = float(np.mean(d)) if d else None
+    out["hot"] = (mid(11, "AA", 2) - mid(11, "AA", 1)) if mid(11, "AA", 1) and mid(11, "AA", 2) else None
+    ee = mid(10, "IY", 2); d = [mid(w, "IH", 2) / ee for w in (7, 9, 12, 13) if ee and mid(w, "IH", 2)]; out["i_as_ee"] = float(np.mean(d)) if d else None; v = []
+    for w in (9, 13):
+        if (w, "Z") in seg: a, b = seg[(w, "Z")]; k = (pt >= a) & (pt < b); v.append(float((pf[k] > 0).mean()) if k.any() else 0.)
+    out["z_voice"] = float(np.mean(v)) if v else None; L, dt = level(x); v = []
+    for w in (3, 6, 7, 15):
+        if (w, "DH") in seg: a, b = seg[(w, "DH")]; i, j = max(5, int((a - .01) / dt)), int((b + .02) / dt); v.append(float(max(L[k] - L[k - 5] for k in range(i, min(j, len(L))))) if j > i else 0.)
+    out["d_for_th"] = float(np.mean(v)) if v else None; out["sure"] = r["sure"]; return out
 
 
 def accent(names):
-    """Each voice's readings of the test sentence (chant.py read NAME "who" probe), scored on cues a speech recogniser can hear. The numbers are log-odds: over 0 the cue is
-    heard, under 0 the dictionary's (American) sound is; r_kept is how clearly an r is there (near 0: clear; very negative: none). A measure of whether the description moved
-    the pronunciation, not of whether a person would call it that accent."""
-    import tempfile
-    R = {n: [r for r in readings(n) if clean_words(r["words"]) == PROBE and r["lost"] <= .2] for n in names}
-    with tempfile.TemporaryDirectory() as td:
-        json.dump(dict(wavs=[f"{HOME}/{n}/{r['id']}.wav" for n in names for r in R[n]], out=f"{td}/out.json"), open(f"{td}/job.json", "w")); room()
-        q = subprocess.run([CORPUSPY, os.path.abspath(__file__), "_acc", f"{td}/job.json"], capture_output=True, text=True, env={**os.environ, "CORPUS_THREADS": "4"})
-        if not os.path.exists(f"{td}/out.json"): raise SystemExit("the accent listener did not answer:\n" + q.stdout[-500:] + q.stderr[-1500:])
-        rows = {r["wav"]: r for r in json.load(open(f"{td}/out.json"))}
-    say(f"{'voice':10s} {'takes':>5s} " + " ".join(f"{c:>9s}" for c in CUES) + f" {'pitch':>6s} {'syl/s':>6s}   who"); res = {}
+    """Does a description steer the accent? Each voice's readings of the test sentence (chant.py read NAME "who" "PROBE words" styles=plain text="...") scored on cues measured
+    in the sound. It says whether the description moved the pronunciation the way that accent would, not whether a person would call it that accent."""
+    say(f"{'voice':10s} {'takes':>5s} " + " ".join(f"{c:>11s}" for c in CUES) + "   who"); res = {}
     for n in names:
-        rr = [rows[f"{HOME}/{n}/{r['id']}.wav"] for r in R[n]]; m = {c: [x[c] for x in rr if x.get(c) is not None] for c in CUES}; res[n] = {c: (float(np.mean(v)), float(np.std(v))) if v else None for c, v in m.items()}
-        say(f"{n:10s} {len(rr):5d} " + " ".join((f"{np.mean(v):+5.1f}±{np.std(v):3.1f}" if v else "        -") for v in m.values()) + f" {np.median([r['hz'] or 0 for r in R[n]]):6.0f} {np.median([r['syl_per_s'] for r in R[n]]):6.1f}   {R[n][0]['who'][:70] if R[n] else ''}")
-    for c, (what, _, _) in CUES.items(): say(f"  {c}: {what}")
+        R = [r for r in readings(n) if clean_words(r["words"]) == PROBE and r["lost"] <= .2]; rows = [accent_of(f"{HOME}/{n}/{r['id']}.wav", r["hz"]) for r in R]; m = {c: [x[c] for x in rows if x and x.get(c) is not None] for c in CUES}
+        res[n] = dict(who=R[0]["who"] if R else "", takes=len(R), **{c: (float(np.mean(v)), float(np.std(v))) if v else None for c, v in m.items()})
+        fmt = lambda c, v: (f"{np.mean(v):6.2f}±{np.std(v):4.2f}" if CUES[c][1] in ("ratio", "share") else f"{np.mean(v):6.0f}±{np.std(v):4.0f}") if v else "          -"
+        say(f"{n:10s} {len(R):5d} " + " ".join(fmt(c, v) for c, v in m.items()) + f"   {R[0]['who'][:64] if R else ''}")
+    for c, (what, _) in CUES.items(): say(f"  {c}: {what}")
     json.dump(res, open(f"{HOME}/accent.json", "w"), indent=1); return res
 
 
@@ -657,7 +664,6 @@ def main(a):
     if not a: print(__doc__); return
     c = a[0]; pos, o = opts(a[1:])
     if c == "_voc": _voc(pos[0])
-    elif c == "_acc": _acc(pos[0])
     elif c == "accent" and pos: accent(pos)
     elif c == "read" and len(pos) >= 3: read(pos[0], pos[1], pos[2], tuple((o.get("styles") or "hype,cool,chant").split(",")), int(o.get("n", 3)), int(o.get("seed", 0)), float(o.get("heat", .9)), o.get("text"))
     elif c == "readings" and pos:

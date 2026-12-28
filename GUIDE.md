@@ -41,7 +41,7 @@ Voices (details in vocals.md). Recordings of real people, or sung takes from an 
     ./nightingale vocal lab ...                            the voice lab (tools/mimic.py): study, re-sing and fit against a real vocal
     ./nightingale audition                                 open the auditions page: takes lined up to play, compare and rate from 1 (a robot) to 5 (a person)
     ./nightingale audition add GROUP FILE... [--line "text"] | about GROUP "Title" "what it is" [PLACE] | ratings | drop GROUP[/NAME]
-    ./nightingale audition shelve [GROUP...] | unshelve GROUP...   put groups away so the page shows only what is being worked on (takes and ratings are kept), or bring them back
+    ./nightingale audition shelve [GROUP[/NAME]...] | unshelve GROUP[/NAME]...   put groups or single takes away so the page shows only what is being worked on (takes and ratings are kept), or bring them back
     ./nightingale people [search "WORDS" [LANGUAGE] | get ITEM [CHAPTER NAME] | find "WORDS" | fetch]
 
 Every render writes a tagged 24-bit AIFF to `~/Music/Nightingale`. A package goes to `~/Music/Nightingale/TITLE project` and opens with `START HERE.txt`, which has the steps for each program.
