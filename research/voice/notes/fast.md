@@ -267,3 +267,18 @@ A correction to stage 1: "2 and 4 threads give the same samples to the last bit"
 - `tools/steer.py` now reads `arrives` out of `tools/neural.py`'s own text (it does not load the singer for it). So `arrives` there has to stay a top-level function that needs nothing but numpy as `np`.
 - `tools/neural.py`'s own default is still `tune=1`, so that a bare `neural.py write` gives the rated files; the studio passes `tune=vowel` from `tools/steer.py`.
 - Removed: every test folder under `sounds/` made for this work, the trial binary, the scratch copy of the fetched voices. No loaded singer was left running.
+
+## The quiet machine (12-28 18:08, load 1.6 to 2.4, 4 threads)
+
+The first quiet minutes of the day. Nothing was started or stopped for it: the loaded singer is the one the studio now starts itself.
+
+| | seconds |
+| --- | --- |
+| the hook, one call, nothing loaded: `bin/sing` | 3.8 to 4.1 |
+| the same through `tools/neural.py` | 3.8 |
+| the same, Python alone | 5.0 (4.1 of it singing) |
+| the hook, singer loaded | 2.6 to 2.9 (four calls: 2.87, 2.63, 2.67, 2.73) |
+| one changed two-bar line in a score of three lines, singer loaded | 1.55 to 1.78 |
+| nothing changed | 0.02 |
+
+Both targets are met on a quiet machine: a four-bar hook in under 3 s with the models loaded, an edited line in under 2 s. The loaded singer's file is 60.6 dB under the voice away from the processor's, as before (its sound stage runs on the graphics chip).

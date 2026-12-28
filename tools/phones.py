@@ -59,3 +59,124 @@ def syllables(p):
         if len(c) >= 3 and k == 2 and c[-3] == "S" and CON[c[-2]]["kind"] == "stop": k = 3
         cut.append(b - k)
     cut.append(len(p)); return [(p[cut[i]:v[i]], p[v[i]], p[v[i] + 1:cut[i + 1]]) for i in range(len(v))]
+
+
+# ---------------------------------------------------------------- other languages
+# One entry of LANG per language, and nothing about any language anywhere else: its sounds, in the names the singing voices' own dictionaries for that language are written in
+# (models/svs/voices/NAME/dsdur/dsdict-LANG.yaml), and how a written word becomes those sounds, its syllables and its stress. English, above, is untouched and is `en` here.
+#   vowels  the sounds a syllable is sung on             carry  consonants that hold the pitch like a vowel (a note can settle on them)
+#   soft    consonants so near a vowel that a vowel's start after them is told apart by a few dB only
+#   kind    stop, voiced, fric, glide: how long a singer keeps the consonant beside a short vowel
+#   alt     other names a voice's dictionary may use for a sound, tried in order when it has not the first
+#   light   words that carry no stress in a phrase (articles, prepositions, the short pronouns)
+#   read    word -> (sounds, the position of the stressed vowel among them)
+#   split   the consonants between two vowels -> how many of them start the next syllable
+LANG = {}
+
+
+def _es_read(word):
+    """A Spanish word as sounds, by the rules of its spelling, and the place of its stressed vowel. Sounds: a e i o u; the glides y w (before the vowel: 'puedo' p w e D o) and I U (after it:
+    'bailando' b a I l a n d o); p t k b d g and their soft forms B D G (between vowels); ch f s x (jota) z (c before e or i, and z: a voice sings it as s or as th) Y (ya, yo) ll;
+    m n gn (ñ); l r (one tap) rr (rolled). Two strong vowels (a e o) are two syllables, a weak one (i u) beside another vowel glides unless it carries a written accent."""
+    w = "".join(c for c in word.lower() if c in "abcdefghijklmnopqrstuvwxyzáéíóúüñ"); n = len(w); V = "aeiouáéíóú"; plain = dict(zip("áéíóú", "aeiou"))
+    if not w: raise ValueError(f"'{word}' has no letters")
+    U = []; i = 0  # ("c", sound) or ("v", vowel, s strong | w weak | x with a written accent)
+    while i < n:
+        c = w[i]; a = w[i + 1] if i + 1 < n else ""; j = i + 1; before = U[-1][1] if U and U[-1][0] == "c" else None; start = not U; out = []
+        if c in "aeo": U.append(("v", c, "s"))
+        elif c in "áéíóú": U.append(("v", plain[c], "x"))
+        elif c in "iuü": U.append(("v", "u" if c == "ü" else c, "w"))
+        elif c == "y": out = ["Y"] if a and a in V else U.append(("v", "i", "w")) or []
+        elif c == "h": pass  # silent, and it does not keep two vowels apart ('ahumar')
+        elif c == "c":
+            if a == "h": out = ["ch"]; j = i + 2
+            else: out = ["z" if a and a in "eiéí" else "k"]
+        elif c == "q": out = ["k"]; j = i + 2 if a == "u" else i + 1
+        elif c == "g":
+            if a and a in "eiéí": out = ["x"]
+            else:
+                out = ["g" if start or before == "n" else "G"]
+                if a == "u" and i + 2 < n and w[i + 2] in "eiéí": j = i + 2  # gue, gui: the u is not said (güe, güi: it is)
+        elif c in "bv": out = ["b" if start or before in ("m", "n") else "B"]
+        elif c == "d": out = ["d" if start or before in ("n", "l") else "D"]
+        elif c == "j": out = ["x"]
+        elif c == "l":
+            if a == "l": out = ["ll"]; j = i + 2
+            else: out = ["l"]
+        elif c == "ñ": out = ["gn"]
+        elif c == "r":
+            if a == "r": out = ["rr"]; j = i + 2
+            else: out = ["rr" if start or before in ("n", "l", "s") else "r"]
+        elif c == "x": out = ["s"] if start else ["k", "s"]
+        elif c == "p" and start and a == "s": pass  # psicologia
+        else: out = [c]  # f k m n p s t w z
+        U += [("c", s) for s in out]; i = j
+    out = []; acc = None; k = 0
+    while k < len(U):
+        if U[k][0] == "c": out.append(U[k][1]); k += 1; continue
+        e = k
+        while e < len(U) and U[e][0] == "v": e += 1
+        while k < e:  # a run of vowels: every strong or accented one is a syllable; a weak one before another vowel glides into it, a weak one after a strong one glides off it
+            if U[k][2] == "w" and k + 1 < e: out.append("y" if U[k][1] == "i" else "w"); k += 1
+            out.append(U[k][1]); k += 1
+            if U[k - 1][2] == "x": acc = len(out) - 1
+            if U[k - 1][2] != "w" and k < e and U[k][2] == "w": out.append("I" if U[k][1] == "i" else "U"); k += 1
+    nv = [q for q, s in enumerate(out) if s in "aeiou"]
+    if not nv: raise ValueError(f"'{word}' has no vowel")
+    if acc is None: acc = nv[-2] if len(nv) > 1 and w[-1] in "aeiouns" else nv[-1]  # no written accent: the syllable before last when the word ends in a vowel, n or s; else the last
+    return out, acc
+
+
+def _es_split(c):
+    return 2 if len(c) >= 2 and c[-1] in ("l", "r") and c[-2] in ("p", "b", "B", "f", "k", "g", "G", "t", "d", "D") and not (c[-1] == "l" and c[-2] in ("t", "d", "D")) else min(1, len(c))
+
+
+LANG["es"] = dict(
+    name="Spanish", vowels=("a", "e", "i", "o", "u"), carry=("m", "n", "gn", "l", "ll", "r", "rr", "w", "y", "I", "U"), soft=("l", "ll", "r", "w", "y", "Y", "I", "U", "B", "D", "G"),
+    kind=dict(p="stop", t="stop", k="stop", ch="stop", b="voiced", d="voiced", g="voiced", B="voiced", D="voiced", G="voiced", Y="voiced", f="fric", s="fric", z="fric", x="fric",
+              m="glide", n="glide", gn="glide", l="glide", ll="glide", r="glide", rr="glide", w="glide", y="glide", I="glide", U="glide"),
+    glide=dict(before=("y", "w"), after=("I", "U")),
+    alt=dict(gn=("ny", "nJ", "N"), ll=("Y", "y", "j"), Y=("y", "ll", "j"), I=("y", "i"), U=("w", "u"), y=("i",), w=("u",), z=("s", "th"), x=("h", "hh"), B=("b",), D=("d",), G=("g",), rr=("r",), r=("rr",)),
+    light=set("el la los las lo le les me te se nos os mi tu su mis tus sus de del al a en con sin por para que y e o u ni si pero mas como cuando donde desde hasta sobre entre hacia tras ante bajo "
+              "contra aunque porque pues sino".split()),
+    read=_es_read, split=_es_split)
+
+
+def tongue(lang):
+    """The entry of LANG for a language, or one plain line that says which languages there are."""
+    if lang not in LANG: raise ValueError(f"I have no rules for the language '{lang}'. Languages: en, {', '.join(LANG)}")
+    return LANG[lang]
+
+
+def spell(word, lang="en"):
+    """A word as syllables [(onset, vowel, coda)] in the sounds of its language, and the number of its stressed syllable (None for English: cmudict marks that, see its users).
+    {p w e D o} spells the sounds directly, in that language's names."""
+    if lang == "en": return syllables(say(word)), None
+    L = tongue(lang); V = L["vowels"]; G = L["glide"]
+    if word.startswith("{"):
+        p = word.strip("{}").split(); acc = None
+        for x in p:
+            if x not in V and x not in L["kind"]: raise ValueError(f"'{x}' is not a {L['name']} sound. Sounds: {' '.join([*V, *L['kind']])}")
+    else: p, acc = L["read"](word)
+    v = [i for i, x in enumerate(p) if x in V]
+    if not v: raise ValueError(f"no vowel in {' '.join(p)}")
+    cut = [0]
+    for a, b in zip(v, v[1:]):
+        c = p[a + 1:b]; off = 0; on = 0
+        while off < len(c) and c[off] in G["after"]: off += 1  # a glide off the vowel stays with it
+        while on < len(c) - off and c[len(c) - 1 - on] in G["before"]: on += 1  # a glide into the next vowel goes with it, behind the consonants that start that syllable
+        cut.append(b - on - L["split"](c[off:len(c) - on]))
+    cut.append(len(p)); return [(p[cut[i]:v[i]], p[v[i]], p[v[i] + 1:cut[i + 1]]) for i in range(len(v))], (None if acc is None else v.index(acc))
+
+
+def stresses(word, lang):
+    """For each syllable of a word of a language other than English: 2 where its stress falls, 0 elsewhere; all 0 for a word that carries none in a phrase ('de', 'la', 'sin')."""
+    L = tongue(lang); syl, acc = spell(word, lang)
+    if "".join(c for c in word.lower() if c.isalpha()) in L["light"] and not word.startswith("{"): return [0] * len(syl)
+    return [2 if k == (len(syl) - 1 if acc is None else acc) else 0 for k in range(len(syl))]
+
+
+def about(lang="en"):
+    """What a singer needs to know of a language's sounds: dict(vowels, carry, soft, kind)."""
+    if lang == "en": return dict(vowels=tuple(VOW), carry=("M", "N", "NG", "L", "R", "W", "Y"), soft=("L", "R", "W", "Y", "HH"), kind={k: ("glide" if c["kind"] in ("nasal", "glide") else "fric" if c["kind"] in ("fric", "h") else "voiced" if c.get("v") else "stop") for k, c in CON.items()})
+    L = tongue(lang); return {k: L[k] for k in ("vowels", "carry", "soft", "kind")}
