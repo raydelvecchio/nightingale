@@ -1,9 +1,13 @@
-"""The neural singer: performs the same scores as vocal.py, but the sound comes from a model trained on real singers (DiffSinger voicebanks, run with onnxruntime).
-neural.py write scores/NAME.txt [--voice V] [--align] [--again] [key=value ...] | serve [MINUTES] | try "words" [VOICE] [NOTE] [key=value ...] | timing FILE.wav SCORE [SOUND] | voices | range [VOICE ...] | judge SET
+"""The neural singer: sings scores in vocal.py's format, and the sound comes from models trained on real singers (DiffSinger voicebanks, run with ONNX Runtime).
+neural.py write scores/NAME.txt [--voice V] [--align] [--again] [key=value ...] | serve [MINUTES] | fetch VOICE ... | voices | flat | try "words" [VOICE] [NOTE] [key=value ...] | timing FILE.wav SCORE [SOUND] | range [VOICE ...] | judge SET
 The score decides every word, note and start time. The model decides what a singer would: how long each consonant is, how the pitch moves between notes, vibrato, breath, loudness and tone.
-Voices live in models/svs/voices/NAME/ (an unpacked OpenUtau DiffSinger voicebank). A voice is NAME, NAME/COLOUR, or a blend NAME/soft:0.6+power:0.4.
+Voices live in models/svs/voices/NAME/ (an unpacked OpenUtau DiffSinger voicebank). A voice is NAME, NAME/COLOUR, or a blend NAME/soft:0.6+power:0.4. A voice this file knows a public source for
+(KNOWN) is downloaded the first time it is asked for: `write` and `fetch` print one line saying which voice, how big and from where.
+`write` is sung by bin/sing when that is built: engine/sing.c, this same singer in C, with the ONNX Runtime C library that setup.sh puts in models/ort. It writes the same files to the last byte,
+starts in a fraction of the time and prints the same lines. This file stays the reference, and sings what bin/sing hands back: tight=1, --align, a voice taken from a recording, a voice whose files
+changed since `flat` last wrote them down. NEURAL_C=0 keeps bin/sing out of it.
 Fast by design: `write` sings each phrase once, keeps every sung phrase under a hash of all that decides its sound (.cache/sung) and never sings the same phrase twice, so changing one line of a
-score sings that line only. `serve` keeps a singer loaded on this computer (127.0.0.1); `write` hands its job to it when one is up and sings in its own process when not. One line is printed per
+score sings that line only. `serve` keeps a singer loaded on this computer (127.0.0.1; bin/sing when it is built); `write` hands its job to it when one is up and sings in its own process when not. One line is printed per
 sound with the seconds it took and what was reused. NEURAL_THREADS=n holds every model to n processor threads; NEURAL_GPU=0 keeps the sound stage off the graphics chip; --again (or NEURAL_KEEP=0) sings everything again.
 
 Controls (after a take's own words in a score comment `# neural BODY = VOICE key=value ...`, or on the command line for every take):
@@ -51,9 +55,28 @@ def loaded(argv):
     return None
 
 
-if __name__ == "__main__" and sys.argv[1:2] == ["write"] and os.environ.get("NEURAL_LOADED", "1") != "0":  # NEURAL_LOADED=0: sing in this process even when a singer is up
-    _st = loaded(sys.argv[1:])
-    if _st is not None: sys.exit(_st)
+CC = "cc -O3 -ffast-math -mcpu=native -pthread -ffp-contract=off engine/sing.c -o bin/sing.new -lm -Imodels/ort/include models/ort/lib/libonnxruntime.1.32.0.dylib -Wl,-rpath,@executable_path/../models/ort/lib"
+
+
+def csing():
+    """bin/sing, this singer in C (engine/sing.c), built when it is missing or older than its source: the renderer's compiler line, the ONNX Runtime C library, and -ffp-contract=off so that its
+    arithmetic rounds exactly as numpy's does. None when it is not to be used: NEURAL_C=0, no source, no library in models/ort (setup.sh fetches it), or a build that failed for this source."""
+    import subprocess
+    b, src, bad = f"{ROOT}/bin/sing", f"{ROOT}/engine/sing.c", f"{ROOT}/bin/sing.failed"
+    if os.environ.get("NEURAL_C", "1") == "0" or not os.path.exists(src) or not os.path.exists(f"{ROOT}/models/ort/lib/libonnxruntime.1.32.0.dylib"): return None
+    if not os.path.exists(b) or os.path.getmtime(b) < os.path.getmtime(src):
+        if os.path.exists(bad) and os.path.getmtime(bad) >= os.path.getmtime(src): return None
+        os.makedirs(f"{ROOT}/bin", exist_ok=True); r = subprocess.run(CC.split(), cwd=ROOT, capture_output=True, text=True)
+        if r.returncode: open(bad, "w").write(r.stderr); print(f"  (bin/sing did not build, tools/neural.py sings: {(r.stderr.strip().splitlines() or ['no message'])[0]})", file=sys.stderr); return None
+        os.replace(f"{ROOT}/bin/sing.new", b)
+    return b
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["write"]:  # the quick ways first, before anything heavy is loaded: a singer that is up (NEURAL_LOADED=0: never), then bin/sing (NEURAL_C=0: never)
+    import subprocess
+    _b = csing(); _st = loaded(sys.argv[1:]) if os.environ.get("NEURAL_LOADED", "1") != "0" else None
+    if _st is None and _b: _st = subprocess.run([_b, *sys.argv[1:]]).returncode
+    if _st in (0, 1): sys.exit(_st)  # sung, or the score is wrong. Anything else (3: bin/sing asks for this file; a crash): this file sings
 THREADS = int(os.environ.get("NEURAL_THREADS", 0))  # processor threads for every model; 0: each model's own number (EACH)
 EACH = dict(pitch=4, variance=4, acoustic=4, model=4)  # threads per model when NEURAL_THREADS does not say: with 4 a phrase takes half the time it takes with 2 and the samples are the same to the last bit; 6 gains 15% more and 8 nothing (research/voice/notes/fast.md)
 GPU = os.environ.get("NEURAL_GPU", "")  # the sound stage (vocoder) on the graphics chip through CoreML: "1" always, "0" never, unset: only in a singer that stays loaded (setting it up costs 2 s once, then it is 4 to 8 times faster; the samples differ 64 dB under the voice)
@@ -81,6 +104,20 @@ PREFER = dict(female=["azure", "leona"], male=["tiger", "canary"])
 ACCENT = dict(tiger="English singer", canary="English singer", triton="English singer", leona="English singer", azure="English and Japanese", chiaki="Japanese and Chinese first: English with an accent",
               apollo="Brazilian singer, Portuguese first: English with an accent; no pitch model of its own", nishiren="English and Japanese", liee="Filipino singer: English, Tagalog and seven more recorded")
 LEND = dict(apollo="tiger")  # a bank that ships no pitch model sings with this voice's pitch movement (plain notes measured as machine pitch); any other such bank borrows the first preferred voice installed
+# Where each known voice is published, free and without an account (checked 12-28): who sings, the address, its size in bytes and SHA-256, the folder inside the archive that is the voice ("" for
+# all of it), and the maker's page. A voice's own folder carries its maker's terms of use.
+KNOWN = dict(
+    azure=("a woman", "https://github.com/agentasteriski/azurecobaltsynth/releases/download/DS_v0.4.28/AC_beta_0.4.28.zip", 501887540, "72e9b63aa9cffb36764eb79d28fdd90bde6dc787a2d72a803d8858b0d25db29a", "", "github.com/agentasteriski/azurecobaltsynth"),
+    tiger=("a man", "https://github.com/spicytigermeat/tiger_diffsinger/releases/download/v106/TIGER_DS_v106_PACK.zip", 555302285, "b19d498f46f05f58f049ec2ec0ee2b569a01a4fbda41667922d7c773f1196c19", "", "github.com/spicytigermeat/tiger_diffsinger"),
+    leona=("a woman", "https://github.com/lottev1991/LotteV-Voicebank-Update-Repo/releases/download/v0.0.1b-leona/LEONA.-Ubasti-.AI.for.DiffSinger.BETA.zip", 535539404, "29cf0dd46164c7e71785af1cccad5bef2dea3d4a8003fe751f342aa652ff6446", "", "github.com/lottev1991/LotteV-Voicebank-Update-Repo"),
+    canary=("a man", "https://github.com/spicytigermeat/canary_diffsinger/releases/download/v106/Canary_DS_v106_PACK.zip", 545141676, "92390f434691c00d10f5df9cbef2651477edfc33b43f7c21117d6a282104717d", "", "github.com/spicytigermeat/canary_diffsinger"),
+    triton=("a man", "https://github.com/spicytigermeat/triton_diffsinger/releases/download/v106/TRITON_DS_v106_PACK.zip", 543327944, "b8cdccd261938647f947563ab44be59008d0491914b03199f55fd48d54fd690c", "", "github.com/spicytigermeat/triton_diffsinger"),
+    chiaki=("a singer of several languages", "https://github.com/chiakich/OpenUtau-chiaki/releases/download/v1.4.0/OpenUtau-Chiaki-cli-linux-arm64.tar.gz", 565366993, "c28d08fef0993da3f0e790a7b3f73eb152d310f57e8d4ad24ac8ca391acab1de", "Singers/Chiaki", "github.com/chiakich/OpenUtau-chiaki"),
+    apollo=("a man, a Brazilian baritone", "https://drive.usercontent.google.com/download?id=1KO7ysNMRjZ56Puso0iLUlbGiMQKiTE-a&export=download&confirm=t", 287496124, "42490ac887f9d0a85bc43f152431ca3c921c4b763559aca2ec29acbe1fe3fadd", "", "sites.google.com/view/cabaretike/downloads/apollo-diffsinger (the file 'Apollo DS 1.0 (TENSION).zip')"),
+    nishiren=("a woman, a contralto", "https://github.com/Gardanana/Nishiren-AI-Diffsinger/releases/download/v2.1/Nishiren.Diffsinger.v2.1.Legacy.zip", 625060833, "4a78a1b8b07a656adade5341e81f771b2faa7249f238bc98eee6a97c65e7052d", "", "github.com/Gardanana/Nishiren-AI-Diffsinger"),
+    liee=("a woman, a husky alto", "https://github.com/julieraptor/DIFFSINGER-LIEE-Immortal-Idol/releases/download/MM2.8/Diffsinger.LIEE.Immortal.Idol.MM.2.8.JubiLIEE.2025.1.1.zip", 609269753, "d9fd90e61186f6397c148e3817832bd547d1f13b2ba7ba3d812efe020328fa12", "", "github.com/julieraptor/DIFFSINGER-LIEE-Immortal-Idol"))
+SHARED = dict(azure=("vocoders/pc_nsf_hifigan_44.1k_hop512_128bin_2025.02", "https://github.com/openvpi/vocoders/releases/download/pc-nsf-hifigan-44.1k-hop512-128bin-2025.02/pc_nsf_hifigan_44.1k_hop512_128bin_2025.02.oudep",
+                     52760610, "ba7d43142d41f6900c8264b5662ca7125a50feb8760bb8b9615c61a8f5e6902e", "github.com/openvpi/vocoders"))  # a sound stage a voice needs and does not ship
 GENDER = dict(azure=1.)  # how far `gender` may go: azure takes all of it, the others turn to noise beyond a little (tiger at 0.35), so they are held to 0.15
 CHARACTER = dict(ana={}, leo={}, nox=dict(gender=.35), wisp=dict(breath=5., tension=-.4, energy=-2.), belt=dict(tension=.5, energy=3.))
 ort.set_default_logger_severity(3)
@@ -190,7 +227,8 @@ _banks = {}
 def bank(name):
     if name not in _banks:
         b = banks()
-        if name not in b: raise ValueError(f"no voice '{name}'. Voices: {', '.join(b) or 'none installed in models/svs/voices'}")
+        if name not in b and name in KNOWN: fetch(name); b = banks()
+        if name not in b: raise ValueError(f"no voice '{name}'. Voices: {', '.join(b) or 'none installed in models/svs/voices'}" + (f". These are fetched when asked for: {', '.join(k for k in KNOWN if k not in b)}" if set(KNOWN) - set(b) else ""))
         _banks[name] = Bank(name, b[name])
     return _banks[name]
 
@@ -209,7 +247,7 @@ def cast(body, own=None):
     """The voice and controls for one of vocal.py's bodies: women's bodies get a woman's voice, men's a man's, and the body's character (airy, belted, deep) is passed on."""
     have = banks(); V = {**BODY, **BODIES.get(body, {}), **(own or {})}; sex = "female" if V["mouth"] > 1.08 else "male"
     nm = next((v for v in PREFER[sex] if v in have), None) or next((v for v in PREFER["male" if sex == "female" else "female"] if v in have), None) or next(iter(have), None)
-    if nm is None: raise ValueError("no voices are installed in models/svs/voices")
+    if nm is None: nm = PREFER[sex][0]  # nothing is installed yet: the usual voice for this body, fetched when it is first sung
     c = dict(CHARACTER.get(body, {}))
     if body not in CHARACTER: c = dict(breath=round((V["breath"] - .3) * 8, 1), tension=round((.58 - V["open"]) * 3, 2), gender=round((1.0 if sex == "male" else 1.17) - V["mouth"], 2) * 3)
     return nm, c
@@ -685,6 +723,8 @@ def serve(idle=20.):
     """Stay up with the voices loaded and take `write` jobs, one at a time and only from this computer (127.0.0.1): a render then pays no start-up and no loading. `write` finds this singer
     through .cache/singer and hands its job over. Ends by itself after `idle` minutes without a job; a `write` that finds it was started from older files tells it to stop."""
     import socket, contextlib
+    b = csing()
+    if b: sys.stdout.flush(); os.execv(b, [b, "serve", f"{idle:g}"])  # the C singer stays loaded instead: the same jobs, the same answers; what it cannot sing comes back to this file, one job at a time
     global GPU, WHO; GPU = GPU or "1"; WHO = "the loaded singer (tools/neural.py)"; made = "".join(f"\n{f}\t{os.stat(f'{ROOT}/{f}').st_mtime_ns}" for f in ("tools/neural.py", "tools/vocal.py", "tools/phones.py"))
     s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", 0)); s.listen(8); s.settimeout(idle * 60); port = s.getsockname()[1]
     os.makedirs(os.path.dirname(UP), exist_ok=True); open(UP, "w").write(f"{port}{made}"); print(f"the singer is up on 127.0.0.1:{port}: `neural.py write` sings here from now on. It ends after {idle:g} minutes without a job", flush=True)
@@ -709,6 +749,50 @@ def serve(idle=20.):
             except OSError: pass  # whoever asked went away
     finally:
         if os.path.exists(UP) and open(UP).read().split("\n")[0] == str(port): os.remove(UP)
+
+
+def fetch(name):
+    """Bring a known voice to this computer from where its maker publishes it (KNOWN): one line says what is downloaded and how big it is, the download is checked against the size and SHA-256
+    it was published with, and it is unpacked into models/svs/voices/NAME. `write` calls this for a known voice that is not here yet."""
+    import hashlib, shutil, subprocess, tarfile, time, zipfile
+    if name not in KNOWN: raise ValueError(f"no known source for a voice called '{name}'. Known: {', '.join(KNOWN)}. Any other OpenUtau DiffSinger voice sings once it is unpacked into models/svs/voices/NAME/")
+    who, url, size, sha, inner, page = KNOWN[name]; t0 = time.time(); todo = []
+    if name not in banks(): todo.append((f"voices/{name}", url, size, sha, inner, page, f"the voice {name} ({who})"))
+    if name in SHARED and not os.path.exists(f"{SVS}/{SHARED[name][0]}/vocoder.yaml"): todo.append((*SHARED[name][:4], "", SHARED[name][4], f"the sound stage {name} sings through"))
+    for to, url, size, sha, inner, page, what in todo:
+        to = f"{SVS}/{to}"; arc = f"{SVS}/dl/{os.path.basename(to)}.download"; tmp = f"{to}.{os.getpid()}"; os.makedirs(f"{SVS}/dl", exist_ok=True)
+        if os.path.isdir(to) and os.listdir(to): raise ValueError(f"{os.path.relpath(to, ROOT)} is there but holds no voice: move it away and ask again")
+        hand = f"No account is needed: get it by hand from {page}, unpack it into {os.path.relpath(to, ROOT)}/ and ask again"
+        print(f"fetching {what}: {size / 1e6:.0f} MB from {page.split(' ')[0]}, once. It is kept in {os.path.relpath(to, ROOT)}", flush=True)
+        if not (os.path.exists(arc) and os.path.getsize(arc) == size):
+            r = subprocess.run(["curl", "-L", "--fail", "--silent", "--show-error", "--retry", "3", "-C", "-", "-o", arc, url], capture_output=True, text=True)
+            if r.returncode or not os.path.exists(arc) or os.path.getsize(arc) != size:
+                why = (r.stderr.strip().splitlines() or [f"{os.path.getsize(arc) if os.path.exists(arc) else 0} bytes came, not {size}"])[-1]
+                if os.path.exists(arc) and os.path.getsize(arc) > size or not r.returncode: os.remove(arc)  # not the published file; a part of it stays, and the next try goes on from there
+                raise ValueError(f"{what} could not be downloaded ({why}). {hand}")
+        h = hashlib.sha256()
+        with open(arc, "rb") as f:
+            for part in iter(lambda: f.read(1 << 22), b""): h.update(part)
+        if h.hexdigest() != sha: os.remove(arc); raise ValueError(f"{what}: the download is not the file that was published (its checksum differs), so it was thrown away. {hand}")
+        shutil.rmtree(tmp, ignore_errors=True); os.makedirs(tmp); safe = lambda n: not n.startswith(("/", "\\")) and ".." not in n.replace("\\", "/").split("/")
+        if zipfile.is_zipfile(arc):
+            with zipfile.ZipFile(arc) as z: z.extractall(tmp, [m for m in z.namelist() if safe(m) and (not inner or m.startswith(inner + "/"))])
+        else:
+            with tarfile.open(arc) as t: t.extractall(tmp, [m for m in t.getmembers() if safe(m.name) and (m.isfile() or m.isdir()) and (not inner or m.name.lstrip("./").startswith(inner + "/"))], filter="data")
+        if os.path.isdir(to): os.rmdir(to)
+        os.replace(os.path.join(tmp, inner) if inner else tmp, to); shutil.rmtree(tmp, ignore_errors=True); os.remove(arc)
+    if name not in banks(): raise ValueError(f"{name} was unpacked into models/svs/voices/{name} but no voice was found in it")
+    if todo: flat([name]); print(f"{name} is here ({time.time() - t0:.0f} s)", flush=True)
+
+
+def stale():
+    """The installed voices whose flat file for bin/sing (sing.txt) is missing or was written from files that have changed since."""
+    out = []
+    for nm in banks():
+        try: ok = all(os.path.getsize(f"{SVS}/{f}") == int(z) and os.stat(f"{SVS}/{f}").st_mtime_ns == int(t) if int(z) >= 0 else not os.path.exists(f"{SVS}/{f}") for f, z, t in (l.rstrip("\n").split("\t")[1:4] for l in open(f"{SVS}/voices/{nm}/sing.txt") if l.startswith("file\t")))
+        except (OSError, ValueError): ok = False
+        if not ok: out.append(nm)
+    return out
 
 
 def flat(names=None):
@@ -739,7 +823,7 @@ def flat(names=None):
             if any("\t" in str(x) or "\n" in str(x) for l in L for x in l): raise ValueError("a file name with a tab in it")
         except (ValueError, KeyError, OSError) as e:
             if os.path.exists(f"{top}/sing.txt"): os.remove(f"{top}/sing.txt")
-            print(f"  {nm}: bin/sing cannot sing it ({e}); tools/neural.py does"); continue
+            print(f"  {nm}: bin/sing cannot sing it ({e}); tools/neural.py does", file=sys.stderr); continue
         tmp = f"{top}/sing.txt.{os.getpid()}"; open(tmp, "w").write("".join("\t".join(str(x) for x in l) + "\n" for l in L)); os.replace(tmp, f"{top}/sing.txt"); out.append(nm)
     return out
 
@@ -805,6 +889,7 @@ def voices():
         en += f" ({ACCENT[nm]})" if nm in ACCENT else ""; en += f"; languages: {' '.join(lg)}"
         r = span(nm); print(f"{nm}: {en}; " + (f"comfortable {NOTE(r[0])} to {NOTE(r[1])}; " if r else "range not measured (neural.py range " + nm + "); ") + f"colours: {', '.join(b.colours) or 'one'}; models: {', '.join(has)}; controls: gender{', ' if ctl else ''}{', '.join(ctl)}")
     print("bodies: " + ", ".join(f"{k} -> {cast(k)[0]}" for k in BODIES))
+    if set(KNOWN) - set(banks()): print("not here yet, fetched the first time they are asked for (or: neural.py fetch NAME): " + ", ".join(f"{k} ({KNOWN[k][0]}, {KNOWN[k][2] / 1e6:.0f} MB)" for k in KNOWN if k not in banks()))
 
 
 def main(a):
@@ -813,7 +898,12 @@ def main(a):
     if set(ctl) - set(CTL) - {"shift"}: raise ValueError(f"controls are: {', '.join(CTL)}")
     only = a.pop(a.index("--voice") + 1) if "--voice" in a else None; a = [x for x in a if x != "--voice"]; c = a[0] if a else ""
     al = "--align" in a; js = "--json" in a; ag = "--again" in a; a = [x for x in a if x not in ("--align", "--json", "--again")]; c = a[0] if a else ""
-    if c == "write": write(a[1], only, al, ag, **ctl)
+    if c == "write":
+        write(a[1], only, al, ag, **ctl)
+        if os.environ.get("NEURAL_C", "1") != "0" and os.path.exists(f"{ROOT}/engine/sing.c"): flat(stale())  # bin/sing handed this job back, perhaps for a voice it had no flat file of: it has one now
+    elif c == "fetch":
+        if not a[1:]: raise ValueError(f"fetch which voice? Known: {', '.join(KNOWN)}")
+        for v in a[1:]: fetch(v); print(f"{v}: in models/svs/voices/{v}")
     elif c == "serve": serve(float(a[1]) if len(a) > 1 else 20.)
     elif c == "flat": print("written for bin/sing: " + (", ".join(flat(a[1:] or None)) or "nothing"))
     elif c == "timing":
@@ -825,7 +915,7 @@ def main(a):
     elif c == "range":
         for v in a[1:] or list(banks()): r = span(v, True); print(f"{v}: comfortable {NOTE(r[0])} to {NOTE(r[1])}" if r else f"{v}: not known")
     elif c == "try": x = attempt(*a[1:4], out=f"{ROOT}/sounds/lab/neural-v1-1.wav", **ctl); h = heard(x); print(f"heard: {h} ({match(a[1], h):.0%})  sounds/lab/neural-v1-1.wav")
-    else: raise ValueError("neural.py write SCORE [--voice V] [--again] [key=value ...] | serve [MINUTES] | try \"words\" [VOICE] [NOTE] | timing FILE.wav SCORE [SOUND] [shift=S] [--json] | voices | range [VOICE ...] | judge SET")
+    else: raise ValueError("neural.py write SCORE [--voice V] [--again] [key=value ...] | serve [MINUTES] | fetch VOICE ... | flat | try \"words\" [VOICE] [NOTE] | timing FILE.wav SCORE [SOUND] [shift=S] [--json] | voices | range [VOICE ...] | judge SET")
 
 
 if __name__ == "__main__":
