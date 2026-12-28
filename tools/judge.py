@@ -1,5 +1,5 @@
 """The judge: can a machine tell this voice from a real singer? A discriminator trained on the real singers in singers/ against every version of the built voice.
-judge.py FILE.wav [...] | rank FILES | why FILE | train [EXTRA_SYNTH.wav ...] | calibrate | setup
+judge.py FILE.wav [...] | rank FILES | why FILE | train [EXTRA_SYNTH.wav ...] | auditions | calibrate | setup
 The score is "fools the judge": 100 x the chance, averaged over 1.5 s windows, that the judge takes the voice for one of the real singers. Real singers it never heard score high; a built voice scores near 0 until it is good.
 `train` renders fresh phrases with the current vocal.py and keeps every older render, so as the built voice improves the judge gets harder, never easier.
 `why` says what gives a file away: which kinds of measure, which bands and movement rates, and which seconds. Pretrained outside judges (see EXT) are printed alongside when their weights are on disk.
@@ -328,6 +328,36 @@ def agree(J):
     print(line + (f"; {new} rated since the judge was trained (run train to learn from them)" if new else ""))
     for st, e_, m, k, _ in sorted(rows, key=lambda r: -abs(r[0] - r[2]))[:3]:
         if abs(st - m) >= .75: print(f"  ! disagrees: {k}: the person {st:.0f}, the judge {m:.1f}" + (" (the judge is too kind)" if m > st else " (the judge is too harsh)"))
+    # the real test: verdicts written down before the person rated the take
+    fc = json.load(open(FORE)) if os.path.exists(FORE) else {}; fr = [(st, fc[k]["evidence"], fc[k]["stars"], k) for f, (st, k) in RT.items() if k in fc]
+    if len(fr) >= 3 and np.std([r[0] for r in fr]) > 0:
+        from scipy.stats import spearmanr
+        print(f"forecasts (written before the person rated the take): {len(fr)}; rank agreement {spearmanr([r[0] for r in fr], [r[1] for r in fr])[0]:+.2f}, off by {np.mean([abs(r[0] - r[2]) for r in fr]):.1f} stars on average")
+        for n in sorted(set(k for v in fc.values() for k in v) - {"stars", "score", "evidence", "judge", "at"}):
+            pr = [(st, fc[k][n]) for f, (st, k) in RT.items() if k in fc and n in fc[k]]
+            if len(pr) >= 3 and np.std([a for a, _ in pr]) > 0 and np.std([b for _, b in pr]) > 0: print(f"  outside judge {n}: rank agreement {spearmanr([a for a, _ in pr], [b for _, b in pr])[0]:+.2f} on {len(pr)}")
+    elif fr: print(f"forecasts (written before the person rated the take): {len(fr)} rated so far, too few to measure: " + ", ".join(f"{k}: the person {st:.0f}, forecast {m:.1f}" for st, _, m, k in fr))
+
+
+FORE = f"{ROOT}/research/voice/notes/judge-forecasts.json"
+
+
+def auditions(J):
+    """Score every take on the auditions page and print a table for the notes. The first verdict on a take the person has not rated yet is written down and never changed:
+    when they rate it, that forecast (not a later, wiser model) is what the judge is held to."""
+    fl = sorted(glob.glob(f"{ROOT}/auditions/*/*.wav")); RT = ratings(); E = ext(); fc = json.load(open(FORE)) if os.path.exists(FORE) else {}; rows = []
+    for f in fl:
+        k = os.path.relpath(f, f"{ROOT}/auditions")[:-4]; s, t, p, X = score(J, f); e = {n: fn(f) for n, (fn, _) in E.items()}
+        if k not in fc and f not in RT: fc[k] = dict(stars=round(stars(J, p), 2), score=round(s, 1), evidence=round(evidence(p), 2), judge=J.when, at=time.strftime("%Y-%m-%d %H:%M"), **{n: round(v, 3) for n, v in e.items()})
+        for n, v in e.items():  # an outside judge installed later adds its forecast only while the take is still unrated
+            if k in fc and n not in fc[k] and f not in RT: fc[k][n] = round(v, 3)
+        rows.append((RT.get(f, (None,))[0], stars(J, p), s, 100 * J.told(X).mean(), 100 * J.inside(X).mean(), e, k))
+    if os.path.isdir(os.path.dirname(FORE)): json.dump(fc, open(FORE, "w"), indent=1, sort_keys=True)
+    rows.sort(key=lambda r: (-(r[0] or 0), -r[1])); en = list(E)
+    print(f"judge trained {J.when}; {len(rows)} takes, {sum(r[0] is not None for r in rows)} rated\n\n| take | person | judge 1-5 | fools the judge 0-100 | not told from built | inside real range |" + "".join(f" {n} |" for n in en) + "\n|---|---|---|---|---|---|" + "---|" * len(en))
+    for h, m, s, a, b, e, k in rows: print(f"| {k} | {'%.0f' % h if h else ''} | {m:.1f} | {s:.0f} | {a:.0f} | {b:.0f} |" + "".join(f" {e[n]:.2f} |" for n in en))
+    if E: print("\nreal singers on the outside judges: " + "; ".join(f"{n} {c['real'][0]:.2f} to {c['real'][1]:.2f}" + (f" (agreement with the person {c['rho']:+.2f})" if c.get("rho") is not None else "") for n, (_, c) in E.items() if c))
+    print(); agree(J)
 
 
 def short(path):
@@ -422,5 +452,6 @@ if __name__ == "__main__":
     elif a[0] == "train": train(a[1:])
     elif a[0] == "why": [why(judge(), f) for f in a[1:]]
     elif a[0] == "calibrate": calibrate(judge())
+    elif a[0] == "auditions": auditions(judge())
     elif a[0] == "rank": show(judge(), a[1:], rank=True)
     else: show(judge(), a)

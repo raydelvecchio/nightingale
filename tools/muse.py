@@ -395,7 +395,7 @@ def contour(x):
 def agree(v, g):
     """How closely a voice follows a guide: share of the guide's sung time that the voice sings within half a semitone of it (any octave), the typical error in cents, and how late it is."""
     a, b = contour(v), contour(g); n = min(len(a), len(b)); a, b = a[:n], b[:n]; m = np.isfinite(a) & np.isfinite(b)
-    ea, eb = (np.sqrt(np.convolve(z[:n * 441].mean(1) ** 2, np.ones(441) / 441, "same"))[::441][:n] for z in (v, g)); ea, eb = ea - ea.mean(), eb - eb.mean()
+    ea, eb = (np.sqrt(np.convolve(np.pad(z.mean(1), (0, max(0, n * 441 - len(z))))[:n * 441] ** 2, np.ones(441) / 441, "same"))[::441][:n] for z in (v, g)); ea, eb = ea - ea.mean(), eb - eb.mean()
     lags = range(-30, 31); c = [float(np.sum(ea[max(0, l):n + min(0, l)] * eb[max(0, -l):n - max(0, l)])) for l in lags]; lag = lags[int(np.argmax(c))] * 10
     if m.sum() < 20: return dict(notes=0., cents=None, octave=0, sung=float(m.sum() / max(1, np.isfinite(b).sum())), late_ms=lag)
     d = a[m] - b[m]; o = round(float(np.median(d)) / 12); d = d - 12 * o
@@ -407,9 +407,10 @@ def guide_of(src, a):
     if not src.endswith(".txt"):
         if not a.lyrics: raise ValueError("a recording as guide needs its words")
         return read(src), a.bpm, a.key, [l.strip() for l in re.split(r"[/\n]", a.lyrics) if l.strip()], os.path.splitext(os.path.basename(src))[0]
-    r = subprocess.run([f"{ROOT}/.venv/bin/python", f"{ROOT}/tools/vocal.py", "write", src], capture_output=True, text=True, cwd=ROOT)
-    if r.returncode: raise ValueError(r.stderr.strip())
     st = os.path.splitext(os.path.basename(src))[0]; bpm, key, snd, lines = 120., "A minor", None, []
+    if not glob.glob(f"{ROOT}/sounds/{st}/*-v1-1.wav"):  # not sung yet: the built voice sings it (a score already sung by any singer is used as it is)
+        r = subprocess.run([f"{ROOT}/.venv/bin/python", f"{ROOT}/tools/vocal.py", "write", src], capture_output=True, text=True, cwd=ROOT)
+        if r.returncode: raise ValueError(r.stderr.strip())
     for l in open(src):
         w = re.sub(r"(^|\s)#.*", "", l).split()
         if not w: continue

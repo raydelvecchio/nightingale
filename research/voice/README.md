@@ -15,7 +15,7 @@ The rule for every entry: a person's ears outrank every score.
 | 5 | A judge that is trained to tell real from built (`tools/judge.py`) | in progress | | score = how often it is fooled, on singers it has never heard; retrained on every new render so it only gets harder |
 | 6 | Measured mouth shapes in place of hand-set ones (`tools/voicebox.py`, `tools/mimic.py`) | in progress | | |
 | 7 | Neural singer driven by our score (`tools/neural.py`): DiffSinger voices, SoulX-Singer | works, more voices arriving | "neural singer is better". 3 of 5 for a community voice in its range, 1 of 5 on a line below its range | steerable by construction: on a 128 BPM hook the notes are typically 8 cents off, syllables start 10 to 34 ms early on average with 31 to 46 ms of spread, words 100% understood. A voice outside its range falls apart, so ranges must be checked |
-| 8 | Re-skin: the built voice as the performance, a model as the timbre; spectrogram pictures to sound (`tools/skin.py`) | in progress | a real singer passed only through the sound generator: 1 of 5 | that generator path is broken or wrong for the job. A control must pass before anything built on it is trusted |
+| 8 | Re-skin: the built voice as the performance, a model as the timbre; spectrogram pictures to sound (`tools/skin.py`) | in progress | the built voice passed only through the sound generator: 1 of 5 | a sound generator alone does not make the built voice human. Real singers pass through it unchanged by measurement, so the generator is not the weak part: the performance fed to it is |
 | 9 | Song models from lyrics and a style, vocal pulled out as a stem (`tools/muse.py`) | in progress | | |
 | 10 | Our own singing model, trained here on real singing (`tools/own.py`) | in progress | | |
 

@@ -368,6 +368,27 @@ def drawn(syl, body, seed, N, hop, lead):
     t = (np.arange(N) * hop - lead + ld) * vocal.SR; f = np.interp(t, np.arange(len(got["f0"])), got["f0"]); return 69 + 12 * np.log2(np.maximum(f, 20) / 440)
 
 
+def starts(x, when, thr=6., soft=3.):
+    """Where each vowel really begins in the audio x, against where the score put it: seconds late (+) or early (-) for each (time, length) in `when`, nan where it cannot be told.
+    The sound between 500 and 4000 Hz is where vowels are loud and m, n, l, closures and most hiss are not; a vowel has begun when that level comes within `thr` dB of the level it holds."""
+    from scipy.signal import stft
+    h = 110; f, t, Z = stft(x, SR, nperseg=660, noverlap=660 - h, window="hann", padded=False, boundary=None); t = t  # a frame every 2.5 ms, 15 ms wide
+    e = 10 * np.log10((np.abs(Z[(f >= 500) & (f <= 4000)]) ** 2).sum(0) + 1e-12); out = []
+    for T, d, *on in when:
+        th = soft if on and on[0] and on[0][-1] in ("L", "R", "W", "Y", "HH") else thr  # these are nearly vowels themselves: only the last few dB tell them apart
+        hold = e[(t > T + min(.05, .3 * d)) & (t < T + min(max(d * .9, .06), .25))]; k = np.flatnonzero((t > T - .16) & (t < T + .13))
+        if len(hold) < 3 or len(k) < 8: out.append(np.nan); continue
+        lvl = np.median(hold); w = e[k]; lo = int(np.argmin(w[:int(len(w) * .75)]))  # the quietest moment before the vowel
+        if w[lo] > lvl - th - 4: out.append(np.nan); continue  # the voice never stopped: two vowels run together, nothing to time
+        up = np.flatnonzero(w[lo:] >= lvl - th)
+        if not len(up): out.append(np.nan); continue
+        j = lo + up[0]; fr = (lvl - th - w[j - 1]) / (w[j] - w[j - 1] + 1e-9) if j > 0 else 0; out.append(t[k[j - 1]] + fr * (t[k[j]] - t[k[j - 1]]) - T + STARTS_BIAS if j > 0 else np.nan)
+    return np.array(out)
+
+
+STARTS_BIAS = 0.
+
+
 def polish(x):
     """Rumble out and a steady level, nothing else: the dynamics are the singer's."""
     x = sosfilt(butter(2, 70, "high", fs=SR, output="sos"), x); return x / (np.percentile(np.abs(x), 99.9) + 1e-9) * .5

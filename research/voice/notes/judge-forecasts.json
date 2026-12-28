@@ -1,0 +1,170 @@
+{
+ "neural-singer/diffsinger-azure-hold-me-close-tonight": {
+  "at": "2026-12-27 20:33",
+  "evidence": 0.7,
+  "judge": "2026-12-27 18:53",
+  "score": 64.0,
+  "stars": 2.64
+ },
+ "neural-singer/diffsinger-canary-life-is-but-a-dream": {
+  "at": "2026-12-27 20:33",
+  "evidence": -1.51,
+  "judge": "2026-12-27 18:53",
+  "score": 24.2,
+  "stars": 2.13
+ },
+ "neural-singer/diffsinger-chiaki-tiger-stack": {
+  "at": "2026-12-27 20:33",
+  "evidence": -1.16,
+  "judge": "2026-12-27 18:53",
+  "score": 30.5,
+  "stars": 2.15
+ },
+ "neural-singer/diffsinger-leona-hold-me-close-tonight": {
+  "at": "2026-12-27 20:33",
+  "evidence": -1.02,
+  "judge": "2026-12-27 18:53",
+  "score": 35.1,
+  "stars": 2.15
+ },
+ "neural-singer/diffsinger-tiger-hold-me-close-tonight": {
+  "at": "2026-12-27 20:33",
+  "evidence": 1.13,
+  "judge": "2026-12-27 18:53",
+  "score": 72.3,
+  "stars": 3.19
+ },
+ "neural-singer/diffsinger-tiger-life-is-but-a-dream": {
+  "at": "2026-12-27 20:33",
+  "evidence": 1.13,
+  "judge": "2026-12-27 18:53",
+  "score": 72.0,
+  "stars": 3.18
+ },
+ "neural-singer/diffsinger-tiger-life-is-but-a-dream-2": {
+  "at": "2026-12-27 20:33",
+  "evidence": 1.24,
+  "judge": "2026-12-27 18:53",
+  "score": 73.5,
+  "stars": 3.32
+ },
+ "neural-singer/soulx-singer-f1": {
+  "at": "2026-12-27 20:33",
+  "evidence": -0.51,
+  "judge": "2026-12-27 18:53",
+  "score": 42.9,
+  "stars": 2.17
+ },
+ "neural-singer/soulx-singer-m1": {
+  "at": "2026-12-27 20:33",
+  "evidence": 0.1,
+  "judge": "2026-12-27 18:53",
+  "score": 53.1,
+  "stars": 2.23
+ },
+ "reskinned/seed-f1-solo": {
+  "at": "2026-12-27 20:33",
+  "evidence": 0.84,
+  "judge": "2026-12-27 18:53",
+  "score": 65.6,
+  "stars": 2.81
+ },
+ "reskinned/seed-f3-solo": {
+  "at": "2026-12-27 20:33",
+  "evidence": 1.76,
+  "judge": "2026-12-27 18:53",
+  "score": 78.1,
+  "stars": 3.98
+ },
+ "reskinned/seed-m1-low": {
+  "at": "2026-12-27 20:33",
+  "evidence": 2.62,
+  "judge": "2026-12-27 18:53",
+  "score": 90.1,
+  "stars": 4.48
+ },
+ "reskinned/seed-nsf-f1-solo": {
+  "at": "2026-12-27 20:33",
+  "evidence": -0.19,
+  "judge": "2026-12-27 18:53",
+  "score": 50.8,
+  "stars": 2.18
+ },
+ "reskinned/seed-nsf-m1-low": {
+  "at": "2026-12-27 20:33",
+  "evidence": 1.84,
+  "judge": "2026-12-27 18:53",
+  "score": 78.8,
+  "stars": 4.08
+ },
+ "song-model/ace-step-1-5-turbo-raw-output-female-a-cappella-prompt-t": {
+  "at": "2026-12-27 20:33",
+  "evidence": -3.66,
+  "judge": "2026-12-27 18:53",
+  "score": 16.3,
+  "stars": 1.8
+ },
+ "song-model/ace-step-1-5-turbo-raw-output-female-a-cappella-prompt-t-2": {
+  "at": "2026-12-27 20:33",
+  "evidence": -2.9,
+  "judge": "2026-12-27 18:53",
+  "score": 20.1,
+  "stars": 1.96
+ },
+ "steering/140-bpm-and-three-semitones-higher": {
+  "at": "2026-12-27 20:33",
+  "evidence": -1.01,
+  "judge": "2026-12-27 18:53",
+  "score": 30.7,
+  "stars": 2.15
+ },
+ "steering/a-man-an-octave-lower": {
+  "at": "2026-12-27 20:33",
+  "evidence": -0.13,
+  "judge": "2026-12-27 18:53",
+  "score": 48.3,
+  "stars": 2.19
+ },
+ "steering/belted": {
+  "at": "2026-12-27 20:33",
+  "evidence": -2.3,
+  "judge": "2026-12-27 18:53",
+  "score": 15.1,
+  "stars": 2.07
+ },
+ "steering/hook-with-a-click-on-every-beat-128-bpm": {
+  "at": "2026-12-27 20:33",
+  "evidence": -0.56,
+  "judge": "2026-12-27 18:53",
+  "score": 42.1,
+  "stars": 2.17
+ },
+ "steering/in-a-house-beat-at-128-bpm-two-melodies": {
+  "at": "2026-12-27 20:33",
+  "evidence": -2.73,
+  "judge": "2026-12-27 18:53",
+  "score": 8.4,
+  "stars": 1.99
+ },
+ "steering/same-words-a-different-melody": {
+  "at": "2026-12-27 20:33",
+  "evidence": -3.54,
+  "judge": "2026-12-27 18:53",
+  "score": 9.6,
+  "stars": 1.82
+ },
+ "steering/sung-soft-and-breathy": {
+  "at": "2026-12-27 20:33",
+  "evidence": -3.57,
+  "judge": "2026-12-27 18:53",
+  "score": 10.1,
+  "stars": 1.82
+ },
+ "steering/the-man-at-140-bpm": {
+  "at": "2026-12-27 20:33",
+  "evidence": 0.13,
+  "judge": "2026-12-27 18:53",
+  "score": 54.1,
+  "stars": 2.24
+ }
+}

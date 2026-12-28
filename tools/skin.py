@@ -59,6 +59,22 @@ def pitch(x, n=None):
     return f.astype("f4")
 
 
+def rmvpe():
+    if "rm" not in _m:
+        _m["rm"] = None
+        if os.path.exists(f"{CK}/rmvpe.pt"): seedvc_path(); from modules.rmvpe import RMVPE; _m["rm"] = RMVPE(f"{CK}/rmvpe.pt", is_half=False, device=DEV)
+    return _m["rm"]
+
+
+def note(x, n=None):
+    """The note curve handed to the models, per mel frame: RMVPE (steadier at note starts than pyin) when it is installed. `pitch` stays the independent measure."""
+    if rmvpe() is None: return pitch(x, n)
+    f = rmvpe().infer_from_audio(torch.from_numpy(librosa.resample(x, orig_sr=SR, target_sr=16000)), thred=0.03); n = n or len(x) // HOP
+    t = (np.arange(n) * HOP + HOP / 2) / SR * 100; i = np.clip(np.round(t).astype(int), 0, len(f) - 1); v = f > 0
+    if not v.any(): return np.zeros(n, "f4")
+    return np.where(f[i] > 0, np.exp(np.interp(t, np.flatnonzero(v), np.log(f[v]))), 0.).astype("f4")
+
+
 def fill(f):
     """Carry the note through the gaps, so a vocoder never sees a jump to zero inside a word."""
     v = f > 0
@@ -117,10 +133,7 @@ def seed_models():
         i = fe([w16[0].cpu().numpy()], return_tensors="pt", return_attention_mask=True, sampling_rate=16000)
         with torch.no_grad(): s = enc(i.input_features.to(DEV)).last_hidden_state.float()
         return s[:, :w16.size(-1) // 320 + 1]
-    rm = None
-    if os.path.exists(f"{CK}/rmvpe.pt") and not os.path.exists(f"{CK}/rmvpe.pt.parts"):
-        from modules.rmvpe import RMVPE; rm = RMVPE(f"{CK}/rmvpe.pt", is_half=False, device=DEV)
-    _m["seed"] = (model, semantic, camp, rm); return _m["seed"]
+    _m["seed"] = (model, semantic, camp, rmvpe()); return _m["seed"]
 
 
 def f0_100(w16, rm):
@@ -159,7 +172,7 @@ def seed(x, ref, steps=30, cfg=.7, shift=0., rnd=0, ref_s=12., voc="bigvgan"):
     f = r16[0] - r16[0].mean(); fb = torchaudio.compliance.kaldi.fbank(r16.cpu(), num_mel_bins=80, dither=0, sample_frequency=16000); style = camp((fb - fb.mean(0, keepdim=True))[None].to(DEV))
     F_ori = torch.from_numpy(f0_100(r16[0], rm)).to(DEV)[None]; F_alt = torch.from_numpy(f0_100(s16[0], rm)).to(DEV)[None]
     if shift: F_alt = torch.where(F_alt > 1, F_alt * 2 ** (shift / 12), F_alt)
-    fg = pitch(x, m1.size(2)) * 2 ** (shift / 12) if voc == "nsf" else None
+    fg = note(x, m1.size(2)) * 2 ** (shift / 12) if voc == "nsf" else None
     with torch.no_grad():
         cond = model.length_regulator(S_alt, ylens=torch.LongTensor([m1.size(2)]).to(DEV), n_quantizers=3, f0=F_alt)[0]
         prompt = model.length_regulator(S_ori, ylens=torch.LongTensor([m2.size(2)]).to(DEV), n_quantizers=3, f0=F_ori)[0]
@@ -202,7 +215,7 @@ def match(x, ref, shift=0., k=4, smooth=1.2):
 
 def tint(x, ref, shift=0.):
     """The control: the guide straight through the pitch-driven vocoder, each band moved to the reference singer's average level and spread. Words and delivery untouched."""
-    P = dict(fmin=40, fmax=16000); mg = mel(x, **P).numpy(); fg = pitch(x, mg.shape[1])
+    P = dict(fmin=40, fmax=16000); mg = mel(x, **P).numpy(); fg = note(x, mg.shape[1])
     if ref is not None:
         mr = mel(ref, **P).numpy(); fr = pitch(ref, mr.shape[1]); g, r = mg[:, fg > 0], mr[:, fr > 0]; live = mg.max(0) > mg.max() - 9
         mg[:, live] = (mg[:, live] - g.mean(1, keepdims=True)) / (g.std(1, keepdims=True) + 1e-6) * blur(r.std(1), 2)[:, None] + blur(r.mean(1), 1)[:, None]
@@ -220,6 +233,15 @@ def lag_ms(a, b, span=.12):
     return (i - L + d) * h / SR * 1000
 
 
+def timing(a, b, win=.6):
+    """Does it sit where the guide sits? The overall offset, and the worst offset of any 0.6 s stretch that has a note start in it (ms, + is late)."""
+    g = lag_ms(a, b); h = int(win * SR); n = min(len(a), len(b)); loc = []; ref = np.sqrt((a ** 2).mean())
+    for i in range(0, n - h, h // 2):
+        e = np.sqrt((a[i:i + h].reshape(-1, 441) ** 2).mean(1))
+        if e.max() > .5 * ref and e.min() < .25 * e.max(): loc.append(lag_ms(a[i:i + h], b[i:i + h], .05))
+    return dict(lag_ms=round(g, 1), worst_ms=round(max(loc, key=abs), 1) if loc else round(g, 1), typical_ms=round(float(np.median(np.abs(loc))), 1) if loc else abs(round(g, 1)))
+
+
 def render(guide, out, voice, method="seed", steps=30, cfg=.7, shift=0., rnd=0, quiet=False):
     x = load(guide); t0 = time.time()
     if method in ("seed", "seed-nsf"): y = seed(x, load(voice_path(voice)), steps, cfg, shift, rnd, voc="nsf" if method == "seed-nsf" else "bigvgan")
@@ -230,7 +252,8 @@ def render(guide, out, voice, method="seed", steps=30, cfg=.7, shift=0., rnd=0, 
     y = np.pad(y.astype("f8"), (0, max(0, len(x) - len(y))))[:len(x)]; d = lag_ms(x, y)
     if abs(d) > 1 and abs(d) < 100: s = int(round(d * SR / 1000)); y = np.r_[y[s:], np.zeros(s)] if s > 0 else np.r_[np.zeros(-s), y[:s]]  # pull it back onto the guide
     y *= np.sqrt((x ** 2).mean() / max((y ** 2).mean(), 1e-12)); save(out, y, len(x))
-    if not quiet: print(f"{out}: {method} {os.path.basename(voice_path(voice)) if voice else ''} {len(x) / SR:.1f}s in {time.time() - t0:.1f}s, was {d:+.1f} ms off the guide, now {lag_ms(x, y):+.1f} ms")
+    t = timing(x, y)
+    if not quiet: print(f"{out}: {method} {os.path.basename(voice_path(voice)) if voice else ''} {len(x) / SR:.1f}s in {time.time() - t0:.1f}s; timing against the guide: {t['lag_ms']:+.1f} ms overall (was {d:+.1f}), worst stretch {t['worst_ms']:+.1f} ms{'' if abs(t['worst_ms']) <= 10 else '  ! more than 10 ms off the grid'}")
     return y
 
 
@@ -250,7 +273,7 @@ def repo_py(code, *a):
 def check(guide, out, voice=None, words=None):
     """Everything measured about one result: timing, pitch, words, whose voice, and what the ear says."""
     x, y = load(guide), load(out); info = sf.info(out); r = dict(file=out, form=f"{info.channels}ch {info.samplerate} {info.subtype}", same_length=abs(info.frames - sf.info(guide).frames) <= 1 if sf.info(guide).samplerate == SR else None)
-    r["lag_ms"] = round(lag_ms(x, y), 1); r.update({k: round(v, 3) for k, v in cents(x, y).items()})
+    r.update(timing(x, y)); r.update({k: round(v, 3) for k, v in cents(x, y).items()})
     h = repo_py("import sys; sys.path.insert(0,'tools'); import soundfile as sf; from vocal import heard, match; x,_=sf.read(sys.argv[1]); h=heard(x.mean(1) if x.ndim>1 else x); print(h, '|', round(match(sys.argv[2], h),2) if sys.argv[2] else '')", out, words or "")
     r["heard"] = h
     if voice:

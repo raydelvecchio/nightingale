@@ -171,7 +171,8 @@ def embed(x, sr):
 
 # ---------------------------------------------------------------- words about a voice
 REG = ["bass", "baritone", "tenor", "alto", "mezzo", "soprano"]
-CENTRE = dict(speech=[88, 112, 145, 182, 215, 250], singing=[125, 170, 235, 320, 415, 520])  # median pitch (Hz) of each register: talking with some energy, and singing
+CENTRE = dict(speech=[88, 112, 145, 182, 215, 250], singing=[125, 170, 235, 320, 415, 520])  # median pitch (Hz) of each register, talking and singing
+CENTRE["lively"] = [round(math.sqrt(a * b)) for a, b in zip(CENTRE["speech"], CENTRE["singing"])]  # the half-sung delivery a designed voice is asked for sits between the two
 FEMALE = "woman female girl lady she her hers soprano mezzo alto contralto diva actress queen mother grandmother sister songstress".split()
 MALE = "man male boy guy he his him tenor baritone bass countertenor father grandfather brother king crooner".split()
 # word -> what it asks for, on the measured scales. bright: spectral tilt. breathy: weak harmonics, steep first harmonic. rough: weak harmonics without the steep first harmonic. power: flat tilt, pressed.
@@ -226,7 +227,7 @@ def traits(m, sex, norm=None):
     """A measured voice on the same scales the words use: each is how far it sits from the middle of real voices of that kind and sex, in spreads."""
     n = (norm or NORM)[m.get("kind", "speech")][sex if sex in ("female", "male") else ("female" if m["pitch"]["median_hz"] > (165 if m.get("kind") != "singing" else 262) else "male")]
     z = lambda v, k: float(np.clip((v - n[k][0]) / n[k][1], -3, 3)); t, h, s = z(m["brightness"]["tilt_db"], "tilt"), z(m["breathiness"]["hnr_db"], "hnr"), z(m["breathiness"]["h1h2_db"], "h1h2")
-    return dict(bright=t, breathy=(s - h) / 1.41, rough=(-h - s) / 1.41, power=(t - s) / 1.41, clear=h, nasal=z(m["nasality_db"], "nas") if m.get("nasality_db") is not None else 0.)
+    return dict(bright=t, breathy=(s - .5 * h - .5 * t) / 1.22, rough=(-h - s) / 1.41, power=(t - s) / 1.41, clear=h, nasal=z(m["nasality_db"], "nas") if m.get("nasality_db") is not None else 0.)
 
 def tone(m, sex):
     t = traits(m, sex); o = []
@@ -286,7 +287,8 @@ def keep(name, x, sr, info, m=None):
     if sr != SR: sf.write(f"{d}/ref.native.wav", x, sr, subtype="PCM_24")
     sf.write(f"{d}/ref.wav", np.clip(to(x, sr, SR), -1, 1), SR, subtype="PCM_24"); e = embed(x, sr)
     if e is not None: np.save(f"{d}/embed.npy", e)
-    sex = info.get("sex") or ("female" if m["pitch"]["median_hz"] > (165 if m["kind"] == "speech" else 262) else "male"); pos = place(m["pitch"]["median_hz"], m["kind"])
+    sex = info.get("sex") or ("female" if m["pitch"]["median_hz"] > (165 if m["kind"] == "speech" else 262) else "male"); m["delivery"] = "sung" if m["kind"] == "singing" else "lively" if info.get("lively") else "plain"
+    pos = place(m["pitch"]["median_hz"], "lively" if m["delivery"] == "lively" else m["kind"])
     v = dict(name=name, description=info.get("description", ""), sex=sex, sex_from="given" if info.get("sex") else "pitch", age=info.get("age"), lang=info.get("lang"), text=info.get("text"),
              register=regname(pos, sex), place=round(pos, 2), tone=tone(m, sex), made=info.get("made", {}), measured=m)
     if info.get("asked"): v["asked"] = info["asked"]
@@ -345,7 +347,7 @@ def fit(m, w, sex):
     """How well a measured take answers the description (higher is better), with the misses spelled out. Used to choose between takes and written into voice.json."""
     t = traits(m, sex); s = 0.; miss = []
     if w["reg"] is not None:
-        pos = place(m["pitch"]["median_hz"], m["kind"]); d = pos - w["reg"]; s -= 1.5 * max(0, abs(d) - .5)
+        pos = place(m["pitch"]["median_hz"], "lively"); d = pos - w["reg"]; s -= 1.5 * max(0, abs(d) - .5)
         if abs(d) > 1: miss.append(f"asked for {regname(w['reg'], sex)}, the pitch sits {'higher' if d > 0 else 'lower'}: median {m['pitch']['median']} is {regname(pos, sex)} territory")
     for k in ("bright", "breathy", "rough", "power"):
         if abs(w[k]) > .25:
@@ -376,7 +378,7 @@ def design(name, desc, n=6, lang="english", text=None, seed=0, heat=.9):
     if not text: raise SystemExit(f"no reference line for {lang}: give one with line=\"...\" ({', '.join(LINES)} have one)")
     say(f"designing '{name}': {desc}"); c, w, ins = takes(desc, n, lang, text, seed, heat); good = sorted((k for k in c if k["ok"]), key=lambda k: -k["score"])
     if not good: raise SystemExit("no take was clean enough to clone (see the lines above): try again with another seed=, or more takes with n=")
-    b = good[0]; v = keep(name, b["x"], b["sr"], dict(description=desc, sex=w["sex"], age=w["age"], lang=lang, text=text, kind="speech", asked={k: w[k] for k in w if w[k]} | dict(misses=b["miss"]),
+    b = good[0]; v = keep(name, b["x"], b["sr"], dict(description=desc, sex=w["sex"], age=w["age"], lang=lang, text=text, kind="speech", lively=True, asked={k: w[k] for k in w if w[k]} | dict(misses=b["miss"]),
                                                     made=dict(how="designed from the description", model=DESIGN, told=ins, seed=b["seed"], heat=heat, takes=len(c), clean_takes=len(good), heard=b["heard"], on=time.strftime("%Y-%m-%d"))), b["m"])
     say(line(v)); [say("  ! " + q) for q in b["miss"]]; return v
 
@@ -392,14 +394,14 @@ def audition(desc, n=4, lang="english", text=None, seed=None, heat=.95):
     for i, j in enumerate(pick_, 1):
         k = good[j]; sf.write(f"{d}/{i}.wav", np.clip(to(k["x"], k["sr"], SR), -1, 1), SR, subtype="PCM_24"); sf.write(f"{d}/{i}.native.wav", k["x"], k["sr"], subtype="PCM_24")
         json.dump(dict(description=desc, lang=lang, text=text, told=ins, seed=k["seed"], heat=heat, heard=k["heard"], miss=k["miss"], want=w), open(f"{d}/{i}.json", "w"), ensure_ascii=False)
-        p = k["m"]["pitch"]; sx = w["sex"] or ("female" if p["median_hz"] > 165 else "male"); say(f"  {i}: {regname(place(p['median_hz'], 'speech'), sx):10s} {p['median']} ({p['low']}-{p['high']})  {', '.join(tone(k['m'], sx)):24s} fit {k['score']:+.2f}  {d}/{i}.wav")
+        p = k["m"]["pitch"]; sx = w["sex"] or ("female" if p["median_hz"] > 165 else "male"); say(f"  {i}: {regname(place(p['median_hz'], 'lively'), sx):10s} {p['median']} ({p['low']}-{p['high']})  {', '.join(tone(k['m'], sx)):24s} fit {k['score']:+.2f}  {d}/{i}.wav")
     say(f"keep one with: cast.py keep {slug} NUMBER NAME"); return slug
 
 def keep_option(slug, i, name):
     d = f"{CAST}/_auditions/{slug}"
     if not os.path.exists(f"{d}/{i}.json"): raise SystemExit(f"no option {i} in {d}")
     j = json.load(open(f"{d}/{i}.json")); x, sr = load(f"{d}/{i}.native.wav"); w = j["want"]
-    v = keep(name, x, sr, dict(description=j["description"], sex=w["sex"], age=w["age"], lang=j["lang"], text=j["text"], kind="speech", asked={k: w[k] for k in w if w[k]} | dict(misses=j["miss"]),
+    v = keep(name, x, sr, dict(description=j["description"], sex=w["sex"], age=w["age"], lang=j["lang"], text=j["text"], kind="speech", lively=True, asked={k: w[k] for k in w if w[k]} | dict(misses=j["miss"]),
                                made=dict(how="designed from the description, chosen at an audition", model=DESIGN, told=j["told"], seed=j["seed"], heat=j["heat"], heard=j["heard"], on=time.strftime("%Y-%m-%d")))); say(line(v)); return v
 
 

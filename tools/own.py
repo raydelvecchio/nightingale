@@ -1,5 +1,5 @@
 """The studio's own singer: a singing model trained on this computer from recordings of real singers. It reads the same scores as vocal.py.
-own.py write scores/NAME.txt [--voice V] [--stage bank|net] [--out SET] | try "words" [VOICE] [NOTE] | voices | train [acoustic|pitch|all] [--steps N] | prep | setup | check FILE "words" NOTES
+own.py write scores/NAME.txt [--voice V] [--stage bank|net] [--out SET] | try "words" [VOICE] [NOTE] | voices | train [acoustic|pitch|all] [--steps N] | check SET | prep | setup
 
 What it is
   Nothing here is a hand-set formant. Three learned parts, all in models/own (never committed):
@@ -561,9 +561,9 @@ def timeline(syl, durs, lead=.45, tail=.4):
 # ---------------------------------------------------------------- voices
 VKEYS = dict(mix="", pitch="", breath=0., tension=0., energy=0., vibrato=1., tech="", oct=0., steps=24., like="")
 BUILTIN = dict(  # the names vocal.py scores already use, sung by learned singers; replaced by better ones as more singers are trained
-    ana="mix=EN-Alto-1:1", leo="mix=EN-Tenor-1:1", wisp="mix=EN-Alto-2:1 breath=1.5 tension=-1 tech=breathy", nox="mix=EN-Tenor-1:1 tension=-1 energy=-.5 oct=0", belt="mix=EN-Alto-2:1 tension=1.5 energy=1.5 tech=mix",
-    alto1="mix=EN-Alto-1:1", alto2="mix=EN-Alto-2:1", tenor="mix=EN-Tenor-1:1", duo="mix=EN-Alto-1:.5,EN-Alto-2:.5",
-    husky="mix=EN-Alto-1:.6,EN-Tenor-1:.4 breath=1.2 tension=-.5", bright="mix=EN-Tenor-1:1 tension=1.5 energy=.8", soft="mix=EN-Alto-2:1 breath=2 energy=-1 tension=-1 tech=breathy+falsetto",
+    ana="mix=EN-Alto-1:1", leo="mix=EN-Tenor-1|IT-Bass-2|DE-Tenor-1|ES-Bass-1|EN-Alto-1:1", wisp="mix=EN-Alto-2:1 breath=1.5 tension=-1 tech=breathy", nox="mix=IT-Bass-1|ES-Bass-1|EN-Tenor-1|EN-Alto-1:1 tension=-1 energy=-.5", belt="mix=EN-Alto-2:1 tension=1.5 energy=1.5 tech=mix",
+    alto1="mix=EN-Alto-1:1", alto2="mix=EN-Alto-2:1", tenor="mix=EN-Tenor-1|DE-Tenor-1|EN-Alto-1:1", duo="mix=EN-Alto-1:.5,EN-Alto-2:.5",
+    husky="mix=EN-Alto-1:.7,EN-Tenor-1|DE-Tenor-1|EN-Alto-2:.3 breath=1.2 tension=-.5", bright="mix=EN-Tenor-1|DE-Tenor-1|EN-Alto-2:1 tension=1.5 energy=.8", soft="mix=EN-Alto-2:1 breath=2 energy=-1 tension=-1 tech=breathy+falsetto",
 )
 
 
@@ -604,7 +604,7 @@ def _models():
 def spkvec(net, ck, mix):
     w = {}
     for part in mix.split(","):
-        nm, _, x = part.partition(":")
+        nm, _, x = part.partition(":"); nm = next((q for q in nm.split("|") if q in ck["spk"]), nm)
         if nm not in ck["spk"]: raise ValueError(f"the model has not learned a singer '{nm}'. Singers: {', '.join(ck['spk'])}")
         w[nm] = float(x or 1)
     tot = sum(w.values()); return sum(net.spk.weight[ck["spk"][nm]] * (x / tot) for nm, x in w.items())[None], max(w, key=w.get)
@@ -740,7 +740,7 @@ def write(path, force=None, stage="net", out=None):
             elif w[0].startswith("@"): S[cur]["lines"].append((float(w[0][1:]) * 60 / bpm, phrase(" ".join(w[1:]), bpm), " ".join(x.split(":")[0].strip("!?") for x in w[1:] if not x.startswith("_"))))
             else: raise ValueError("a line starts with @BEAT, take, sound, voice, body, bpm or key")
         except (ValueError, IndexError) as e: raise ValueError(f"{path} line {no}: {e}")
-    os.makedirs(f"{ROOT}/sounds/{st}", exist_ok=True); words = {}
+    os.makedirs(f"{ROOT}/sounds/{st}", exist_ok=True); words = {}; wrote = {}
     for f in os.listdir(f"{ROOT}/sounds/{st}"):
         if f.endswith(".wav"): os.remove(f"{ROOT}/sounds/{st}/{f}")
     for nm, d in S.items():
@@ -750,11 +750,24 @@ def write(path, force=None, stage="net", out=None):
             rng = np.random.default_rng(int(t["seed"]) * 77 + k)
             for j, (at, syl, _) in enumerate(d["lines"]):
                 sy = [dict(s, notes=[((degree(m, int(t["harm"]), key) if t["harm"] else m) + 12 * int(t["oct"]), dd) for m, dd in s["notes"]], t=s["t"] + (rng.normal() * t["loose"] / 1000 if k else 0)) for s in syl]
+                if k == 0: wrote.setdefault(nm, []).extend([at + s_["t"] + sum(d_ for _, d_ in s_["notes"][:q]), dd, m + 12 * t["v"]["oct"]] for s_ in sy for q, (m, dd) in enumerate(s_["notes"]))
                 x, lead = perform(sy, t["v"], int(t["seed"]) * 131 + j * 7 + k, stage=stage); x = polish(x) * 10 ** (t["gain"] / 20); i = int((at - lead + t["late"] / 1000) * SR)
                 if i < 0: x = x[-i:]; i = 0
                 x = x[:len(y) - i]; a = (t["pan"] + 1) * np.pi / 4; y[i:i + len(x), 0] += x * np.cos(a) * 1.414; y[i:i + len(x), 1] += x * np.sin(a) * 1.414
         y *= .8 / max(.8, np.abs(y).max()); sf.write(f"{ROOT}/sounds/{st}/{nm}-v1-1.wav", y, SR, subtype="PCM_24"); words[nm] = " ".join(t for _, _, t in d["lines"]); print(f"{st}/{nm}: {len(d['lines'])} lines, {len(d['takes']) or 1} takes, {L * bpm / 60:.1f} beats")
-    json.dump(words, open(f"{ROOT}/sounds/{st}/words.json", "w"))
+    json.dump(words, open(f"{ROOT}/sounds/{st}/words.json", "w")); json.dump(wrote, open(f"{ROOT}/sounds/{st}/notes.json", "w"))
+
+
+def check(st):
+    """For every sound of a set written by this file: the share of words speech-to-text gets back, and how far the sung pitch is from the written notes."""
+    W = json.load(open(f"{ROOT}/sounds/{st}/words.json")); N = json.load(open(f"{ROOT}/sounds/{st}/notes.json")); tot = []
+    for nm, t in W.items():
+        x, _ = sf.read(f"{ROOT}/sounds/{st}/{nm}-v1-1.wav"); x = x.mean(1); h = heard(x); r = match(t, h); f0 = pitch(x.astype("f4"), len(x) // HOP); stt = 69 + 12 * np.log2(np.maximum(f0, 1) / 440); e = []
+        for at, d, m in N[nm]:
+            a = int((at + .3 * d) * FPS); z = int((at + .9 * d) * FPS); v = stt[a:z][f0[a:z] > 0]
+            if len(v) > 2: e.append(abs(100 * (np.median(v) - m)))
+        tot.append(r); print(f"{nm}: words {r:.0%} (heard: {h}); pitch {np.median(e):.0f} cents off, {np.mean(np.array(e) < 50):.0%} of {len(e)} notes within 50")
+    print(f"words understood: {np.mean(tot):.0%}")
 
 
 # ---------------------------------------------------------------- checking: words by speech-to-text, pitch against the score
@@ -824,6 +837,7 @@ if __name__ == "__main__":
             M = _models(); ck = M.get("acoustic")
             for k, v in voices().items(): print(f"{k}: {v}")
             print("singers learned:", ", ".join(ck["spk"]) if ck else "none yet", "| acoustic step", ck["step"] if ck else 0, "| pitch step", M["pitch"]["step"] if "pitch" in M else 0)
+        elif c == "check": check(a[1])
         elif c == "prep": prep(int(opt("--workers", 8)))
         elif c == "train":
             w = a[1] if len(a) > 1 and not a[1].startswith("--") else "all"; n = int(opt("--steps", 20000))
