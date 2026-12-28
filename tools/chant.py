@@ -785,7 +785,7 @@ def hook(name, who, words, song, styles=("bored", "shout", "chant"), n=3, dial=.
     c = check(m["set"]); say(f"  checked in {time.time() - t1:.0f} s"); t1 = time.time(); wr = write or f"{m['set']}_{slug(os.path.splitext(os.path.basename(song))[0])}"
     q = subprocess.run([PY, f"{TOOLS}/steer.py", "place", m["score"], song, "--write", wr, "--short", "--level", str(level)], capture_output=True, text=True, cwd=ROOT)
     for l in (q.stdout + q.stderr).splitlines():
-        if l.strip() and "Warn" not in l and "pkg_res" not in l: say("  " + l.strip()[:300])
+        if l.strip() and "Warn" not in l and "pkg_res" not in l and "in the song '" not in l and not l.strip().startswith("voice "): say("  " + l.strip()[:300])   # steer's timing lines are for sung vowels: on speech its ruler is off by up to 130 ms, and weak syllables here are not pinned
     say(f"hook    build/{wr}/mix.wav (in the song, {time.time() - t1:.0f} s) and {os.path.relpath(m['wav'], ROOT)} (alone); {time.time() - t0:.0f} s in all. A guide vocal: the listener rated this kind of voice 2 to 3 of 5, so it marks where a hook goes and is replaced before a track is finished.")
     return dict(mix=f"{ROOT}/build/{wr}/mix.wav", **m, check=c)
 

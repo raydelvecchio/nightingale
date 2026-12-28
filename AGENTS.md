@@ -41,7 +41,8 @@ Nightingale is a toolkit you operate to produce electronic music with a person l
 | `tools/forge.py` | builds, varies and measures recipes |
 | `tools/sounds.py` | free recorded sounds and instruments, chopping, adding files |
 | `tools/voice.py`, `tools/people.py` | recordings: words, timing, cutting; finding real speakers |
-| `tools/sing.py`, `scores/` | voice files written word by word from real singers |
+| `tools/steer.py`, `tools/neural.py`, `tools/skin.py` | sung lines: `./nightingale sing` and the `sing` statement of a song. `steer.py` writes words to the song's tempo and key and has every changed line sung before a render, `neural.py` is the singer, `skin.py` re-records a take in a real singer's voice (`as=`) |
+| `tools/sing.py`, `scores/` | words cut from recordings of real singers into a sound set (no command any more); its `fetch` also brings the clips in `singers/` that `as=` uses |
 | `tools/vocal.py`, `tools/phones.py` | the score format for sung words and notes, and the phoneme tables, read by every singing engine |
 | `tools/throat.py` | the hand-built voice. Ended: rated 1 to 2 of 5 |
 | `tools/ear.py` | scores any vocal against ranges measured on real singers, and names what is wrong |

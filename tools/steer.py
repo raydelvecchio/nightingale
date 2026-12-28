@@ -1509,10 +1509,10 @@ SUNGV = "1"  # raise it when the same statement would come out sounding differen
 BARLEAD = 4  # beats of the sung file before beat 0: room for the breath and the consonants that open the line (the renderer plays them early)
 NVOICES = dict(azure=("woman", 50, 83, 64), leona=("woman", 54, 71, 62), tiger=("man", 46, 65, 52), canary=("man", 45, 65, 52))  # sex, lowest and highest comfortable note (`neural.py range`), the note a line sits best around
 NCTL = "gender breath tension energy voicing speed expr tune vib air life rate push tight key keep steps depth pitch".split()  # the neural singer's controls a line may set; tools/neural.py says what each does
-NTONE = [("soft gentle quiet tender sweet", dict(energy=-2, tension=-.3), ""), ("breathy airy whispery whispered whisper sultry sexy intimate", dict(breath=5, tension=-.4, energy=-2), ""),
-         ("belting belt belted powerful strong loud big shouting", dict(tension=.5, energy=3), ""), ("husky raspy smoky gravelly hoarse", dict(breath=3, tension=-.3), "more air and a softer press: this singer has no rasp of its own"),
+NTONE = [("soft gentle quiet tender sweet", dict(tension=-.4, breath=2), ""), ("breathy airy whispery whispered whisper sultry sexy intimate", dict(breath=5, tension=-.4), ""),
+         ("belting belt belted powerful strong loud big shouting", dict(tension=.5), ""), ("husky raspy smoky gravelly hoarse", dict(breath=3, tension=-.3), "more air and a softer press: this singer has no rasp of its own"),
          ("bright sharp young girlish boyish", dict(gender=-.3), "a smaller, brighter throat"), ("warm dark mellow smooth", dict(gender=.3), "a larger, darker throat"),
-         ("vibrato operatic", dict(vib=1.5), ""), ("straight deadpan flat", dict(vib=.3, life=.5), ""), ("lively energetic excited hype", dict(energy=1.5, life=1.3), ""), ("calm lazy relaxed chill", dict(energy=-1, life=.7), "")]
+         ("vibrato operatic", dict(vib=1.5), ""), ("straight deadpan flat", dict(vib=.3, life=.5), ""), ("lively energetic excited hype", dict(life=1.3), ""), ("calm lazy relaxed chill", dict(life=.7), "")]  # air and press as tools/neural.py sets them for its airy and belted characters; no installed voice has a loudness control
 REVOICE = dict(f1="a woman", f3="a woman", m1="a man", m3="a man")  # real singers a line can be re-recorded as (as=NAME): trained singers of VocalSet, from the sung clip in singers/NAME.wav. The person rated the re-recording 5 with f1 and m1, 4 with f3 and m3
 RV = ["seed-big", 30, .7, 0]  # the re-recording exactly as rated: Seed-VC through its own sound stage, 30 steps, guidance 0.7, seed 0 (tools/skin.py)
 
@@ -1535,7 +1535,7 @@ def ncast(who, voice=None):
         d = json.load(open(f)); lo, hi = d.get("low", lo), d.get("high", hi)
     if sex == vs: ok.append(f"{sex}: {nm}, a voice recorded by a {vs}")
     elif sex: no.append(f"{sex}: {nm} was recorded by a {vs}" + ("" if spec else f", and no {sex}'s voice is installed"))
-    V = {}; wide = nm == "azure"  # the one voice with controls for air, press and loudness; the others take a little throat size and nothing else
+    V = {}; wide = nm == "azure"  # the one voice with controls for air and press; the others take a little throat size and nothing else
     if reg < 0: V["gender"] = .15
     for vocab, add, how in NTONE:
         hit = has(vocab.split())

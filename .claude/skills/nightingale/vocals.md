@@ -1,8 +1,8 @@
 # Vocals
 
-**STRICT RULE: no voice may sound like AI.** Every voice is a real person, at the pitch and pace they performed it. This studio has no voice generator, and a render stops if a song asks for generated, tuned, stretched or shifted voices. Do not install one, and do not work around it. People hear a fake voice in half a second and it ruins everything around it.
+**STRICT RULE: no voice may sound like AI.** A voice in a track is a recording of a real person, at the pitch and pace they performed it, or a line sung by an engine the person rated 4 or more on the auditions page. A recording is never tuned, stretched or shifted, and a render stops if a song asks for that. Do not add another voice generator, and do not work around this. People hear a fake voice in half a second and it ruins everything around it.
 
-Best to worst: **their own voice**, **real singers** through `./nightingale sing`, **a real reader** from the people library, then nothing at all. No voice beats a doubtful voice.
+Best to worst: **their own voice**, **a real reader** from the people library, **a sung line** from `./nightingale sing` (a guide vocal: something to lay over the track, edit and judge the idea by), then nothing at all. No voice beats a doubtful voice.
 
 What made earlier voices sound fake, so nobody repeats it: text-to-speech of any kind, tuning onto exact notes, moving a hook around in pitch, echo throws on every word, stretching a line to fit a bar, and flat sentences read by someone who was not performing.
 
@@ -21,22 +21,32 @@ You cannot hear, and a voice can pass every measurement and still sound like a m
 - Keep a real recording in the `reference` group, so a 5 has something to be compared with.
 - Never tell them a take is human because it scored well. Say what was measured and ask them to listen.
 
-## Writing a voice file
+## A sung line in the track
 
-A score is a text file that says who sings which word on which beat. `./nightingale sing SCORE` cuts those words out of studio recordings of 20 professional singers (VocalSet, CC BY 4.0: note it in the song) and writes them as a sound set to play with a `kit` track. See [scores/dream.txt](../../../scores/dream.txt).
+When they give you words to hear in the track, one command does all of it on the current song:
 
-    bpm 144
-    sound life                            one file; the lines under it are layered into it
-    f1 life-dream @8                      singer f1, from "life" to "dream", with "dream" landing on beat 8
-    m3 life-dream @8 pan=0.6 gain=-6 late=-12
+    ./nightingale sing "my booty shake from the left to the right" --who "a woman" --name hook
 
-- `./nightingale sing who` lists the singers (f women, m men, `v` with vibrato); `sing who f1` gives every word with its note and length. `merrily3` is the third time a word is sung.
-- `@` is the beat where the vowel of the last word opens, because that is what the ear hears as "on the beat". Leave room before it for the words that lead in.
-- Options: `gain` dB, `pan` -1 to 1, `late` ms, `len` beats (shorter only), `fade` beats, `soft` 0-1 (darker), `back=1`, and `to=NOTE`, which refuses anything over one semitone.
-- **Write the song around the singer**, not the reverse. Choose the key from the notes they sang and the tempo from how long the phrase takes. The words in the library are in C major, so they fit A minor untouched.
-- **A choir** is six to ten people whose phrase takes the same time in `sing who`, 6 dB under one clear lead, spread out, each 5 to 20 ms off. Singers with different pace turn the words to mush.
-- **An instrument** made of voice: one word per note (`vc`, `ve`, `vg`) from one singer, played in a pattern. Every note was really sung, so it never sounds like a sampler. Look for the longest version of each note.
-- To check the words, run speech-to-text on the finished mix. If it cannot hear them, neither can a crowd.
+1. It writes the words as a line: a rhythm on the song's grid and notes in its key, answered by a varied repeat. `--once` leaves the repeat out, `--bars 2` is the length of one pass, `--feel chant` or `sung` chooses between one note with lifted stresses and a tune.
+2. It picks the singer from `--who`: a woman (azure) or a man (tiger), `low` or `high`, and for the woman also `soft`, `breathy`, `belting`, `bright`, `warm`. It prints what it honoured, what it only approximated and what it could not do. Tell the person the last two.
+3. It puts the line in front (its own track, `lead=1`, at `--level -9`) at the first drop, or `--at SECTION`, or `--bar N`.
+4. It sings, renders and plays from that bar, and prints the seconds of each step. A four-bar line takes about 10 seconds to sing; the rest of the wait is the render of the song.
+
+The line is now text in the song (the **sing** paragraph of GUIDE.md has every setting):
+
+    sing hook voice=azure | @0.5 my:A4:0.5 boo/ty:A4/F4:0.5/0.5 shake:F4:1 from:G4:0.5 ... @8.5 my:A4:0.5 ...
+    track hook vox lead=1 level=-9
+    pattern hook_drop1 hook hook .*255
+
+- **To change it, edit the text and render.** Another word, a note (`shake:G4:1`), a length, a start (`@1` instead of `@0.5`), a setting (`gender=0.2`, or `seed=2` for another performance of the same line). Only the line that changed is sung again. A render where no sung line changed costs nothing extra.
+- **Other words in the same place, same singer**: the command again with the same `--name`.
+- **Another place**: the same `--name` with `--at` or `--bar`. For a second place as well, write a second pattern by hand and name it in that section.
+- **Mix it like any track**: `level`, `rev`, `dly`, `hp`, `duck` on its track, changes in the section (`hook_drop1[from=9]`), `./nightingale mute hook`, `./nightingale solo hook`.
+- **A real singer's voice on it**: `--as f1` or `f3` (women), `m1` or `m3` (men) re-records the sung take in the voice of a trained singer, from a clip of them singing. The line plays at once in the singer's own voice and again about 35 seconds later re-recorded; after that it is kept and costs nothing. `--as off` takes it away. The person rated these re-recordings 4 and 5 one evening and gave one of the same files 2 the next morning, so play it and ask before relying on it.
+- **Check the words** as for any voice: speech-to-text on the sung line or the mix. If it cannot hear them, neither can a crowd.
+- It is a guide vocal. Their own voice or a real recording still comes first for a release, and the terms of the singing voice used have to be checked before a track with it goes out.
+
+The older way, words cut out of studio recordings of 20 singers (`tools/sing.py`, which made the `dream` sound set), has no command any more.
 
 ## Real people
 
