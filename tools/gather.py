@@ -71,8 +71,9 @@ TEXT_EXT = {'txt', 'md', 'lrc', 'rtf'}
 LANES = [          # 'SOURCE:TEXT' takes only that source's parts whose name holds TEXT (names: gather.py forecast)
     ('acapellas', 4, ['ccmixter']),
     ('tracks', 1, ['jamendo:voice tag', 'archive:tagged vocal', 'jamendo', 'archive']),
-    ('voices', 1, ['sets:NUS-48E', 'stems:voice of each song', 'sets:VocalSet', 'speech:first 20 minutes', 'sets:M4Singer: first',
-                   'packs', 'gtsinger-more:first 60', 'speech', 'stems', 'sets:M4Singer', 'gtsinger-more']),
+    # the fast host first (minutes each), then the slow speech mirrors, then depth
+    ('voices', 1, ['sets:NUS-48E', 'stems:voice of each song', 'sets:M4Singer: first', 'stems', 'gtsinger-more:first 60',
+                   'speech:first 20 minutes', 'packs', 'speech', 'sets:M4Singer', 'gtsinger-more']),
 ]
 MINE = ('ccmixter', 'packs', 'gtsinger-more', 'speech', 'sets', 'stems', 'jamendo', 'archive', 'fma', 'soundcloud')   # record files this tool owns
 
@@ -1504,7 +1505,9 @@ def sets_tasks(args):
 
     # VocalSet: 20 trained singers (9 men, 11 women), scales, arpeggios and song excerpts in 17 techniques
     page = 'https://huggingface.co/datasets/' + VOCALSET_REPO
-    for path, size, url in sorted(hf_files(VOCALSET_REPO)):
+    # ... but only when nobody holds it: the model's own record (data-record/vocalset.jsonl) lists it as fetched
+    held = os.path.exists(os.path.join(REC, 'vocalset.jsonl'))
+    for path, size, url in ([] if held else sorted(hf_files(VOCALSET_REPO))):
         if path.endswith('.parquet'):
             yield (url, 'sets vocalset %s' % path, (lambda url=url, path=path, page=page: vocalset_fetch(url, path, page)), size, 'VocalSet')
     # M4Singer: 20 Mandarin studio singers, a folder each; 30 clips of every singer first
@@ -2071,6 +2074,13 @@ def voices():
         except (TypeError, ValueError):
             secs = 0
         add('GTSinger, fetched by the model', sex, singer.split('-')[0].lower(), None, singer, secs)
+    for r in read_jsonl(os.path.join(REC, 'vocalset.jsonl')):         # the model agent's record, read only
+        m = re.search(r'/(female|male)(\d+)/', r.get('file') or '')
+        try:
+            secs = float(r.get('seconds') or 0)
+        except (TypeError, ValueError):
+            secs = 0
+        add('VocalSet, fetched by the model', m.group(1) if m else None, None, None, (m.group(1) + m.group(2)) if m else None, secs)
     seen = set()
     for name in MINE:
         for r in read_jsonl(os.path.join(REC, name + '.jsonl')):
@@ -2132,7 +2142,8 @@ MILESTONES = [
     ('Every house, dance and regional acapella of ccMixter (second and later ones of the same uploaders)', [('ccmixter', 'further acapellas: house')]),
     ('Every sung acapella of ccMixter in a compressed copy', [('ccmixter', 'further acapellas')]),
     ('Jamendo tracks with a voice tag in regional, house and dance styles', [('jamendo', 'voice tag')]),
-    ('True voice files of the MUSDB18-HQ songs; the NUS-48E and VocalSet singers', [('stems', 'voice of each song'), ('sets', 'NUS'), ('sets', 'VocalSet')]),
+    ('True voice files of the 150 MUSDB18-HQ songs and the 12 NUS-48E singers', [('stems', 'voice of each song'), ('sets', 'NUS')]),
+    ('30 clips of each of the 20 M4Singer singers', [('sets', 'M4Singer: first')]),
     ('First 20 minutes of every accent and sex (speech)', [('speech', 'first 20 minutes')]),
 ]
 

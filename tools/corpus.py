@@ -811,20 +811,41 @@ def records(name):
     return R
 
 
-def records_save(name, R, only=None):
-    """Write the record. With `only` (lines this process changed) the file is read again first and just those lines are replaced, under a lock, so the
-    job that looks for singing and the job that takes it can work on the same record without undoing each other."""
+def _tx(name, fn):
+    """Read the record, let fn change it, write it: all under one lock, so several jobs can share a record."""
     import fcntl
     os.makedirs(REC, exist_ok=True)
     with open(f"{REC}/{name}.lock", "w") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
-        if only is not None:
-            cur = records(name)
-            for r in only: cur[r["key"]] = r
-            R = cur
+        fcntl.flock(lk, fcntl.LOCK_EX); cur = records(name); out = fn(cur)
         with open(f"{REC}/{name}.jsonl.tmp", "w") as f:
-            for r in R.values(): f.write(json.dumps(r, ensure_ascii=False) + "\n")
-        os.replace(f"{REC}/{name}.jsonl.tmp", f"{REC}/{name}.jsonl")
+            for r in cur.values(): f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        os.replace(f"{REC}/{name}.jsonl.tmp", f"{REC}/{name}.jsonl"); return out
+
+
+def records_save(name, R, only=None):
+    """Write the record. With `only` (lines this process changed) just those lines are replaced in what is on disk, so the jobs that look for singing,
+    pull voices out and listen to them can work on the same record without undoing each other. Without it the whole record is replaced."""
+    def fn(cur):
+        if only is None: cur.clear(); cur.update(R)
+        else:
+            for r in only: cur[r["key"]] = r
+    _tx(name, fn)
+
+
+def claim(name, key, secs=1200):
+    """This process takes one track for itself. Returns its record as it is now, or None when another running job holds it."""
+    def fn(cur):
+        r = cur.get(key); b = r.get("busy") if r else None
+        if not r: return None
+        if b and b[0] != os.getpid() and time.time() - b[1] < secs:
+            try: os.kill(b[0], 0); return None
+            except OSError: pass
+        r["busy"] = [os.getpid(), round(time.time())]; return r
+    return _tx(name, fn)
+
+
+def give_back(name, r):
+    r.pop("busy", None); records_save(name, {}, only=[r])
 
 
 def seconds_of(path):
@@ -1311,10 +1332,12 @@ def who(d, key, kept=None):
     return kept
 
 
-def take(rec, src="library", kind="track", chain_name=None, origin="library", only=None, most=None, redo=False, meta=None):
+def take(rec, src="library", kind="track", chain_name=None, origin="library", only=None, most=None, redo=False, meta=None, stage=None):
     """One source file: find the singing, pull the voice out (unless it is an acapella already), check it, hear the words, cut clips, label them.
     Writes TEMPORARY/corpus/SRC/KEY/: ctx.json, the voice of each sung stretch (flac), cNNN.wav + cNNN.json per clip. Returns the summary that goes in the record.
-    `most`: seconds of singing to take at most (the stretches where the voice is clearest first), for a quick first look at a track."""
+    `most`: seconds of singing to take at most (the stretches where the voice is clearest first), for a quick first look at a track.
+    `stage`: "a" only pulls the voice out of the chosen stretches and notes them in rec["stems"] (the graphics chip's part); "b" only listens to the
+    stretches noted there (the processor's part, which other processes can do meanwhile); None does both."""
     import align
     chain_name = chain_name or CHAIN; key = rec["key"]; d = f"{H}/{src}/{key}"; os.makedirs(d, exist_ok=True); t0 = time.time(); TT = {}; x = read(rec["path"]); dur = len(x) / SR
     def tick(k, t): TT[k] = round(TT.get(k, 0) + time.time() - t, 1); return time.time()
@@ -1332,24 +1355,33 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
         for f in glob.glob(f"{d}/c[0-9]*"): os.remove(f)
         only = {int(os.path.basename(f)[6:9]) for f in glob.glob(f"{d}/voice-*-{chain_name.replace('&', 'and')}.flac")} if kind == "track" else None; most = None
         for k_ in ("regions_done", "sung_done", "rejected"): rec.pop(k_, None)
-    clips = []; rej = {}; t_sep = 0.; sung = 0.; n = len(glob.glob(f"{d}/c[0-9]*.json")); todo = list(enumerate(rec["regions"])); done_r = set(rec.get("regions_done", []))
+    clips = []; rej = {}; t_sep = 0.; sung = 0.; todo = list(enumerate(rec["regions"])); done_r = set(rec.get("regions_done", []))
+    stemf = lambda ri: f"{d}/voice-{ri:03d}-{chain_name.replace('&', 'and')}.flac"; pend = set(rec.get("stems", [])) - done_r
     if most:  # clearest first: the stretches where the voice-in-music model was surest
         todo = sorted(todo, key=lambda q: -(q[1][2] if len(q[1]) > 2 else 0)); acc = 0.; pick = []
         for q in todo:
             if acc >= most: break
-            if q[0] not in done_r: pick.append(q); acc += q[1][1] - q[1][0]
+            if q[0] not in done_r and q[0] not in pend: pick.append(q); acc += q[1][1] - q[1][0]
         todo = sorted(pick)
-    todo = [(ri, reg) for ri, reg in todo if (only is None or ri in only) and ri not in done_r]
+    todo = [(ri, reg) for ri, reg in todo if (only is None or ri in only) and ri not in done_r and not (stage == "a" and ri in pend)]
+    if stage == "b": todo = [(ri, rec["regions"][ri]) for ri in sorted(pend) if kind != "track" or os.path.exists(stemf(ri))]
     def no(why, sec): why = re.sub(r" -?\d+\.?\d* over", " over", why); rej[why] = round(float(rej.get(why, 0) + sec), 1)
     # first every stretch through the chain, then the models are let go before the listening starts: memory stays small
     for ri, reg in todo:
-        f = f"{d}/voice-{ri:03d}-{chain_name.replace('&', 'and')}.flac"
-        if kind == "track" and not os.path.exists(f):
-            wait_for_memory(); t = time.time(); stem = chain(x[int(reg[0] * SR):int(reg[1] * SR)], chain_name); t_sep += time.time() - t; save(f, stem, sub="PCM_24")
+        f = stemf(ri)
+        if kind == "track" and not os.path.exists(f) and stage != "b":
+            wait_for_memory(); t = time.time(); stem = chain(x[int(reg[0] * SR):int(reg[1] * SR)], chain_name); t_sep += time.time() - t; save(f + ".tmp.flac", stem, sub="PCM_24"); os.replace(f + ".tmp.flac", f)
+    if stage == "a":
+        rec["stems"] = sorted(pend | {ri for ri, _ in todo}); rec["chain"] = chain_name if kind == "track" else "acapella"; rec["compute_s"] = round(rec.get("compute_s", 0) + time.time() - t0); rec["separate_s"] = round(rec.get("separate_s", 0) + t_sep)
+        rec["took_a"] = {**TT, "separation": round(t_sep, 1)}; return None
     if kind == "track" and ENGINE != "mlx": release()   # the listening that follows needs the memory; the MLX helper keeps its model, it sits outside this process
+    for j in glob.glob(f"{d}/c[0-9]*.json"):  # a stretch that is listened to again (a job was stopped half way, a record was lost) replaces its old clips: never two copies
+        if (jload(j) or {}).get("region") in {ri for ri, _ in todo}:
+            for f in glob.glob(j[:-5] + ".*"): os.remove(f)
+    n = 1 + max([int(os.path.basename(j)[1:4]) for j in glob.glob(f"{d}/c[0-9]*.json")] or [-1])
     for ri, reg in todo:
         a, b = reg[0], reg[1]; seg = x[int(a * SR):int(b * SR)]; sung += b - a; done_r.add(ri)
-        if kind == "track": stem = read(f"{d}/voice-{ri:03d}-{chain_name.replace('&', 'and')}.flac")[:len(seg)]; rest = seg - stem
+        if kind == "track": stem = read(stemf(ri))[:len(seg)]; rest = seg - stem
         else: stem, rest = seg, None
         tk = time.time(); sm = stem.mean(1); f0 = pitch_of(sm); tk = tick("pitch", tk)
         if (f0 > 0).mean() < .08: no("no sung pitch once the band was removed (a synth or an effect, not a voice)", b - a); continue
@@ -1405,7 +1437,7 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
                leak_median=(lambda v: round(float(np.median(v)), 1) if v else None)([c["checks"]["leak"] for c in allc if c["tier"] and "leak" in c["checks"]]),
                bpm=ctx.get("bpm"), steady=ctx.get("steady"), compute_s=round(rec.get("compute_s", 0) + time.time() - t0), separate_s=round(rec.get("separate_s", 0) + t_sep), engine=ENGINE if kind == "track" else None,
                took={**TT, "separation": round(t_sep, 1)})
-    rec.update(out); return out
+    rec.update(out); rec["stems"] = sorted(set(rec.get("stems", [])) - done_r); rec["at"] = round(time.time()); return out
 
 
 def steer_lines(src):
@@ -1492,16 +1524,26 @@ def _want(r):
     return (0 if (r.get("pitch_mid") or 999) < 165 or r.get("sex") == "male" or r.get("language") == "es" else 1, -r.get("sung", 0))
 
 
-def _work(R, src, o, r, mode, batch):
-    batch["n"] += 1; batch["dry"] += o["kept"]["dry"] - batch["was"].get(r["key"], (0, 0))[0]; batch["wet"] += o["kept"]["wet"] - batch["was"].get(r["key"], (0, 0))[1]; batch["t"] += o["compute_s"] - batch["was"].get(r["key"], (0, 0, 0))[2]
+LEAD = 24    # tracks whose voice may be pulled out ahead of the listening
+
+
+def _pend(r): return bool(set(r.get("stems", [])) - set(r.get("regions_done", [])))
+def _listeners(): return sum(1 for f in glob.glob(f"{REC}/corpus-listen-*.lock") if _alive(os.path.basename(f)))
+
+
+def _line(src, r, o, mode):
     log(f"{src} track {r['key']} ({mode}): {o['sung_done'] / 60:.1f} min of singing taken so far -> {o['kept']['dry']:.0f} s voice-only, {o['kept']['wet']:.0f} s for pitch and timing, {o['kept']['repeats']:.0f} s looped copies; {o['compute_s'] / 60:.1f} min of computing")
 
 
-def _hand_over(src, batch):
-    """After a batch of tracks: timing labels for the steering layer, clips to the own model, one line in the log."""
-    if not batch["n"]: return
-    relabel(src); steer_lines(src); n = export(src); rej = "; ".join(f"{v / 60:.1f} min {k}" for k, v in sorted(batch["rej"].items(), key=lambda q: -q[1])[:4])
-    logline(f"{src.capitalize()} batch ({batch['mode']}): {batch['n']} tracks, {batch['dry'] / 60:.1f} minutes of voice-only clips and {batch['wet'] / 60:.1f} minutes for pitch and timing kept, in {batch['t'] / 60:.0f} minutes of computing; {n} clips handed to the own model. Not kept: {rej or 'nothing'}.")
+def _hand_over(src, since, mode):
+    """After a dozen tracks: sounds placed in the staged clips, timing labels for the steering layer, clips to the own model, one line in the log."""
+    relabel(src); steer_lines(src); n = export(src); V = [r for r in records("library" if src == "library" else "corpus-web").values() if r.get("at", 0) >= since and r.get("regions_done")]
+    if not V and not n: return
+    rej = {}
+    for r in V:
+        for k, v in (r.get("rejected") or {}).items(): rej[k] = rej.get(k, 0) + v
+    logline(f"{src.capitalize()} batch ({mode}): {len(V)} tracks listened to; their clips hold {sum(r['kept']['dry'] for r in V) / 60:.1f} minutes voice-only and {sum(r['kept']['wet'] for r in V) / 60:.1f} minutes for pitch and timing, from {sum(r['sung_done'] for r in V) / 60:.1f} minutes of singing; "
+            f"{n} clips handed to the own model (its folder now holds {len(glob.glob(f'{ROOT}/TEMPORARY/own/data/house/*/*.json'))}). Not kept: " + ("; ".join(f"{v / 60:.1f} min {k}" for k, v in sorted(rej.items(), key=lambda q: -q[1])[:4]) or "nothing") + ".")
     log(f"batch handed over: {n} clips to the own model")
 
 
@@ -1523,57 +1565,87 @@ def look_ahead():
     except OSError: pass
 
 
+def listen(n):
+    """corpus.py run --listen N: a listener. It takes tracks whose voice the main job has already pulled out and does the processor's part: pitch,
+    words, checks, clips, labels. Any number may run beside the main job; each track is held by one job at a time."""
+    lock = f"corpus-listen-{n}.lock"; idle = 0
+    if _locked(lock): log("! this listener is already running"); return
+    while not os.path.exists(STOP):
+        got = None
+        for r0 in sorted([r for r in records("library").values() if r["status"] == "ranked" and _pend(r)], key=_want)[:6]:
+            got = claim("library", r0["key"])
+            if got and _pend(got): break
+            if got: give_back("library", got); got = None
+        if not got:
+            idle = idle + 1 if not _alive("corpus.lock") else 0
+            if idle > 60: break   # the main job has been gone for five minutes and nothing is waiting
+            time.sleep(5); continue
+        try: o = take(got, kind=got.get("kind") or kind_of(got.get("name_key", "")), stage="b"); _line("library", got, o, f"listener {n}")
+        except Exception as e: got["status"] = f"failed: {type(e).__name__}: {str(e)[:120]}"; log(f"! a track failed and was set aside: {type(e).__name__}: {str(e)[:120]}")
+        give_back("library", got)
+    try: os.remove(f"{REC}/{lock}")
+    except OSError: pass
+
+
 def run(once=False, limit=None):
-    """The job that keeps going. Pass after pass: find new or changed music; give a dozen tracks their first look (where does someone sing: cheap); take the
-    clearest stretch of singing of each (every singer once before any singer twice; what the set lacks first); when every track has been visited,
-    the web queue the same way; then the rest of each track. Clips go to the own model after every dozen tracks.
+    """The main job. Round after round: find new or changed music; give tracks their first look if no first-look job is ahead of it; pull the voice out
+    of the clearest stretch of singing of each track (every singer once before any singer twice; what the set lacks first) and leave the listening
+    to the listeners (corpus.py run --listen N) when there are any, else do it itself; when every track has been visited, the web queue the same way;
+    then the rest of each track. Clips go to the own model after every dozen tracks.
     Safe to stop (touch data-record/STOP-corpus, or kill it) and to start again: every finished stretch is in the record and its voice on disk."""
-    if _locked(): log("! another corpus job is already running (data-record/corpus.lock)"); return
+    if _locked(): log("! another main job is already running (data-record/corpus.lock)"); return
     if os.path.exists(STOP): os.remove(STOP)
-    done_now = 0; nb = lambda mode: dict(n=0, dry=0., wet=0., rej={}, t=0., was={}, mode=mode); batch = nb("first pass"); stop = lambda: os.path.exists(STOP) or (limit is not None and done_now >= limit)
+    done_now = 0; last = time.time(); n_last = None; mode = "first pass"; stop = lambda: os.path.exists(STOP) or (limit is not None and done_now >= limit)
     while not stop():
         R = scan(quiet=True); new = sorted([r for r in R.values() if r["status"] == "new"], key=lambda r: (kind_of(r.get("name_key", "")) != "acapella", r["key"]))
-        first = sorted([r for r in R.values() if r["status"] == "ranked" and not r.get("regions_done")], key=_want)
-        if not first and new:
+        ready = sorted([r for r in R.values() if r["status"] == "ranked" and _pend(r)], key=_want); hands = _listeners(); nv = sum(1 for r in R.values() if r.get("regions_done")); n_last = nv if n_last is None else n_last
+        first = sorted([r for r in R.values() if r["status"] == "ranked" and not r.get("regions_done") and not _pend(r)], key=_want)
+        if nv - n_last >= BATCH or (nv > n_last and time.time() - last > 900): _hand_over("library", last, mode); last = time.time(); n_last = nv
+        if not first and not ready and new:
             t0 = time.time(); sec = 0.
-            for r in new[:RANKN]:
-                if os.path.exists(STOP): break
+            for r0 in new[:RANKN if not _alive("corpus-rank.lock") else 2]:
+                r = claim("library", r0["key"])
+                if stop() or not r or r["status"] != "new": give_back("library", r) if r else None; continue
                 try: rank(r); sec += r["seconds"]
                 except Exception as e: r["status"] = f"skip: cannot be read ({str(e)[:60]})"
-                records_save("library", R, only=[r])
-            log(f"first look at {min(RANKN, len(new))} tracks: {sec / max(1e-9, time.time() - t0):.0f} times faster than real time; {len(new) - min(RANKN, len(new))} tracks not looked at yet")
+                give_back("library", r)
+            log(f"first look at a few tracks: {sec / max(1e-9, time.time() - t0):.0f} times faster than real time; {len(new)} tracks were not looked at yet")
             continue
-        if not first:  # every library track has been visited: what the web brought gets its first visit before any track gets its second
-            if batch["n"]: _hand_over("library", batch); batch = nb("second pass")
+        if not first and not ready:  # every library track has been visited: what the web brought gets its first visit before any track gets its second
+            if nv > n_last: _hand_over("library", last, mode); last = time.time(); n_last = nv
             st = jload(f"{REC}/corpus-state.json", {})
             if not st.get("first_pass"):
                 V = [r for r in R.values() if r.get("regions_done")]; dry = sum(r["kept"]["dry"] for r in V); wet = sum(r["kept"]["wet"] for r in V)
-                logline(f"first pass of the library finished: {len(V)} tracks with singing visited once (of {len([r for r in R.values() if not r['status'].startswith('skip: s') and not r['status'].startswith('skip: l') and not r['status'].startswith('skip: o')])} tracks looked at), {dry / 60:.0f} minutes of voice-only clips and {wet / 60:.0f} minutes for pitch and timing staged, "
+                logline(f"first pass of the library finished: {len(V)} tracks with singing visited once, {dry / 60:.0f} minutes of voice-only clips and {wet / 60:.0f} minutes for pitch and timing staged, "
                         f"{len(glob.glob(f'{ROOT}/TEMPORARY/own/data/house/*/*.json'))} clips in the own model's folder under {len(glob.glob(f'{ROOT}/TEMPORARY/own/data/house/*/'))} singers. Next: the web queue's first visit, then the rest of each library track.")
                 st["first_pass"] = time.strftime("%Y-%m-%d %H:%M"); jsave(f"{REC}/corpus-state.json", st)
             if _queue_pass(stop, first=True): continue
-        rest = sorted([r for r in R.values() if r["status"] == "ranked" and r.get("regions_done")], key=lambda r: -(r.get("sung", 0) - r.get("sung_done", 0)))
-        work, mode = (first[:BATCH], "first pass") if first else (rest[:max(1, BATCH // 3)], "second pass")
-        if not work:
-            if batch["n"]: _hand_over("library", batch); batch = nb("first pass")
+        rest = [] if first else sorted([r for r in R.values() if r["status"] == "ranked" and r.get("regions_done") and not _pend(r)], key=lambda r: -(r.get("sung", 0) - r.get("sung_done", 0)))
+        cand, mode = (first, "first pass") if first else (rest, "second pass"); kd = lambda r: r.get("kind") or kind_of(r.get("name_key", "")); got = None
+        if cand and hands and len(ready) < LEAD:  # the graphics chip's part, ahead of the listeners
+            for r0 in cand[:6]:
+                got = claim("library", r0["key"])
+                if got: break
+            if got:
+                if not os.path.exists(got["path"]): got["status"] = "gone"
+                else:
+                    try: take(got, kind=kd(got), most=BEST if mode == "first pass" else None, stage="a"); log(f"library track {got['key']} ({mode}): voice pulled out of {len(got.get('stems', []))} stretches in {got['took_a']['separation']:.0f} s; {len(ready) + 1} tracks wait for a listener")
+                    except Exception as e: got["status"] = f"failed: {type(e).__name__}: {str(e)[:120]}"; log(f"! a track failed and was set aside: {type(e).__name__}: {str(e)[:120]}")
+                give_back("library", got); continue
+        for r0 in (ready[:6] if ready and (not hands or len(ready) >= LEAD or not cand) else [] if hands else cand[:6]):  # no listeners, or far enough ahead: listen here
+            got = claim("library", r0["key"])
+            if got: break
+        if not got:
+            if cand or ready: time.sleep(5); continue   # everything is in other hands for the moment
             if _queue_pass(stop, first=False): continue
             if once: break
             log("nothing new: looking again in 10 minutes"); time.sleep(600); continue
-        if batch["mode"] != mode and batch["n"]: _hand_over("library", batch)
-        if batch["mode"] != mode or not batch["n"]: batch = nb(mode)
-        for r in work:
-            if stop(): break
-            if not os.path.exists(r["path"]): r["status"] = "gone"; records_save("library", R, only=[r]); continue
-            batch["was"][r["key"]] = (r.get("kept", {}).get("dry", 0), r.get("kept", {}).get("wet", 0), r.get("compute_s", 0))
-            try:
-                o = take(r, kind=r.get("kind") or kind_of(r.get("name_key", "")), most=BEST if mode == "first pass" else None); done_now += 1; _work(R, "library", o, r, mode, batch)
-                for k, v in o["rejected"].items(): batch["rej"][k] = v
-            except Exception as e:
-                r["status"] = f"failed: {type(e).__name__}: {str(e)[:120]}"; log(f"! a track failed and was set aside: {type(e).__name__}: {str(e)[:120]}")
-            records_save("library", R, only=[r])
-        if batch["n"] >= BATCH: _hand_over("library", batch); batch = nb(mode)
-        if once and not first and not rest: break
-    if batch["n"]: _hand_over("library", batch)
+        if not os.path.exists(got["path"]): got["status"] = "gone"
+        else:
+            try: o = take(got, kind=kd(got), most=BEST if mode == "first pass" and not _pend(got) else None, stage="b" if _pend(got) else None); done_now += 1; _line("library", got, o, mode)
+            except Exception as e: got["status"] = f"failed: {type(e).__name__}: {str(e)[:120]}"; log(f"! a track failed and was set aside: {type(e).__name__}: {str(e)[:120]}")
+        give_back("library", got)
+    _hand_over("library", last, mode)
     try: os.remove(f"{REC}/corpus.lock")
     except OSError: pass
 
@@ -1585,7 +1657,7 @@ def _queue_pass(stop, first=True):
     Men, Spanish and UK-tagged voices first. Returns True when it did something."""
     try: Q = [json.loads(l) for l in open(f"{REC}/queue.jsonl") if l.strip()]
     except FileNotFoundError: return False
-    R = records("corpus-web"); did = 0; batch = dict(n=0, dry=0., wet=0., rej={}, t=0., was={}, mode="web, first visit" if first else "web, the rest")
+    R = records("corpus-web"); did = 0; mode = "web, first visit" if first else "web, the rest"; t_start = time.time()
     def open_(q):
         r = R.get((q.get("sha1") or "")[:12]); st = str((r or {}).get("status", "new"))
         return q.get("sha1") and q.get("source") != "gtsinger-more" and (q.get("role") != "mix" or q.get("kind") == "track") and (q.get("seconds") or 0) >= 3 and not st.startswith(("skip", "failed", "done")) and (not first or not (r or {}).get("regions_done"))
@@ -1598,14 +1670,12 @@ def _queue_pass(stop, first=True):
         try:
             if "regions" not in r: rank(r)
             if r["status"].startswith("skip"): records_save("corpus-web", R, only=[r]); continue
-            batch["was"][k] = (r.get("kept", {}).get("dry", 0), r.get("kept", {}).get("wet", 0), r.get("compute_s", 0))
-            o = take(r, src="web", kind=r["kind"], origin=f"web:{q.get('source')}", most=BEST if first and r["kind"] == "track" else None, meta=q); did += 1; _work(R, "web", o, r, batch["mode"], batch)
-            for kk, v in o["rejected"].items(): batch["rej"][kk] = v
+            r["web_source"] = q.get("source"); o = take(r, src="web", kind=r["kind"], origin="web", most=BEST if first and r["kind"] == "track" else None, meta=q); did += 1; _line("web", r, o, mode)
             if r["kind"] == "track" and r["status"] == "done" and os.path.realpath(path).startswith(os.path.realpath(f"{ROOT}/TEMPORARY/web") + os.sep): os.remove(path); r["copy"] = "deleted after its voice was taken"
         except Exception as e:
             r["status"] = f"failed: {type(e).__name__}: {str(e)[:120]}"; log(f"! a web file failed and was set aside: {type(e).__name__}: {str(e)[:120]}")
         records_save("corpus-web", R, only=[r])
-    if batch["n"]: _hand_over("web", batch)
+    if did: _hand_over("web", t_start, mode)
     return did > 0
 
 
@@ -1696,6 +1766,7 @@ def main():
     elif a[0] == "check": check_file(a[1], a[a.index("--mix") + 1] if "--mix" in a else None)
     elif a[0] == "scan": scan()
     elif a[0] == "run" and "--rank" in a: look_ahead()
+    elif a[0] == "run" and "--listen" in a: listen(a[a.index("--listen") + 1])
     elif a[0] == "run": run(once="--once" in a, limit=int(a[a.index("--limit") + 1]) if "--limit" in a else None)
     elif a[0] == "voices": voices_fit()
     elif a[0] == "regrade": log(f"{regrade()} clips graded again")
