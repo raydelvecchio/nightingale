@@ -160,7 +160,7 @@ Each recording is analysed once into the picture of the sound, pitch (Praat auto
 | --- | --- | --- | --- |
 | 1 | 6.7 M acoustic, rule-based pitch | 15,000 steps on 3 to 7 hours as recordings arrived | 2 and 3 of 5 at 12,000 steps: "great direction, too soft and doesn't finish the consonants at the end of words", "way muddier" |
 | 2 | 10.75 M acoustic, 3.0 M performance | restarted from zero; stopped at 17,000 acoustic steps with the performance model at 20,000, on 13 hours of three singers | "woah our own model is crazy"; then "voices are getting a bit shakier" and "converging on the same set of female voices" |
-| 3 | 14.9 M, then 17.25 M acoustic, 3.11 M performance | grown from version 2 at step 17,000; at 27,400 on 54 hours of 209 voices | not heard yet: the retest is being rendered for the morning of 12-28 |
+| 3 | 14.9 M, then 17.25 M acoustic, 3.11 M performance | grown from version 2 at step 17,000; at 32,600 on 56 hours of 286 voices | not heard yet. In use for every render since 04:22 on 12-28: the save at 30,000 with the performance save at 30,000, rendered at depth 1 and sharp 2. The retest for the listener is rendered with it |
 
 ### Scoreboard: where it stands against the bar
 
@@ -173,10 +173,13 @@ Words understood by a speech recogniser, on the hook alone or on five lines at 1
 | Version 3 at 20,000 | five lines | 63% | |
 | Version 3 at 25,000 | five lines | 76% | 98% |
 | Acoustic 17,000 with the performance model that has heard house (35,000) | five lines | 87% | 98% |
+| Version 3 at 30,000 | five lines | 81% | 98% |
+| Version 3 at 30,000, depth 1 and sharp 2 (the pair in use) | two lines by the three singers version 2 knows, three renders | 92% (version 2: 93%) | |
+| The same | two lines by ten cast voices | 94% | |
 | DiffSinger (rated 4) | the hook | 100% | |
 
 - **Likeness, ten cast voices at step 25,000:** each take is 0.50 like its own singer at depth 0, 0.53 at 0.3, 0.60 at 0.7 and 0.62 at 1, where the same singer on two real recordings is 0.65. First taken for its own singer: 2, 3, 6 and 7 of 10. Words 84%, 81%, 86%, 81% (decision 25).
-- **Runs of sixteenths at 128 BPM are the weakest point:** 23% of words on dense lines, 46% on lines of open syllables. In 24,385 stretches of studio singing, 0.02% reach eight syllables a second. Fast lines and teacher lines of runs are the answer being trained.
+- **Runs of sixteenths at 128 BPM were the weakest point and are moving:** version 2 understood 26% of words on dense lines and 54% on lines of open syllables; the pair in use, 3,000 steps after fast lines joined the lessons, 63% and 63%. In 24,385 stretches of studio singing, 0.02% reach eight syllables a second. Fast lines and teacher lines of runs are the answer being trained.
 - **House singers by reference:** eight singers from the listener's records, given only by the speaker model's numbers for a few of their clips, sing dry with 90% of words understood and are 0.31 to 0.40 like themselves: a clean voice of the right kind, not yet that singer.
 - **The dropped consonant** of version 1 and 2 was the stop that ends a word before a pause (the t of "tonight"). Version 3 feeds that stop 1.6 times its length and has a release input.
 - **How far to trust it:** these are a recogniser's and a speaker model's readings. The listener's ratings on the auditions page outrank every number here, and the 1 to 5 estimate of `tools/judge.py` is not used on this model: it gave the muddiest renders a 5.
