@@ -448,24 +448,6 @@ def spans(v, least=1, bridge=0):
     return [(s, e) for s, e in out if e - s >= least]
 
 
-WEAK = set("a an the to of in on at for from and or but my your his her our their its me you he she we they it is am are was be i'm im that this with as so if oh us".split())  # the little words nobody leans on when singing, as tools/steer.py lists them
-_SAID = []
-
-
-def stress(tok, n):
-    """How strongly each of the n syllables of one written word is spoken (2 stressed, 1 half, 0 weak), as `stressof` in tools/steer.py reads it: from the pronouncing dictionary's
-    first way of saying the word; a word of one syllable is stressed unless it is one of the little words; a word the dictionary does not have counts as stressed. The dictionary's
-    file is searched as text: loading it whole takes a second."""
-    if not _SAID:
-        import importlib.util; _SAID.append("\n" + open(os.path.dirname(importlib.util.find_spec("cmudict").origin) + "/data/cmudict.dict").read())
-    st = []
-    for p in re.findall(r"[A-Za-z']+", tok.strip("{}").rstrip("!?").replace("_", " ").replace("/", "")):
-        k = re.sub(r"[^a-z']", "", p.lower()); i = _SAID[0].find(f"\n{k} ")
-        if i < 0: st = []; break
-        d = [{"1": 2, "2": 1, "0": 0}[q[-1]] for q in _SAID[0][i + 1:_SAID[0].find("\n", i + 1)].split("#")[0].split()[1:] if q[-1].isdigit()]
-        st += [0 if k in WEAK else 2] if len(d) == 1 else d
-    return (st + [0 if st else 2] * n)[:n]
-
 
 def arrive(x, sr, sc):
     """Where each written note of a line ARRIVES in a recorded sound, in cents from its written pitch: (word, cents or None when it cannot be read, strong) for every note. There is

@@ -187,15 +187,15 @@ const C: Record<string, (...x: any[]) => any> = {
     }
     // The voice against the band, set by the command and not left as a `!`: more than 4 dB under the band a voice is drowned out (the person rated that 1), and no take they rated 4 sat more than 1 dB over it.
     // The render measures each line in front by itself where it sings (`front` of its track in info.json); a line outside -4 to +3 dB gets the level that puts it 1.5 dB under, where released records keep it,
-    // and one more render (twice at most). Only a level nobody chose is touched: a new line without --level, or one this step set before (its track line ends in the mark).
-    const MARK = "# level set against the band", isTrack = (l: string) => name !== undefined && l.replace(/(^|\s)#.*/, "").trim().split(/\s+/).slice(0, 2).join(" ") === `track ${name}`, was0 = before.find(isTrack);
+    // and one more render (twice at most). Only a level nobody chose is touched: a line that is new in this call, without --level. A line that was already in the song keeps its level, and a render still prints the `!`.
+    const isTrack = (l: string) => name !== undefined && l.replace(/(^|\s)#.*/, "").trim().split(/\s+/).slice(0, 2).join(" ") === `track ${name}`, was0 = before.find(isTrack);
     const fit = async () => {
-      for (let i = 0; i < 2 && name && !a.includes("--level") && (!was0 || was0.includes(MARK)) && !held.includes(name); i++) {
+      for (let i = 0; i < 2 && name && !a.includes("--level") && !was0 && !held.includes(name); i++) {
         let fr: any; try { fr = JSON.parse(read(`build/${s}/info.json`)).tracks.find((t: any) => t.name === name)?.front; } catch { }
         if (typeof fr !== "number" || (fr >= -4 && fr <= 3)) break;
         const T = read(`songs/${s}.song`).split("\n"), k = T.findIndex(isTrack); if (k < 0) break;
         const was = parseFloat(T[k].match(/\slevel=(-?[\d.]+)/)?.[1] ?? "-9"), to = Math.round((was + Math.max(-8, Math.min(8, -1.5 - fr))) * 2) / 2; if (to === was) break;
-        T[k] = T[k].replace(/\s+#.*$/, "").replace(/\s(level|gain)=\S+/g, "") + ` level=${to}  ${MARK}`; writeFileSync(`songs/${s}.song`, T.join("\n"));
+        T[k] = T[k].replace(/\s(level|gain)=\S+/g, "") + ` level=${to}`; writeFileSync(`songs/${s}.song`, T.join("\n"));
         console.log(`level   ${name} ${was} -> ${to}: the voice sat ${Math.abs(fr).toFixed(1)} dB ${fr < 0 ? "under" : "over"} the band where it sings (released records keep it about 2 dB under; more than 4 under is drowned out)`);
         await render(s, `${note} (level set against the band)`, true);
       }
