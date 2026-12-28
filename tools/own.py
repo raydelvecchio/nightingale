@@ -532,7 +532,7 @@ def _cat(src, origin, lang=0, vow=False):
 # A voice cut out of a record brings its reverb, its delay and a little of the band. The acoustic model is told, per clip, how much (the room input):
 # [known, tail, echo, band]. A studio recording is [1, 0, 0, 0] and every render asks for that. So that the room is learned apart from the singer,
 # studio singers are heard in an artificial room in some lessons (ROOMS), measured the same way as a real one.
-NROOM = 4; DRY = np.array([1., 0., 0., 0.], "f4"); ROOMS = .2
+NROOM = 4; DRY = np.array([1., 0., 0., 0.], "f4"); ROOMS = float(os.environ.get("OWN_ROOMS", .2))  # share of the dry plain lines put in an artificial room (OWN_ROOMS sets it for one run)
 def roomvec(tail=None, echo=False, band=None):
     """tail: dB the ring sits under the voice 0.15-0.45 s after a phrase ends (the data agent's room.tail_db), -40 or lower = none, -15 = 1.
     band: dB of leftover band under the voice (room.band_db), -45 = none, -25 = 1. Unmeasured tail: known = 0."""
@@ -599,7 +599,7 @@ class Data:
     """The training set. Only small things are held in memory (about 25 bytes a frame, 8 MB an hour of singing); mel pictures stay on disk and are read
     a window at a time, so hundreds of hours fit. New clips join whenever scan() is called (training calls it at every save)."""
     def __init__(s):
-        s.items = []; s.seen = set(); s.spk = {}; s.sid = {}; s.acc = {}; s.dacc = {}; s.durs = {}; s.nspk = NSPK; s.only = None; s.nph = NPH0; s.emb = False; s.nsrc = 3; s.shift = False; s.room = False; s.force = {}
+        s.items = []; s.seen = set(); s.spk = {}; s.sid = {}; s.acc = {}; s.dacc = {}; s.durs = {}; s.nspk = NSPK; s.only = None; s.nph = NPH0; s.emb = False; s.nsrc = 3; s.shift = False; s.room = False; s.force = {}; s.fperf = False
         s.relacc = {}; s.rel = {}; s.eacc = {}; s.racc = {}; s.fr = {}; s.kind = {}; s.pool = {}; s.hrs = {}; s.share = {False: {}, True: {}}; s.draw = {}; s.invp = {}; s.semb = {}; s.rng = {}
 
     def scan(s, spk=None):
@@ -727,7 +727,7 @@ class Data:
             if s.hrs.get((perf, "studio")): rest["studio"] = max(.25 if not perf else .15, 1. - first - sum(rest.values()))
             k = (1. - first) / (sum(rest.values()) or 1.); sh.update({c: v * k for c, v in rest.items()}); tot = sum(sh.values()) or 1.; sh = {c: v / tot for c, v in sh.items()}; fl = FLOOR[perf]
             if 0 < sh.get("studio", 0) < fl: sh = {c: fl if c == "studio" else v * (1 - fl) / (1 - sh["studio"]) for c, v in sh.items()}
-            for c, v in ({} if perf else s.force).items():  # a share set by hand (train --share lib=.25): the others keep their proportions
+            for c, v in (s.force if perf == s.fperf else {}).items():  # a share set by hand (train --share lib=.25): the others keep their proportions
                 if c in sh and sh[c] < 1: sh = {k: v if k == c else x * (1 - v) / (1 - sh[c]) for k, x in sh.items()}
             s.share[perf] = sh
 
@@ -988,7 +988,7 @@ FLOOR = (.15, .1)  # the English studio singers keep words and notes right: neve
 STRONG = sum(1 << TECH.index(t) for t in ("vibrato", "glissando", "fry", "trill"))  # techniques that move the voice: a clip sung with one always says so
 INVENT = .35  # of the lines drawn from a category, this share comes from its invented people
 ALT = .3      # and this share of all lines is the clip's second analysis (another key and speed, told to the model)
-FAST = .15    # and this share its fast analysis (the same singing 1.4 to 2.2 times faster, told to the model): where short syllables are learned
+FAST = float(os.environ.get("OWN_FAST", .15))  # and this share its fast analysis (the same singing 1.4 to 2.2 times faster, told to the model): where short syllables are learned
 CW = 2.5      # a consonant frame counts this much against a vowel frame: vowels are long and easy, the words are in the consonants
 def pick(D, rng, perf=False):
     """Which recording the next line of a lesson comes from."""
@@ -1082,7 +1082,7 @@ def train(which="acoustic", steps=20000, B=16, T=256, lr=4e-4, only=None, name=N
         shutil.copy(f"{CK}/{name}.pt", f"{CK}/{name}-before-grow-{ck['step']}.pt"); old, ck = ck, None
     elif not ck and (frm or name != which): old = load_ck(frm or which)
     base = ck or old; cfg = ck["cfg"] if ck else new if (grow_ or not old) else old["cfg"]
-    D = Data(); D.nspk = cfg.get("nspk", NSPK); D.nph = cfg.get("nph", NPH0); D.emb = bool(cfg.get("emb")); D.nsrc = cfg.get("nsrc", 3); D.shift = bool(cfg.get("shift")); D.only = only; D.room = bool(cfg.get("room")) and which == "acoustic"; D.force = force or {}; D.scan(dict(base["spk"]) if base else None)
+    D = Data(); D.nspk = cfg.get("nspk", NSPK); D.nph = cfg.get("nph", NPH0); D.emb = bool(cfg.get("emb")); D.nsrc = cfg.get("nsrc", 3); D.shift = bool(cfg.get("shift")); D.only = only; D.room = bool(cfg.get("room")) and which == "acoustic"; D.force = force or {}; D.fperf = which != "acoustic"; D.scan(dict(base["spk"]) if base else None)
     if not D.items: raise ValueError("no analysed recordings yet: own.py prep")
     M = (Acoustic if which == "acoustic" else Pitcher)(**cfg).to(DEV); opt = torch.optim.AdamW(M.parameters(), lr=lr, betas=(.9, .98), weight_decay=.01); step = 0
     if ck: M.load_state_dict(ck["model"]); step = ck["step"]; ema = {k: v.to(DEV) for k, v in ck["ema"].items()}; opt.load_state_dict(ck["opt"])
@@ -1424,7 +1424,7 @@ def _style(V, net):
     return (w.weight[0] + float(k or 1) * (w.weight[SRCS.index(nm)] - w.weight[0]))[None]
 
 
-LIMS = dict(energy=2., breath=2., tension=1.5)  # the usable range of each expression control, in the singer's standard deviations (models/own/src/range_test.py)
+LIMS = dict(energy=2., breath=2., tension=1.5, clarity=1.)  # the usable range of each expression control, in the singer's standard deviations (models/own/src/range_test.py)
 def controls(tl, V, live, ph=None):
     """What the acoustic model is told besides words and pitch: energy, breath, tension (the movement the performance model drew, scaled by `life`,
     plus the voice's own settings, the score's accents and each word's own wishes) and, on consonants, how firmly they are made (`clarity`)."""
@@ -1433,7 +1433,7 @@ def controls(tl, V, live, ph=None):
     # 79% and 2.5 58% against 100% at 1.5; an accented word on a voice already at the limit used to go far past it, which is what broke `belt`)
     C[:, 0] += np.clip(V["energy"] + 1.2 * tl["vel"] + tl["wc"][:, 0], -LIMS["energy"], LIMS["energy"]); C[:, 1] += np.clip(V["breath"] + tl["wc"][:, 1], -LIMS["breath"], LIMS["breath"])
     C[:, 2] += np.clip(V["tension"] + .6 * tl["vel"] + tl["wc"][:, 2], -LIMS["tension"], LIMS["tension"])
-    C[:, 3] = (V["clarity"] + tl["wc"][:, 3]) * cons
+    C[:, 3] = np.clip(V["clarity"] + tl["wc"][:, 3], -LIMS["clarity"], LIMS["clarity"]) * cons
     if ph is not None: C[:, 3] *= RELOF[ph] == ph  # a model that learned releases apart: firmness is asked of the release, never of the closure (asked of a whole stop it filled the silence in, and words were lost)
     return np.clip(C, -3.5, 3.5) * sung[:, None]
 

@@ -1358,7 +1358,7 @@ def again(src="library"):
         done = set(r.get("regions_done") or [])
         if not done or str(r.get("status")).startswith(("skip", "failed")): continue
         d = f"{H}/{src}/{r['key']}"
-        have = {ri for ri in done if r.get("kind") != "track" or glob.glob(f"{d}/voice-{ri:03d}-*.flac")}
+        have = {ri for ri in done if r.get("kind") != "track" or os.path.exists(f"{d}/voice-{ri:03d}-{CHAIN.replace('&', 'and')}.flac")}
         if r.get("kind") != "track" and not os.path.exists(r.get("path", "")): have = set()
         if have != done: miss += 1; continue   # a stretch whose voice is no longer on disk stays as it is
         r["clip_n"] = max(r.get("clip_n", 0), 1 + max([int(os.path.basename(j)[1:4]) for j in glob.glob(f"{d}/c[0-9]*.json")] or [-1]))
@@ -1956,6 +1956,10 @@ def start(n=2):
     import align
     env.setdefault("CORPUS_STT", "mlx")   # words by Whisper large-v3-turbo on the graphics chip (measured against small on 12-28, see notes/data.md); CORPUS_STT=cpu goes back
     if env["CORPUS_STT"] == "mlx" and os.path.exists(f"{align.TURBO}/weights.safetensors") and os.path.exists(align.MLXPY):
+        if os.path.exists(align.SOCK):   # a door left behind by a helper that was killed: taken away, so that the wait below waits for the new one
+            import socket
+            try: c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); c.settimeout(2); c.connect(align.SOCK); c.close()
+            except OSError: os.remove(align.SOCK)
         subprocess.Popen([align.MLXPY, os.path.abspath(align.__file__), "mlxserve", align.TURBO], stdout=open(f"{REC}/corpus-hear.out", "a"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True, env=dict(env, HF_HUB_OFFLINE="1"), cwd=ROOT)
         t = time.time()
         while not os.path.exists(align.SOCK) and time.time() - t < 90: time.sleep(1)

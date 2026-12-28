@@ -251,7 +251,7 @@ def mend(W, lyrics, least=.4):
     return out, eq / max(1, len(H)), changed
 
 
-HEAR = dict(drop=os.environ.get("CORPUS_STT_DROP", "1") == "1", temps=(0.,), prompt=None)   # how speech-to-text is asked; set by measurement, see notes/data.md
+HEAR = dict(drop=os.environ.get("CORPUS_STT_DROP", "0") == "1", temps=(0.,), prompt=None)   # how speech-to-text is asked, set by measurement (12-28, notes/data.md): raising the temperature, telling it "this is a song" and dropping stretches it doubts each measured the same or worse, so none is on
 
 
 def _keep(seg):
