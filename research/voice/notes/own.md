@@ -1,6 +1,6 @@
 # The studio's own singing model (`tools/own.py`, `models/own/`)
 
-Status file for the "own model" approach. A fresh agent can continue from this file alone. Last update: 2026-12-28 04:34. Every data and training action is also one line in `research/voice/LOG.md` (training itself appends there); where the data came from is in `research/voice/DATA.md` and `data-record/`.
+Status file for the "own model" approach. A fresh agent can continue from this file alone. Last update: 2026-12-28 05:22. Every data and training action is also one line in `research/voice/LOG.md` (training itself appends there); where the data came from is in `research/voice/DATA.md` and `data-record/`.
 
 ## What it is and why
 
@@ -22,19 +22,36 @@ Each take's noise is tied to its phonemes, not to the clock (`anchored`): when a
 
 Stage 1 (`--stage bank`): a voicebank without a network (real phoneme units of one singer, re-timed, joined, vocoded on our pitch). Rough joins; kept as a fallback. It needs the training data, so it stops working after `own.py forget`.
 
-## Tonight's plan (rewritten 03:33; the retest set must be on the listening page by 06:45)
+## The morning's plan (rewritten 05:25; the listener may wake from 07:00 and rates the retest set)
 
-The listener may wake from 07:00. By 06:45 the coordinator needs the retest files (left in `sounds/retest/`, not in Downloads; the coordinator adds them to the page) with one plain line of description each. Planned backwards:
+The retest set is on the listening page (the coordinator copied it at 04:46; what is in it is under "The retest set"). Nothing new goes to `~/Downloads`. Anything new for the listener goes into `sounds/retest/` with a line in `LIST.txt` and a `[listening]` line in the log, and the coordinator decides. The main acoustic run comes first; tests run one at a time through `models/own/src/runq.sh` (it runs the lines of `models/own/logs/queue.txt` in order; append a line to queue a test), on the processor where they can, and none starts while free memory is under 30%.
 
-| when | what | decided by |
+| when | what | state |
 | --- | --- | --- |
-| 06:15 to 06:40 | The list goes to the coordinator: `sounds/retest/LIST.txt` (file, who sings, what setting, words heard, likeness, taken for), one `[listening]` line in the log. Anything under 70% words is not in it | `models/own/src/retest.py sing` |
-| 05:35 to 06:15 | Sing the retest set with the pinned pair (`retest.py pick`, then `retest.py sing`): (a) the hook and the alt line of `scores/grid.txt` at 128 BPM by eight singers, four women (not the two English altos; the Spanish soprano among them) and four men (the lowest among them), chosen so that no two sit close on the speaker model; (b) one woman and one man at the old depth 0.3 beside the new default; (c) two house singers by reference, only at 80% words or more; (d) the first alto as tuned and with life and vibrato lowered; (e) one pair for `likeness` only if it measurably raises likeness without costing words; (f) one pair for the Spanish accent by rule only if it passes its test | measured per file |
-| done 04:22 | **The pin moved** to `acoustic-30000` + `pitch-30000`, depth 1, guidance 2 (see "Which checkpoint a render sings with"). The rule was (`own.py use acoustic=... pitch=... depth=... sharp=...`), with a log line saying the pair, the default render settings, the time, and which singers `own.py voices` lists (the steering agent reads the pinned pair). Rule: a version 3 save that knows the cast; three seeds; words on the three singers both pairs know must not fall against the pair in use (93%: 100, 92, 86). The newest save (voice in every flow block, voice-only drop) is pinned only if it is clearly better than the saves at 25,000 or 27,000 by then; otherwise the older one | `depth_test.py` with `--seeds 3` on EN-Alto-1, EN-Alto-2, EN-Tenor-1 |
-| 03:30 to 05:30 | One test at a time (`models/own/src/runq.sh` runs the lines of `models/own/logs/queue.txt` in order): the candidate pair at depth 1 with guidance 2 against the pair in use; the saves at 27,000, 30,000 and the newest on the ten-voice depth test, with `likeness` 1.3 to 2 on the saves that have it; the Spanish accent by rule; the shake at the deep setting; house singers by reference at the deep setting | |
-| all night | The main acoustic run (restarted 03:24 from 28,000 with the voice in every flow block, the voice-only drop, and the flow's practice spread over its whole path). The performance run is paused at 38,000 until the chip is free | |
+| done 04:22 | The pin moved to `acoustic-30000` + `pitch-30000`, depth 1, guidance 2 | "Which checkpoint a render sings with" |
+| done 04:44, six files corrected 04:53 | The retest set, 26 files in `sounds/retest/` | "The retest set" |
+| 05:00 to 06:30 | Voices known from speech only: the held-out test at the 35,000 save (none passed) and again at 37,000. The slow swell: source found, key `even` built, its amount being measured. Whether guidance 2 over-sharpens the tone (vowel contrast +1.7 standard deviations over real singers in the 05:03 snapshot): `sharp_tone_test.py` at guidance 1, 1.25, 1.5 and 2 and with guidance stopped before the end (`sharpto`), then one pair for the listener (`sharp ...` in `sounds/retest/`) | "People known from speech only", "At the pin, and the slow swell", "Guidance and tone" |
+| at every 5,000 save | The run's own snapshot sings at the pin's settings and logs the grid, the sixteenths and the cast (ten voices). The pin moves when a save beats the pinned one on both the cast and the sixteenths, confirmed on three seeds, with a `[pin]` line and the time | baseline (the pinned 30,000 save, 05:03): grid words 79%, sixteenths 67% dense and 59% light, cast words 93%, 6 of 10 taken for their own singer |
+| about 07:45 | The performance run resumes (paused at 38,000) when the library's first pass ends, with the house clips | command under "Known problems" |
+| whenever the main run is next stopped | `python3 tools/corpus.py superseded --delete` before it restarts (clips labelled again under new names must not stay in the lessons twice); `models/own/src/restart_at.sh` does it | |
 
-If something fails: the worst case at 06:45 is the set from the save at 25,000 (measured), without house singers and without the accent, and a plain statement of why.
+## The retest set (`sounds/retest/`, sent 04:44, six files corrected 04:53)
+
+Sung by `models/own/src/retest.py` (`pick`, then `sing`) with the pinned pair at depth 1, guidance 2, 128 BPM; `retest_check.py` measures pitch. `sounds/retest/LIST.txt` has one line per file: what it is, the octave it was sung in, words heard, likeness to its singer, who the speaker model takes it for, and pitch. Every file has 90% of the words or more (24 of 26 have all of them).
+
+| group | files | what it lets him hear | measured |
+| --- | --- | --- | --- |
+| the cast | `1 ES-Soprano-1 hook` to `8 KO-Tenor-1 alt` (16) | the hook and the second line by eight real singers chosen far apart on the speaker model out of 30 measured (their real recordings are 0.38 alike, all candidates 0.43). Women: the Spanish soprano, NUS-MPUR, the Italian soprano, NUS-NJAT. Men: NUS-SAMF (the lowest, 168 Hz), the second Italian bass, NUS-VKOW, the Korean tenor | 0.55 to 0.81 like their own singer; 15 of 16 taken for their own singer (the second Italian bass's second line is taken for the German tenor, and has 90% of the words) |
+| depth | `depth ES-Soprano-1 hook at depth 0.3 (old)`, `depth NUS-SAMF hook at depth 0.3 (old)` | the old default beside the new one (the same singers' cast files) | 0.53 against 0.69 and 0.52 against 0.70 like the singer |
+| by reference | `reference H-03eb0a64240d hook`, `reference H-07b937fbb4a4 hook` | two house singers given only by the speaker embedding of their clips | words 100%; 0.34 and 0.43 like their clips; not taken for themselves: a new voice pointed at them, not them |
+| steadier notes | `steady EN-Alto-1 hook as tuned`, `steady EN-Alto-1 hook life and vibrato lowered` | the shake he heard | 0.80 and 0.76 like the singer; 85% and 91% of the vowels within 50 cents of the note |
+| the trade | `trade EN-Alto-1 hook old pair` | the pair in use until 04:22 as it was tuned, beside `steady EN-Alto-1 hook as tuned` (the new pin) | 0.73 against 0.80 |
+| likeness | `likeness ES-Soprano-1 hook at likeness 1.5` | the dial, beside `1 ES-Soprano-1 hook` | 0.72 against 0.69 |
+| accent | `accent ES-Soprano-1 sentence plain`, `accent ES-Soprano-1 sentence spanish accent by rule .6` | Spanish pronunciation by rule on English words | words 100% both |
+
+How a take is chosen: every line is tried in the octaves that fit the singer (one lower as well when its top note is above A#4) and on three seeds; a take is as good as its words, less what its notes miss (the share of vowel frames within 50 cents of the written note, when under 80%), with likeness to break ties. Pitch is in the choice because of what `retest_check.py` found after the set was first sent: the Spanish soprano's takes missed their notes (46% of vowel frames within 50 cents on the hook, 65% and 66% on the others, where every other singer had 76 to 91%). Note by note it was her wide vibrato, and one last low note below her range. Her six files were sung again with vibrato 0.4 and life 0.7 and now read 78 to 83%; she measures a little less like herself for it (0.69 to 0.75, from 0.77 to 0.82). The whole set: median 18 cents from the written notes, 83% of vowel frames within 50 cents, lowest file 76%.
+
+Later additions are named in the log: `speech ...` (a person heard speaking only, if one passes), `sharp ...` (the guidance pair).
 
 ## Versions
 
@@ -271,20 +288,15 @@ Reading: the model sings the words of its 13 hours of English studio lyrics far 
 
 ## Voices: what can and cannot be asked for today
 
-With the pinned pair (what every render uses now):
+With the pinned pair (`acoustic-30000` + `pitch-30000`, depth 1, guidance 2: what every render and the steering layer use since 04:22):
 
-- **Three singers**: the two English altos and the English tenor of GTSinger, and blends of them. Names: `ana`, `alto1` (first alto); `wisp`, `belt`, `soft`, `alto2` (second alto, with different breath, tension, energy and technique); `duo` (both altos); `husky` (first alto 70%, tenor 30%); `leo`, `tenor`, `bright` and `nox` (the tenor; `nox` is meant to become a bass and is only the tenor sung softer). The four teacher voices are also in the table (`--voice T-leona` and so on: the model's own copy of the DiffSinger voices).
-- Per voice, take or word: breath, tension, energy, vibrato, life, technique (mix, falsetto, breathy, pharyngeal, vibrato, glissando), octave, tuning, and the decoder's depth and temp.
-- **Cannot be asked for**: a description ("a Latina woman"), any accent, any singer but those three, a house style (no house clip is trained in), a voice from a recording as a new voice (`ref=` picks the three known singers nearest to it), `size`, `ending`.
-
-With the newest version 3 save (`OWN_ACOUSTIC=acoustic OWN_PITCH=pitch` in front of the command; acoustic step 20,000, still learning, not for the listener yet):
-
-- **Any learned singer by its id** (`--voice ES-Soprano-1`): 12 other-language studio singers (6 women, 6 men; see the cast) and VocalSet's 20 (`VS-f1..9`, `VS-m1..11`, known from vowels only). They sing English words with their own timbre; nobody has checked by ear how well.
-- `ref=FILE` gives the speaker embedding of a recording to the model (the input exists and is trained on every clip's own embedding); how closely a take follows a reference is measured by `own.py verify` and has not been run on version 3.
-- `accent=`: the input exists; the only accent with data is `native` (a language sung by its own speakers). English in a Spanish, London, Caribbean or West African accent **cannot be asked for**: no such clip is trained in, and asking raises a clear error instead of singing something unaccented.
-- `style=house`: the performance model has trained on the house clips since 02:28 (38% of its lessons); not yet measured against the plain style.
-- **`own.py voices`** lists every real singer the model in use has learned with sex, range and usual pitch, and who they are (`  NUS-KENN: man, sings C3 to B3, usually around 181 Hz (F#3); a man: NUS-48E singer KENN`): this is what casting reads (`voicecard()`; cards are made on first asking for any analysed singer). NUS-48E does not say who is a woman and who a man: a table in `tools/own.py` (`SEXES`) names its six women (ADIZ, MCUR, MPOL, MPUR, NJAT, PMAR) and six men (JLEE, JTAN, KENN, SAMF, VKOW, ZHIY), from pitch and the speaker model together, because two of the men sing high enough to be taken for women by pitch alone. With the pinned pair (version 2) the list is the three English singers.
-- **A house singer**: `ref=` with a clip of theirs (the embedding alone; words 90% on eight of them, likeness weak), or, in the main run since 02:48, by id (`--voice H-...`, the slot learned on the tone shelf; not measured yet).
+- **The named voices**: `ana`, `alto1` (first English alto); `wisp`, `belt`, `soft`, `alto2` (second alto, with different breath, tension, energy and technique); `duo` (both altos); `husky` (first alto 70%, tenor 30%); `leo`, `tenor`, `bright` and `nox` (the English tenor).
+- **Any learned singer by its id** (`--voice ES-Soprano-1`). **`own.py voices`** lists every real singer the model in use has learned with sex, range and usual pitch, and who they are (`  NUS-KENN: man, sings C3 to B3, usually around 181 Hz (F#3); a man: NUS-48E singer KENN`): this is what casting reads (`voicecard()`). In the pinned save: GTSinger's studio singers in nine languages, NUS-48E's twelve, VocalSet's twenty (`VS-f1..9`, `VS-m1..11`, known from vowels only), and house singers with a slot (`H-...`, learned from wet clips; not measured as voices). They sing English words with their own timbre. On the ten-voice test at the pin: words 94%, 0.70 like their own singer, 6 of 10 taken for themselves; the cast's voices are 0.52 alike where the real singers are 0.44.
+- Per voice, take or word: breath, tension, energy, vibrato, life, technique (mix, falsetto, breathy, pharyngeal, vibrato, glissando), octave, tuning; and for the render `depth`, `sharp`, `temp`, `likeness`, `even` (see "Render settings").
+- `likeness=1.5`: more of the named singer (ten voices: 0.72 like their singer, 9 of 10 taken for themselves, the cast 0.47 alike, words 91%). Three passes per step instead of two, so not the default.
+- `accent=spanish[:amount]`: Spanish pronunciation of English words by rule (see "An accent by rule"). Learned accents: the rows for Southern English (`accent=england`) and Nigerian English (`accent=westafrican`) began training at 32,000 with the spoken shelf; they are not in the pinned save and change nothing measurable at 35,000.
+- A voice **by reference** (`ref=FILE`, or a house singer's clips): a new voice pointed at the recording. Words hold (96 to 100%); it is 0.3 to 0.45 like the person and not taken for them.
+- **Cannot be asked for**: a description ("a Latina woman": the steering layer casts by voice card instead); a person known from speech only as themselves (none passes yet, see "People known from speech only"); an accent no clip is labelled with (refused with a clear message); `style=house` as something measured against the plain style; `size` and `ending` are unverified.
 
 ### Why the voices were alike: the smooth picture is the middle voice (measured 12-28 03:13)
 
@@ -336,7 +348,7 @@ The person: "different accents too for each of them, representing different genr
 - **Speech** is a style of its own (`source: "spoken"`, the fifth style): accented speech sets give the accent's sounds and many more voices at speaking pitch. Shelf `spoken`: at most 10% of an acoustic batch, never in the performance model. NUS-48E's read takes are the first such clips and come from people who also sing in the set, which is what lets the model learn what stays the same between a person speaking and singing.
 - **What the clips need** (data agents): phoneme timings in the data contract from `tools/align.py`, with `accent`, `sex`, `lang` and `source` in the sidecar. An aligner that recognises the phones actually said is preferred over one that forces the dictionary's American pronunciation: otherwise the accent is labelled away and the model is taught that a London vowel is an American one sung strangely.
 - **The held-out test** to run once spoken clips are trained in: sing the hook with a voice known from speech only (`--voice SPEAKER`), three seeds: words heard, the take's speaker similarity to the speaker's speech beside the same figure for sung-trained voices, and the evaluation agent's numbers; and by ear at the accents round. Not run yet: nothing to test.
-- **Named voices tied to genres** (planned, none exists): singer + accent + style, for example `latina` = a Spanish-accented woman (the Spanish soprano's throat, `accent=spanish`, `style=house`) for Latin house; `london` = a London man from the speech sets (`accent=london`, `style=house`) for garage and grime. They go into `BUILTIN` and into this file when the accents round has passed the listener's ears.
+- **Named voices tied to genres** (planned, none exists): singer + accent + style, for example `latina` = a Spanish-accented woman (the Spanish soprano's throat, `accent=spanish`, `style=house`) for Latin house; a man from the south of England or a man who speaks Nigerian English from the speech sets (`accent=england`, `accent=westafrican`), if one passes the held-out test. **The slot the clips label `london` is the Southern English speech set: standard southern voices of England, not London street voices. Nothing made from it may be named or described as a London or roadman voice** (say "a man from the south of England, heard speaking only"); `tools/own.py` asks for it as `accent=england` and still reads the old key. No data for the London voices the person described exists yet. They go into `BUILTIN` and into this file when the accents round has passed the listener's ears.
 
 ### An accent by rule, until one is learned (`accent=spanish`, built and measured 12-28 03:30 to 03:52)
 
@@ -367,6 +379,22 @@ Measured before anyone heard it (`models/own/src/accent_test.py`; save at 25,000
 | `accent=spanish:1 lang=es` | 67% | 73% | 62% | 0.77 |
 
 It passes (over 70%, likeness kept) with the English language input, which is what the key uses. Telling the model the line is Spanish as well (`lang=es`, a separate key) makes the singer a little more themselves and costs words. At amount 1 "shake" is heard as "take". **What it is and is not:** a Spanish singer, English words, Spanish pronunciation by rule; not learned from accented singing. When clips labelled `accent: "spanish"` have been trained on, the learned input takes over (`accent_rule()` steps aside). Best on ES-Soprano-1 and ES-Bass-1, whose sounds these are; on other singers the Spanish tokens were never heard in that throat. The same route is open for the Italian, French, German, Korean, Japanese, Mandarin and Russian singers (a table each); London, Caribbean and West African accents have no such shortcut.
+
+### People known from speech only (the spoken shelf; first test 12-28 05:09 to 05:16: none passes yet)
+
+Since 32,000 the main run has a `spoken` shelf (at most 10% of a batch): read speech of 107 people from two labelled sets (Nigerian English women and men; Southern English and Northern English women and men; `SP-...` in the data), about a minute each, plus the read takes of NUS-48E's twelve singers. A voice slot needs three minutes of a person, so these speakers have none: **the model knows each of them only by the speaker embedding of their speech**, and they are sung by reference. NUS-48E's people are the bridge: the same person reading and singing.
+
+The held-out test (`models/own/src/retest.py speech --set depth=1,sharp=2 --seeds 3 [--keep] [--likeness 1.5] [--one-octave] [--people ID,...]`): four speakers picked far apart on the speaker model (a woman and a man who speak Nigerian English, a man and a woman from the south of England) sing the hook on three seeds, with the accent input as labelled and with it off. Measured: words heard, how like their own speech the singing is, and whether the speaker model takes it for that speaker among everyone it knows (about 150 people: every analysed singer and every speaker). A voice passes with 80% of the words and two of three takes taken for its own speaker; with `--keep` a voice that passes gets the hook and the second line into `sounds/retest/` as `speech ...`.
+
+| at the 35,000 save | words | like their own speech | taken for their own speaker | comes out as |
+| --- | --- | --- | --- | --- |
+| a woman who speaks Nigerian English | 97% | 0.45 | 0 of 3 | the Italian soprano |
+| a man who speaks Nigerian English | 100% | 0.29 | 0 of 3 | the Spanish bass |
+| a man from the south of England | 100% | 0.46 | 0 of 3 | the Spanish bass |
+| a woman from the south of England | 100% | 0.45 | 0 of 3 | the first English alto |
+| for scale: NUS-48E's twelve, real singing against their own real speech | | 0.57 (0.46 to 0.68) | 41% of their sung clips | |
+
+The words are there and the sex and range are right; the person is not: each comes out as the nearest studio singer. With the accent input off the numbers are the same within 0.01. The last row matters for the bar: real people singing are taken for their own speaking voice less than half the time, so "taken for its own speaker" is stricter than what real singers manage, and the test now also prints the place of the right speaker among everyone known. Nothing was rendered for the listener. Run again at 37,000 and every 2,000 steps after; in every name and description these people are "a woman who speaks Nigerian English" or "a man from the south of England, heard speaking only".
 
 ## Data contract (for the data agents: how a new clip becomes training data)
 
@@ -472,7 +500,7 @@ Every key can be set for a whole render without touching the score: `python tool
 | `energy`, `breath`, `tension` | -2..2, tension -1.5..1.5 (0) | expression, in that singer's standard deviations; held inside the usable range below |
 | `room` | 0..1 (0) | version 3 with the room input: 0 a dry studio, 1 a typical house record's reverb (measured: adds 3 to 13 dB of ring); leave at 0 |
 | `style` | studio, house, house:1.5 ... (studio) | which world it is sung in (nothing but studio is learned yet) |
-| `accent` | american, southern, london, caribbean, westafrican, spanish, native, with an amount as in `london:0.7` | version 3: how the words are pronounced. None is learned from people yet. `spanish` is made by rule meanwhile (see "An accent by rule"; usable 0.3 to 1, measured at 0.6 and 1); any other accent no clip was labelled with is refused with a clear message |
+| `accent` | american, southern, england, caribbean, westafrican (= nigerian), spanish, native, with an amount as in `england:0.7` | version 3: how the words are pronounced. `england` is standard southern English speech (the slot the clips label `london`; not London voices). `england` and `westafrican` have been in training since 32,000 (speech only; no measurable effect at 35,000); the others are not learned from people yet. `spanish` is made by rule meanwhile (see "An accent by rule"; usable 0.3 to 1, measured at 0.6 and 1); any other accent no clip was labelled with is refused with a clear message |
 | `lang` | en, es, it, de, fr, zh, ja, ko, ru (en) | version 3: the language the model is told the line is in. English words told as Spanish cost words (82% against 89%) |
 | `tech` | names joined by + | mix falsetto breathy pharyngeal vibrato glissando (belt fry straight trill once VocalSet is in) |
 | `mix` | SINGER:W,... | singer blend; `--voice NAME` picks a named voice instead |
