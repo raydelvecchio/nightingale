@@ -1,6 +1,6 @@
 # The studio's own singing model (`tools/own.py`, `models/own/`)
 
-Status file for the "own model" approach. A fresh agent can continue from this file alone. Last update: 2026-12-28 05:22. Every data and training action is also one line in `research/voice/LOG.md` (training itself appends there); where the data came from is in `research/voice/DATA.md` and `data-record/`.
+Status file for the "own model" approach. A fresh agent can continue from this file alone. Last update: 2026-12-28 05:26. Every data and training action is also one line in `research/voice/LOG.md` (training itself appends there); where the data came from is in `research/voice/DATA.md` and `data-record/`.
 
 ## What it is and why
 
@@ -253,6 +253,39 @@ Which it is:
 **Remedy adopted: `temp`** (the chance the decoder starts from, made smaller). At 0.6 the flutter equals a real alto's and the tremor band is half way there; the hook's words are unchanged over three seeds (94%, 94%, 94%, 97% at 1, 0.8, 0.6, 0.4) and final stops are released as often (67% at 1, 72% at 0.6, 78% at 0.4, 18 endings). Default 0.6. Rejected: chance that changes slowly inside a vowel (the flutter moves into the tremor band: 1.05 dB). Not done, because the numbers do not support it: scaling `life` by note length, smoothing the drawn curves.
 
 **Not proven**: that this is what the listener hears. It needs their ears: the same line and seed with `--set temp=1` against `temp=0.6` isolates the decoder; `life=0.3,vibrato=0.4` (the coordinator's B take) isolates the performance model. To be measured again on version 3 at each checkpoint (`shake3_test.py "name:ACOUSTIC,PITCH:settings"`).
+
+### At the pin, and the slow swell (measured 12-28 04:47 to 05:25)
+
+Held vowels of the first alto at 128 BPM, `shake3_test.py` (loudness in dB / pitch in cents):
+
+| | tremor, 3 to 10 Hz | flutter, over 10 Hz | slow, under 3 Hz (loudness) |
+| --- | --- | --- | --- |
+| real altos | 0.41 / 13.3 | 0.24 | 0.25 |
+| the old pair (17,000 + 20,000, depth 0.3) | 0.52 / 9.1 | 0.24 | 0.34 |
+| the pin (30,000 + 30,000, depth 1, guidance 2) | 0.49 / 11.2 | 0.26 | 0.48 |
+| the pin with life 0.5 and vibrato 0.5 | 0.44 / 7.0 | 0.22 | 0.51 |
+
+The tremor and flutter are at or near the real figures. The slow loudness movement looked twice the real one, so it was taken apart (one render each way, `models/own/logs/swell-1.log`):
+
+| render | slow loudness movement in held vowels (dB) |
+| --- | --- |
+| the pin: depth 1, guidance 2 | 0.48 |
+| depth 1 without guidance | 0.80 |
+| depth 0.3 without guidance, with guidance 2 | 0.38, 0.40 |
+| the pin with the performance model's movement off (`life=0`) | 0.42 (and the tremor band rises from 0.49 to 0.57) |
+| the smooth picture alone (depth 0) | 0.42 |
+
+1. About 0.4 dB is in the smooth picture already. It is not the performance model's life: switching that off changes little.
+2. The flow at depth 1 adds wander of its own (0.80 unguided) and guidance takes most of it back (0.48 at guidance 2). **Lowering guidance makes this number worse.**
+3. **Half of the gap was the test.** Its lines hold longer notes than the real set's typical vowel, and a longer note has room for more slow movement. By length of vowel (`models/own/src/swell_test.py`: 1,676 real held vowels; 30 renders, three seeds):
+
+| held vowels of | real altos | the pin | `even=.3` (first form) | `even=.5` (first form) |
+| --- | --- | --- | --- | --- |
+| 0.5 to 0.9 s: movement (arch) | 0.17 dB (+0.19) | 0.30 (+0.53) | 0.22 (+0.15) | 0.22 (-0.03) |
+| 0.9 to 1.4 s: movement (arch) | 0.42 dB (+0.67) | 0.63 (+0.74) | 0.53 (+0.37) | 0.36 (+0.28) |
+
+   The arch is how much louder the middle of a note is than its ends: real singers swell their notes, and so does the model. Taking the arch out of both, what is over is wander of 0.1 to 0.2 dB (about 1.6 times real). That is smaller than an ear can pick out in a held note, so this is probably not the unsteadiness the listener named; the steadier-notes pair in the retest set (pitch) is the better test of that.
+4. **`even`** (render key, 0 to 1, default 0): takes that share of the slow loudness wander out of each held vowel of 0.3 s and more, as one gain per frame for all bands (no sound is reshaped, at most 4 dB). Its first form removed everything but a straight line and so flattened the arch too (the table's last columns: at 0.5 the movement is at the real figure but the notes no longer swell). The form in the working copy keeps a line and an arch and turns down only what is left; its amount is being measured (`swell-4.log`), and it goes into the pin's defaults only if the cast's words hold.
 
 ## Fast lines: sixteenths (measured and acted on 12-28 02:20 to 02:50)
 
