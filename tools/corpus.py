@@ -1554,6 +1554,11 @@ def room_fill(src="library", again=False):
     log(f"room numbers written for {n} staged clips of {src}"); return n
 
 
+MERGE = .8   # how alike two tracks' voices must be to count as one singer. Measured on 33 library voices (528 pairs): different tracks' voices read 0.42 in
+             # the middle, 10% of pairs over 0.61 and 2% over 0.7, while the two halves of one voice read 0.90 to 0.95; over 0.8 there were 3 pairs, all 0.85 or more.
+             # (The first hand-over used 0.61 and put 22 of 55 voices into earlier singers, eight tracks into one: undone the same minute.)
+
+
 def _singer_id(c, d, S, bar):
     """The lasting name of the voice in a clip. Voices are compared across tracks by their voiceprint: the same singer on two records gets one name, so the
     own model, which draws singers first and clips second, does not see one voice as many. S: {name: {sum, n, sex}} (data-record/singers.json)."""
@@ -1576,7 +1581,7 @@ def export(src="library", confirmed=None):
     """Clips into the own model's folder, in its data contract. Only clips that passed the checks and have their sounds placed; looped copies stay out."""
     ok = jload(f"{REC}/corpus-confirmed.json")
     if not ok and not confirmed: log("! not exported: the listener has not confirmed the acapella samples yet (corpus.py confirm \"what they said\")"); return 0
-    dst = f"{ROOT}/TEMPORARY/own/data/house"; n = 0; S = jload(f"{REC}/singers.json", {}); bar = min(.95, (jload(f"{C}/voices.json") or {}).get("bar", .5) + .1); skip = _in_hand(src)
+    dst = f"{ROOT}/TEMPORARY/own/data/house"; n = 0; S = jload(f"{REC}/singers.json", {}); bar = MERGE; skip = _in_hand(src)
     for js in sorted(glob.glob(f"{H}/{src}/*/c[0-9]*.json")):
         c = jload(js); wav = js[:-5] + ".wav"
         if os.path.basename(os.path.dirname(js)) in skip: continue
@@ -1812,10 +1817,10 @@ def _web_take(got, how, who_):
         if _web_closed(got): return
         k = got["kind"]; most = None if how in ("b", "rest") else BEST if k == "track" else 2 * BEST
         o = take(got, src="web", kind=k, origin="web", most=most, meta=got.get("meta"), stage=how if how in ("a", "b") else None)
-        if o: _line("web", got, o, who_)
+        if not o: log(f"web track {got['key']}: voice pulled out of {len(got.get('stems', []))} stretches in {got['took_a']['separation']:.0f} s"); return
+        _line("web", got, o, who_)
         if k == "track" and got["status"] == "done" and os.path.realpath(got["path"]).startswith(os.path.realpath(f"{ROOT}/TEMPORARY/web") + os.sep):
             os.remove(got["path"]); got["copy"] = "deleted after its voice was taken"   # the rule in research/voice/DATA.md: a full track from the web goes as soon as its voice is out
-        else: log(f"web track {got['key']}: voice pulled out of {len(got.get('stems', []))} stretches in {got['took_a']['separation']:.0f} s")
     except Exception as e: got["status"] = f"failed: {type(e).__name__}: {str(e)[:120]}"; log(f"! a web file failed and was set aside: {type(e).__name__}: {str(e)[:120]}")
 
 
