@@ -35,13 +35,43 @@ Controls (command line `key=value`, or on the `# neural` line): gender, breath, 
 
 huggingface.co is blocked on this network; github.com and modelscope.cn work. Downloads were done with many range connections (single connections get almost nothing).
 
+## Status (latest first)
+
+- SoulX-Singer is dropped (rated 2 of 5 twice, "very robotic"). The code path stays in neural.py (`--voice f1`) but nothing starts it unless a recording is named as the voice; its worker is not running. chiaki is dropped from automatic choice (accent); it sings only when a score names it.
+- Limits on this machine: one compute process at a time, 2 threads (neural.py sets them itself; `NEURAL_THREADS=n` overrides), `nice -n 10`, check `memory_pressure | tail -1` first.
+- Automatic body-to-voice: women -> azure (then leona), men -> tiger (then canary).
+
+## For other agents: alignment and timing (both exist)
+
+**(a) Exact alignment of a render.** `.venv/bin/python tools/neural.py write scores/NAME.txt --align` writes `sounds/NAME/SOUND-v1-1.align.json` beside each wav:
+`{score, sound, wav, sr, bpm, key, seconds, takes: [{take, line, at, text, voice, seed, gain, pan, controls, onset_ms, phonemes: [{ph, token, start, end, note, syllable, word, vowel}], notes: [{start, end, midi}], pitch: {start, hop, midi: [...]}, variance: {breathiness: [...], ...}}]}`.
+Times are seconds in the written wav. `ph` is ARPAbet (plus SP silence, AP breath, AX the weak "uh"); `note` is the written MIDI note under the phoneme; `pitch.midi` is the curve fed to the voice (semitones, one value every `hop` s from `start`); `onset_ms` is what the timing check heard for each syllable. From Python: `import neural; x, lead, err = neural.timed(syl, "tiger", seed); a = neural.aligned(neural.perform.last, t0)`.
+
+**(b) Vowel onsets of ANY wav against a score.** `.venv/bin/python tools/neural.py timing FILE.wav scores/NAME.txt [SOUND] [shift=SECONDS] [--json]` prints each word with the ms its vowel starts after (+) or before (-) the written beat, then `vowels start +3 ms from the beat, spread 12 ms (10 of 11 measured)`. The wav must begin at the score's beat 0 (as vocal.py, neural.py and own.py write them); `shift=` if it begins later. From Python: `neural.timing(path_or_array, score, sound=None, shift=0.)` -> `{rows: [(word, written_s, ms or None)], mean, spread, measured, of}`; `neural.starts(x, [(time, length, onset_consonants)])` is the detector (level between 500 and 4000 Hz coming within 6 dB of the vowel's own level, 3 dB after l r w y h). Against DiffSinger's known phoneme boundaries it reads mean 0 to 2 ms, spread 10 to 16 ms on native voices; syllables with no dip before the vowel are reported as not measurable.
+
+## Timing controls (done)
+
+`write` prints the measured timing per sound. `tight=1` (default) sings a phrase, measures every vowel, and sings it again with the differences removed (kept only if closer): scores/grid.txt went from spread 23/18/11 ms to 8/12/6 ms. `tight=0` sings once. `push=MS` moves every vowel late or early; a take's `late=` moves the whole take. Controls can follow a `#` at the end of an `@` line for that phrase only (`@4 hold:A4:1 ... # push=-10 tight=0`).
+
+## Held notes (done, on by default: `life=1`, `rate=5.4`)
+
+Measured on 30 held notes of the dry singers in `singers/` against DiffSinger renders: the pitch models give vibrato (but uneven: one note 100 cents each way, the next 8 cents and dead; at 5.9 Hz where singers are at 4.8 to 5.9), loudness moves 2.5 dB inside a held note where singers move 5, it beats 0.4 dB with the vibrato (singers 0.7 to 1.0), brightness moves 1.3 dB (singers 4.7).
+`life` works on notes over half a second: vibrato slowed to `rate`, faint vibrato brought up to about 25 cents and wobble over 52 calmed, small at the start of the note and deepening; the note's own loudness shape made larger plus a swell, a slow waver and a beat with the vibrato; brightness follows loudness and vibrato and wanders (done on the mel spectrum before the vocoder); on azure also breath at the note's edges and tension with loudness. `life=0` is the model untouched; up to 2.
+
+## Fast tempo
+
+Consonant lengths barely change between 90 and 160 BPM (the duration model keeps them); what shrank was short vowels: at 140 BPM an eighth note is 214 ms and "the" before "light" kept a 58 ms vowel next to a 151 ms L. Now the vowel keeps half of a short note (up to 130 ms) and the consonants give way. The transposed key (C minor, +3) pushes women's voices high, which is the other half of "sounds sped up": listening files in both keys are in ~/Downloads.
+
+## Ranges
+
+`voices` prints each voice's comfortable range and `write` prints a `!` line when a take leaves it. Measured (`neural.py range VOICE`, 25 renders, heavy: do not run while others compute): tiger A#2 to F4, azure D3 to B5. canary (A2 to F4) and leona (F3 to G5) are estimates until measured.
+
 ## What the person said
 
 DiffSinger chiaki 3/5 on the high line, 1/5 on the low man's line (out of its range). "Better, but can we get steerable results, aligned with BPM?" So timing and steering are the point now.
 
 ## Next steps (in order)
 
-1. Timing as a measured control: vowel onsets on the written beat, `write` prints the measured mean and spread per sound; `push=` ms and `tight=0..1`; per-line controls after `#` on an `@` line.
-2. `voices` lists each voice's comfortable range; `write` prints a `!` line when a take leaves it.
-3. SoulX-Singer on scores/grid.txt with reference voices (singers/f*.wav, m*.wav, cast) and `pitch=curve`; listening files to ~/Downloads as "neural test - ...wav".
-4. Not done: steps/cfg quality sweep for SoulX-Singer, melody mode vs score mode by ear, whisper path for a reference with no words file.
+1. Teacher clips for the studio's own model: `tools/teach.py` (being written): varied English lines by azure, leona, tiger, canary into `models/own/data/extra/T-VOICE/` in the data contract of research/voice/notes/own.md, resumable, slow in the background.
+2. Measure leona and canary ranges when the machine is free (`neural.py range leona canary`).
+3. Held notes: the person has to hear the before/after pairs in ~/Downloads ("neural test - DiffSinger_tiger_held_notes_BEFORE / AFTER").

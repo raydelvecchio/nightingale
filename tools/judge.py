@@ -1,9 +1,11 @@
-"""The judge: can a machine tell this voice from a real singer? A discriminator trained on the real singers in singers/ against every version of the built voice.
-judge.py FILE.wav [...] | rank FILES | why FILE | train [EXTRA_SYNTH.wav ...] | auditions | calibrate | setup
-The score is "fools the judge": 100 x the chance, averaged over 1.5 s windows, that the judge takes the voice for one of the real singers. Real singers it never heard score high; a built voice scores near 0 until it is good.
-`train` renders fresh phrases with the current vocal.py and keeps every older render, so as the built voice improves the judge gets harder, never easier.
-`why` says what gives a file away: which kinds of measure, which bands and movement rates, and which seconds. Pretrained outside judges (see EXT) are printed alongside when their weights are on disk.
-Lives in its own environment (models/judge/.venv: torch, scikit-learn); `setup` builds it. Nothing is downloaded while judging."""
+"""The judge: does this voice sound like a person singing? Trained on real singers, on every version of the built voice, and on what the person said on the auditions page.
+judge.py FILE.wav [...] | rank FILES | why FILE | train [EXTRA_SYNTH.wav ...] | auditions | progress | calibrate | setup
+stars: its guess at the person's 1 (a robot) to 5 (a person), learnt from their ratings; a take they rated shows their stars. Every run prints how well it has agreed with them, held out, and how its
+written-down forecasts did. Read that line before trusting a number: on a kind of voice they have not rated it is weak.
+score: "fools the judge", 100 x the chance over 1.5 s windows that a discriminator takes the voice for a real singer it never heard, times the chance that it lies where real singing lies at all.
+`train` renders fresh phrases with the current vocal.py and keeps every older render, so the judge only gets harder. `why` says what gives a file away, in which bands, rates and seconds.
+`auditions` scores every take on the auditions page and freezes its first verdict on each unrated one. `progress` is the scoreboard for the own model's checkpoints: words, word endings, pitch, timing, tone.
+Lives in its own environment (models/judge/.venv); `setup` builds it. One process, two threads, low priority unless JUDGE_JOBS says otherwise. Nothing is downloaded while judging."""
 import glob, hashlib, json, os, pickle, re, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -20,6 +22,8 @@ if not os.environ.get("JUDGE_ONLINE"): os.environ["HF_HUB_OFFLINE"] = "1"; os.en
 import numpy as np, soundfile as sf
 from scipy.signal import butter, resample_poly, sosfiltfilt
 from scipy.ndimage import uniform_filter1d as box
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from phones import CON  # which consonants hiss, stop or hum
 from math import gcd
 
 VER = 4  # change when the features change: old caches and models are ignored
@@ -466,6 +470,146 @@ def auditions(J):
     print(); agree(J)
 
 
+# ---------- the scoreboard for the studio's own singing model ----------
+PVER = 2
+HELP = r"""
+import sys, json, os
+os.environ.setdefault("HF_HUB_OFFLINE", "1"); sys.path.insert(0, sys.argv[1]); job = json.load(sys.stdin); out = dict(stt={}, phones={})
+from phones import say, syllables
+for w in job["words"]:
+    try: out["phones"][w] = syllables(say(w))
+    except Exception: out["phones"][w] = None
+if job["stt"]:
+    import soundfile as sf, numpy as np
+    from scipy.signal import resample_poly
+    from math import gcd
+    from faster_whisper import WhisperModel
+    m = WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=2)
+    for f in job["stt"]:
+        x, sr = sf.read(f, dtype="float32", always_2d=True); x = x.mean(1); g = gcd(16000, sr); x = resample_poly(x, 16000 // g, sr // g).astype("f4")
+        seg, _ = m.transcribe(x, language="en", beam_size=5, condition_on_previous_text=False); out["stt"][f] = " ".join(t.text.strip() for t in seg)
+json.dump(out, sys.stdout)
+"""
+
+
+def midi(n):
+    m = re.fullmatch(r"([A-G])([#b]?)(\d)", n); return dict(C=0, D=2, E=4, F=5, G=7, A=9, B=11)[m[1]] + {"#": 1, "b": -1, "": 0}[m[2]] + 12 * int(m[3]) + 12
+
+
+def line_of(score, sound):
+    """The written line of one sound of a score: (bpm, the beat it starts on, [(word, [(start beat, beats, note)] per syllable)])."""
+    bpm = 120.; cur = None
+    for l in open(f"{ROOT}/scores/{score}.txt"):
+        w = re.sub(r"(^|\s)#.*", "", l).split()
+        if not w: continue
+        if w[0] == "bpm": bpm = float(w[1])
+        elif w[0] == "sound": cur = w[1]
+        elif w[0].startswith("@") and cur == sound:
+            t = 0.; words = []
+            for tok in w[1:]:
+                wd, _, rest = tok.partition(":")
+                if wd == "_": t += float(rest); continue
+                notes, _, beats = rest.partition(":"); syl = []
+                for nn, bb in zip(notes.split("/"), beats.split("/")): d = sum(float(v) for v in bb.split("~")); syl.append((t, d, midi(nn.split("~")[0]))); t += d
+                words.append((wd.rstrip("!?").replace("/", ""), syl))
+            return bpm, float(w[0][1:]), words
+    return None
+
+
+def written(path):
+    """Which written line a render sings, and whether its place in the file is known: (score, sound, known). Checkpoint renders in models/own/renders sing the two lines of scores/first.txt
+    after an unknown lead-in; takes named hook, soft, belt, alt or man sing that sound of scores/grid.txt with the first word on the written beat."""
+    b = os.path.basename(path).lower()
+    if "/own/renders/" in path: return ("first", "low" if "leo" in b else "solo", False)
+    tok = re.split(r"[^a-z0-9]+", b); return next((("grid", k, True) for k in ("soft", "belt", "alt", "man", "hook") if k in tok), None)
+
+
+def perf(path, line, ph):
+    """What a singing teacher would mark on one take: tone balance always; and against the written line: pitch, timing, and whether each word is finished."""
+    x = load(path); A = analyse(x); n = len(A["L"]); f0 = A["f0"]; voi = A["voi"]; per = A["per"]; M = np.maximum(A["M"], A["M"].max() - 70); P = 10 ** (M / 10); L = np.maximum(A["L"], A["L"].max() - 60)
+    lvl = lambda lo, hi: 10 * np.log10(P[:, (CEN >= lo) & (CEN < hi)].sum(1) + 1e-12)
+    low = lvl(100, 1000); mid = lvl(1000, 3000); hi = lvl(3000, 14000); loud = voi & (L > L.max() - 25); loud = loud if loud.sum() > 10 else L > L.max() - 25; md = lambda v: float(np.median(v))
+    out = dict(air=md(lvl(4000, 14000)[loud] - low[loud]), presence=md(lvl(2000, 5000)[loud] - low[loud]), mud=md(lvl(150, 500)[loud] - lvl(1000, 4000)[loud]), definition=md(M[loud].std(1)), seconds=n / FR)
+    if not line: return out
+    bpm, at, words = line[:3]; b = 60 / bpm; syl = [(w, t * b, d * b, m, k == len(sy) - 1) for w, sy in words for k, (t, d, m) in enumerate(sy)]; cents = 1200 * np.log2(np.maximum(f0, 1) / 440) + 6900; fr = lambda t: int(np.clip(round(t * FR), 0, n))
+    # where the line sits in the file: slide it until the sung pitch fits the written notes best (near the written beat when that is known)
+    cand = np.arange(0, max(.02, n / FR - syl[-1][1] - .2), .01); known = line[3] if len(line) > 3 else False; cand = cand[np.abs(cand - at * b) < .3] if known else cand
+    fit = [sum((voi[fr(c + t):fr(c + t + d)] & (np.abs(cents[fr(c + t):fr(c + t + d)] - 100 * m) < 150)).sum() for _, t, d, m, _ in syl) for c in cand]; tau = float(cand[int(np.argmax(fit))]); t0 = at * b if known else tau
+    # pitch: the middle of every note against the written note
+    pe = []
+    for _, t, d, m, _ in syl:
+        a, z = fr(tau + t + .2 * d), fr(tau + t + .8 * d); v = voi[a:z]; pe.append(float(np.median(cents[a:z][v]) - 100 * m) if v.sum() >= 3 else None)
+    got = [abs(e) for e in pe if e is not None]; out.update(pitch=float(np.median(got)) if got else None, in_tune=float(np.mean([e <= 50 for e in got])) if got else 0., unsung=sum(e is None for e in pe), notes=len(pe), found=tau)
+    # timing: where each vowel begins (the steepest rise of the body of the sound) against the beat
+    rise = np.r_[np.zeros(3), low[6:] - low[:-6], np.zeros(3)]; dev = []
+    for _, t, d, m, _ in syl:
+        a, z = fr(tau + t - .15), fr(tau + t + .15)
+        if z - a > 4 and rise[a:z].max() >= 3: dev.append((a + int(np.argmax(rise[a:z]))) / FR - (t0 + t))
+    if len(dev) >= 3: dev = np.array(dev); out.update(late=float(1000 * dev.mean()) if known else None, spread=float(1000 * dev.std()), onsets=len(dev))
+    # word endings: is the consonant that closes each word there? A hiss for s and f, a gap (and a burst before a silence) for t, d and k, a dulled hum for m, n and l
+    tot = 0; hit = 0; miss = []
+    for i, (w, t, d, m, last) in enumerate(syl):
+        coda = [c for c in (ph.get(w) or [[[], "", []]])[-1][2]] if last else []
+        if not coda: continue
+        te = tau + t + d; nxt = tau + syl[i + 1][1] if i + 1 < len(syl) else None; a = fr(max(te - .22, tau + t + .35 * d)); z = fr(min(te + .12, nxt + .06) if nxt is not None else te + .2); va, vz = fr(tau + t + .25 * d), fr(tau + t + .6 * d)
+        V = np.zeros(n, bool); V[va:vz] = True; V &= voi; V = V if V.sum() >= 3 else loud; Lv = np.median(L[V]); bal = np.median((hi - low)[V]); tilt = np.median((mid - low)[V]); hv = np.median(hi[V]); W = slice(a, max(z, a + 4))
+        for c in coda:
+            kind = CON[c]["kind"]; tot += 1
+            if kind == "fric": ok = (((hi - low)[W] > bal + 12) & (L[W] > Lv - 30)).sum() >= 4
+            elif kind == "stop":
+                if nxt is not None and nxt - te <= .25: ok = bool(runs(L[W] < Lv - 12, 3) or runs((hi[W] < hv - 15) & (L[W] > Lv - 12), 3))  # before another word: the sound stops, or only its top does (a voiced d)
+                else:  # before a silence: after the vowel a small burst must stand out of whatever follows it, and be brighter than the vowel was
+                    v = np.flatnonzero(L[a:fr(te + .08)] > Lv - 12); u = np.arange(a + (v[-1] + 1 if len(v) else 0), fr(te + .08)); u = u[~voi[u]]
+                    ok = len(u) >= 4 and bool(runs((L[u] > np.median(L[u]) + 8) & ((hi - low)[u] > bal + 10), 2))
+            elif kind in ("nasal", "glide"): ok = bool(runs(voi[W] & ((mid - low)[W] < tilt - 8) & (L[W] > Lv - 20), 3))
+            else: tot -= 1; continue
+            hit += bool(ok); miss += [] if ok else [f"{w} ({c.lower()})"]
+    out.update(ends=hit, ends_of=tot, missing=miss); return out
+
+
+def progress(J):
+    """One row for every render of the own model, cheapest first: only new files are measured, one after another."""
+    own = sorted(glob.glob(f"{ROOT}/models/own/renders/*.wav")) + sorted(glob.glob(f"{ROOT}/auditions/own-model/*.wav")); ref = sorted(glob.glob(f"{ROOT}/sounds/grid/*.wav"))
+    real = sorted(glob.glob(f"{ROOT}/singers/*.wav")) + sorted(glob.glob(f"{DATA}/real/*/*.wav")); os.makedirs(CACHE, exist_ok=True); res = {}; todo = []
+    for f in own + ref + real:
+        st = os.stat(f); w = written(f) if f not in real else None; cf = f"{CACHE}/prog-" + hashlib.sha1(f"{f}|{st.st_mtime_ns}|{st.st_size}|{VER}|{PVER}|{w}".encode()).hexdigest()[:20] + ".json"
+        if os.path.exists(cf): res[f] = json.load(open(cf))
+        else: todo.append((f, w, cf))
+    if todo:
+        lines = {w[:2]: line_of(*w[:2]) for _, w, _ in todo if w}; py = f"{ROOT}/.venv/bin/python"; job = dict(words=sorted(set(wd for l in lines.values() if l for wd, _ in l[2])), stt=[f for f, w, _ in todo if w])
+        try: r = subprocess.run(["nice", "-n", "10", py, "-c", HELP, f"{ROOT}/tools"], input=json.dumps(job), capture_output=True, text=True, env={k: v for k, v in dict(os.environ, OMP_NUM_THREADS="2", HF_HUB_OFFLINE="1").items() if k not in ("HF_HOME", "TORCH_HOME")}); H = json.loads(r.stdout[r.stdout.index("{"):])
+        except Exception as e: print(f"(speech-to-text unavailable: {e}: {r.stderr[-300:] if 'r' in dir() else ''})", file=sys.stderr); H = dict(stt={}, phones={})
+        for f, w, cf in todo:
+            l = lines.get(w[:2]) if w else None; d = perf(f, (*l, w[2]) if l else None, H["phones"])
+            if l:
+                want = " ".join(wd for wd, _ in l[2]); h = H["stt"].get(f); import difflib; cl = lambda t: re.sub(r"[^a-z ]", "", t.lower().replace("'", "")).split()
+                d.update(line=f"{w[0]}/{w[1]}", want=want, heard=h, words=difflib.SequenceMatcher(None, cl(want), cl(h)).ratio() if h is not None else None)
+            json.dump(d, open(cf, "w")); res[f] = d
+    rr = {k: np.percentile([res[f][k] for f in real], [5, 50, 95]) for k in ("air", "presence", "mud", "definition")}; rows = []
+    for f in own + ref:
+        d = res[f]; s, t, p, X = score(J, f); b = os.path.basename(f)[:-4]; m = re.search(r"step(\d+)", b) or re.search(r"(\d+)k-steps", b); step = int(m[1]) * (1000 if m and "k-steps" in m[0] else 1) if m else None
+        rows.append((f in ref, d.get("line", ""), step or 0, ("DiffSinger: " if f in ref else "") + os.path.relpath(f, ROOT).replace("models/own/renders/", "").replace("auditions/own-model/", "").replace("sounds/grid/", "")[:-4], step, d, stars(J, p, X), s, said(f)))
+    rows.sort(key=lambda r: (r[0], r[1], r[2])); pc = lambda v: "" if v is None else f"{v:.0%}"; sg = lambda v: f"{v:+.0f}"
+    out = [f"## The own model, checkpoint by checkpoint (`judge.py progress`, {time.strftime('%Y-%m-%d %H:%M')})", "",
+           "| take | steps | line | words heard | word ends | pitch off | in tune | timing | air | presence | mud | definition | judge 1-5 | fools 0-100 | person |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for isref, ln, _, name, step, d, m, s, h in rows:
+        tim = "" if "spread" not in d else (f"{sg(d['late'])} ms, " if d.get("late") is not None else "") + f"±{d['spread']:.0f} ms"
+        out.append(f"| {name} | {step or ''} | {ln} | {pc(d.get('words'))} | {d['ends']} of {d['ends_of']} | {'' if d.get('pitch') is None else '%.0f cents' % d['pitch']} | {pc(d.get('in_tune'))}{' (%d unsung)' % d['unsung'] if d.get('unsung') else ''} | {tim} | {d['air']:.0f} | {d['presence']:.0f} | {d['mud']:.0f} | {d['definition']:.1f} | {m:.1f} | {s:.0f} | {'%.0f' % h if h else ''} |"
+                   if "ends" in d else f"| {name} | {step or ''} | | | | | | | {d['air']:.0f} | {d['presence']:.0f} | {d['mud']:.0f} | {d['definition']:.1f} | {m:.1f} | {s:.0f} | {'%.0f' % h if h else ''} |")
+    out.append(f"| real singers ({len(real)} recordings): 5th to 95th percentile (middle) | | | | | | | | " + " | ".join(f"{rr[k][0]:.0f} to {rr[k][2]:.0f} ({rr[k][1]:.0f})" if k != "definition" else f"{rr[k][0]:.1f} to {rr[k][2]:.1f} ({rr[k][1]:.1f})" for k in ("air", "presence", "mud", "definition")) + " | | | |")
+    out += ["", "How to read it. words heard: share of the written words a speech recogniser gets back. word ends: closing consonants found at the ends of words (hiss for s and f, a gap or burst for t, d, k, a dulled hum for m, n, l), out of those written; the DiffSinger rows sing the same words and show what a good take scores, since singers swallow some of them too. "
+            "pitch off: typical distance of a held note from the written one; in tune: notes within 50 cents. timing: average lateness of vowels against the beat (only where the take's place on the grid is known) and their spread. "
+            "air: level above 4 kHz against the body below 1 kHz, dB (lower = duller, 'too soft'). presence: 2-5 kHz against the body. mud: 150-500 Hz against 1-4 kHz (higher = muddier). definition: how sharply the resonances stand out in each instant, dB (lower = blurred). "
+            "judge 1-5 is the estimate of the person's stars (rough: see the agreement lines above); person is what they said.", ""]
+    for isref, ln, _, name, step, d, m, s, h in rows:
+        twin = next((r[5] for r in rows if r[0] and r[1] == ln), None) if not isref else None
+        if d.get("heard") is not None: out.append(f"- {name}: heard \"{d['heard']}\" for \"{d['want']}\"" + (f"; unfinished: {', '.join(d['missing'])}" if d.get("missing") else "; every word end found") + (f"; line found {d['found']:.2f} s into the file" if not isref else "")
+                                                  + (f"; against DiffSinger singing the same line: air {d['air'] - twin['air']:+.0f} dB, presence {d['presence'] - twin['presence']:+.0f} dB, mud {d['mud'] - twin['mud']:+.0f} dB, definition {d['definition'] - twin['definition']:+.1f} dB, word ends {d['ends']} against {twin['ends']}, words heard {d['words']:.0%} against {twin['words']:.0%}" if twin and d.get('words') is not None and twin.get('words') is not None else ""))
+    txt = "\n".join(out); print(txt); nf = f"{ROOT}/research/voice/notes/judge.md"
+    if os.path.exists(nf) and "<!-- progress -->" in open(nf).read():
+        a = open(nf).read(); i = a.index("<!-- progress -->"); j = a.index("<!-- /progress -->"); open(nf, "w").write(a[:i] + "<!-- progress -->\n" + txt + "\n" + a[j:]); print(f"\n(written into {os.path.relpath(nf, ROOT)})")
+
+
 def short(path):
     i = sf.info(path); return i.frames / i.samplerate < WIN / FR
 
@@ -559,5 +703,6 @@ if __name__ == "__main__":
     elif a[0] == "why": [why(judge(), f) for f in a[1:]]
     elif a[0] == "calibrate": calibrate(judge())
     elif a[0] == "auditions": auditions(judge())
+    elif a[0] == "progress": progress(judge())
     elif a[0] == "rank": show(judge(), a[1:], rank=True)
     else: show(judge(), a)

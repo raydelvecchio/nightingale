@@ -276,7 +276,13 @@ def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
         hz = np.linspace(0, 1, mel.shape[-1] + 2)[1:-1]; lo, hi = (lambda f_: f_ * 3 / 200 if f_ < 1000 else 15 + 27 * np.log(f_ / 1000) / np.log(6.4))(float(A.get("mel_fmin", 40))), (lambda f_: 15 + 27 * np.log(f_ / 1000) / np.log(6.4))(float(A.get("mel_fmax", 16000)))
         ml = lo + hz * (hi - lo); fq = np.where(ml < 15, ml * 200 / 3, 1000 * np.exp((ml - 15) * np.log(6.4) / 27)); octs = np.clip(np.log2(fq / 700), -1., 3.5)
         unit = np.log(10) / 20 if str(A.get("mel_base", "10")) == "e" else 1 / 20; lv = np.log(np.exp(2 * mel[0] * (1 if unit > .1 else np.log(10))).mean(1) + 1e-9) * 10 / np.log(10)  # dB, frame by frame, as the model sang it
-        dev = gaussian_filter1d(lv - gaussian_filter1d(lv, .6 / hop), .05 / hop); L["loud"] = L["loud"] + .8 * L["grow"] * np.clip(dev, -6, 6)  # whatever shape the model gave a held note, it is made larger: singers move twice as far
+        lv = gaussian_filter1d(lv, .03 / hop)
+        for i, j, w in L["spans"]:  # singers move about 5 dB inside a held note. Whatever shape the model gave it is made larger when it is flatter than that, and the whole is held back when it is already more
+            j = min(j, len(lv)); q = slice(i + int(.15 / hop), j - int(.05 / hop))
+            if q.stop - q.start < 8: continue
+            own_ = np.percentile(lv[q], 95) - np.percentile(lv[q], 5); tq = np.arange(j - i) * hop; gate = np.clip((tq - .08) / .12, 0, 1) * np.clip((j - i - np.arange(j - i)) * hop / .06, 0, 1)
+            add = L["loud"][i:j] + w * float(np.clip((3.2 - own_) / max(own_, .5), 0, 1)) * gate * np.clip(lv[i:j] - np.median(lv[q]), -6, 6); tot = (lv[i:j] + add)[q.start - i:q.stop - i]; got = np.percentile(tot, 95) - np.percentile(tot, 5)
+            L["loud"][i:j] = add * (float(np.clip((6. - own_) / max(got - own_, .1), .25, 1)) if got > 6. else 1.)
         mel = mel + ((L["loud"][:, None] + L["tilt"][:, None] * octs[None]) * unit)[None].astype(mel.dtype)
     vd = next((d for d in (os.path.join(A["_dir"], str(A.get("vocoder", "dsvocoder"))), A["_dir"] + "/dsvocoder", f"{SVS}/vocoders/{A.get('vocoder')}") if os.path.exists(d + "/vocoder.yaml")), None)
     if not vd: raise ValueError(f"{b.name} needs the vocoder '{A.get('vocoder')}': unpack it into models/svs/vocoders/{A.get('vocoder')}/")
@@ -442,13 +448,14 @@ def alive(pit, notes, hop, life=1., rate=5.4, seed=1, drawn_=False):
     Returns the pitch (vibrato slowed to `rate`, small at first and deepening), dB of loudness, dB an octave of brightness, and dB of breath, for every frame."""
     n = len(pit); rng = np.random.default_rng(seed * 9176 + 5); fr = 1 / hop; loud = np.zeros(n); tilt = np.zeros(n); air = np.zeros(n); pit = pit.copy(); a = 0
     slow_ = lambda sec: (lambda u: u / (u.std() + 1e-9))(gaussian_filter1d(rng.normal(size=n + 200), sec * fr)[100:100 + n])
-    wav1, wav2 = slow_(.35), slow_(.12); smooth = gaussian_filter1d(pit, .085 * fr); fast = pit - smooth; beat = np.zeros(n); grown = np.zeros(n)
+    wav1, wav2 = slow_(.35), slow_(.12); smooth = gaussian_filter1d(pit, .085 * fr); fast = pit - smooth; beat = np.zeros(n); spans = []
     for k, (m, d, r) in enumerate(notes):
         i, j = a, a + int(d); a = j; T = d * hop
         if r or T < .5: continue
         w = life * float(np.clip((T - .35) / .65, 0, 1)); x = np.arange(j - i) / max(1, j - i - 1); t = np.arange(j - i) * hop; last = k + 1 >= len(notes) or notes[k + 1][2]
         # loudness: opens, peaks about a third of the way in, eases, and falls away before a silence
-        loud[i:j] += w * (-1.5 * (1 - np.sin(np.pi / 2 * np.minimum(1, x / .33))) - 1. * np.clip((x - .33) / .55, 0, 1) - (3. if last else 1.) * np.clip((x - .82) / .18, 0, 1) ** 2 + .7); grown[i:j] = w
+        gate = np.clip((t - .06) / .12, 0, 1)  # the first tenth of a second is left as the model sang it: that is where the ear hears the beat
+        loud[i:j] += w * gate * (-1.5 * (1 - np.sin(np.pi / 2 * np.minimum(1, x / .33))) - 1. * np.clip((x - .33) / .55, 0, 1) - (3. if last else 1.) * np.clip((x - .82) / .18, 0, 1) ** 2 + .7); spans.append((i, j, w))
         air[i:j] += w * 2.5 * (np.clip(1 - t / .18, 0, 1) + np.clip(1 - (T - t) / .25, 0, 1) * (1 if last else .4))
         c0 = i + int(.1 * fr); c1 = j - int(.04 * fr)
         if c1 - c0 < int(.3 * fr): continue
@@ -456,17 +463,18 @@ def alive(pit, notes, hop, life=1., rate=5.4, seed=1, drawn_=False):
         if not drawn_:
             zc = np.sum(np.diff(np.sign(v)) != 0) / 2 / ((c1 - c0) * hop)  # how fast the model's vibrato beats
             if rate and 4 < zc < 8 and abs(zc - rate) > .15: v = np.interp(np.arange(c1 - c0) * (rate / zc), np.arange(c1 - c0), v)  # played slower: the same wobble, at a singer's speed
-            tt = np.arange(c1 - c0) * hop; dep = np.std(v[tt > min(.25, .4 * tt[-1])]) * 141  # cents each way once the note has settled. The models are uneven: one held note gets 100 cents of wobble, the next 8 and sounds dead
-            if dep < 8: v = v + (26 - dep) / 100 * np.sin(np.cumsum(2 * np.pi * (rate or 5.4) * (1 + .05 * wav1[c0:c1]) * hop) + rng.uniform(0, 6.28)) * (1 + .2 * wav2[c0:c1])  # a note with no vibrato at all is given one, never quite regular
-            elif dep < 24: v = v * min(2.5, 25 / dep)  # a faint one is brought up to a singer's
-            elif dep > 52: v = v * 52 / dep  # and a wobble is calmed
+            vs = gaussian_filter1d(v, .12 * fr); vb = v - vs  # the slide into the note and its drift, and the vibrato on top: only the vibrato is reshaped
+            tt = np.arange(c1 - c0) * hop; dep = np.std(vb[tt > min(.25, .4 * tt[-1])]) * 141  # cents each way once the note has settled. The models are uneven: one held note gets 100 cents of wobble, the next 8 and sounds dead
+            if dep < 8: vb = vb + (26 - dep) / 100 * np.sin(np.cumsum(2 * np.pi * (rate or 5.4) * (1 + .05 * wav1[c0:c1]) * hop) + rng.uniform(0, 6.28)) * (1 + .2 * wav2[c0:c1])  # a note with no vibrato at all is given one, never quite regular
+            elif dep < 24: vb = vb * min(2.5, 25 / dep)  # a faint one is brought up to a singer's
+            elif dep > 52: vb = vb * 52 / dep  # and a wobble is calmed
             grow = (.3 + .7 * np.clip((tt - .12) / .5, 0, 1) ** 1.5) * (1 + .3 * tt / max(T, .5)); grow = 1 + w * (grow - 1) if w < 1 else grow
-            edge = np.minimum(1, np.minimum(np.arange(c1 - c0), np.arange(c1 - c0)[::-1]) / (.04 * fr)); pit[c0:c1] = smooth[c0:c1] + fast[c0:c1] * (1 - edge) + v * grow * edge
+            edge = np.minimum(1, np.minimum(np.arange(c1 - c0), np.arange(c1 - c0)[::-1]) / (.04 * fr)); pit[c0:c1] = smooth[c0:c1] + fast[c0:c1] * (1 - edge) + (vs + vb * grow) * edge
         nv = (pit[c0:c1] - gaussian_filter1d(pit[c0:c1], .085 * fr)); beat[c0:c1] = np.clip(nv / (np.percentile(np.abs(nv), 90) + 1e-6), -1.3, 1.3) * w
     loud = gaussian_filter1d(loud, .03 * fr); held = gaussian_filter1d((loud != 0) * 1., .05 * fr) * life
-    loud = loud + held * (1.3 * wav1 + .6 * wav2) + .8 * beat  # it wavers, and each swing of vibrato is a little louder at the top
+    loud = loud + held * (.9 * wav1 + .45 * wav2) + .8 * beat  # it wavers, and each swing of vibrato is a little louder at the top
     tilt = .3 * loud + .55 * beat + held * (.75 * slow_(.25) + .4 * slow_(.07))  # dB an octave above 700 Hz: louder is brighter, and the tone never sits still
-    return dict(pitch=pit, loud=loud, tilt=tilt, air=gaussian_filter1d(air, .03 * fr), grow=gaussian_filter1d(grown, .05 * fr))
+    return dict(pitch=pit, loud=loud, tilt=tilt, air=gaussian_filter1d(air, .03 * fr), spans=spans)
 
 
 def aligned(last, t0):
@@ -635,11 +643,11 @@ if __name__ == "__main__":
         if "--pitch" in a: ctl["pitch"] = a.pop(a.index("--pitch") + 1); a.remove("--pitch")
         if set(ctl) - set(CTL) - {"shift"}: raise ValueError(f"controls are: {', '.join(CTL)}")
         only = a.pop(a.index("--voice") + 1) if "--voice" in a else None; a = [x for x in a if x != "--voice"]; c = a[0] if a else ""
-        al = "--align" in a; a = [x for x in a if x != "--align"]
+        al = "--align" in a; js = "--json" in a; a = [x for x in a if x not in ("--align", "--json")]; c = a[0] if a else ""
         if c == "write": write(a[1], only, al, **ctl)
         elif c == "timing":
             r = timing(a[1], a[2], a[3] if len(a) > 3 else None, float(ctl.get("shift", 0)))
-            if "--json" in sys.argv: print(json.dumps(r))
+            if js: print(json.dumps(r))
             else: print(" ".join(f"{w}{'?' if v is None else f'{v:+.0f}'}" for w, _, v in r["rows"])); print(f"vowels start {r['mean']:+.0f} ms from the beat, spread {r['spread']:.0f} ms ({r['measured']} of {r['of']} measured)" if r["measured"] else "starts not measurable")
         elif c == "judge": judge(a[1])
         elif c == "voices": voices()

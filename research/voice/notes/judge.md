@@ -129,6 +129,34 @@ forecasts written down before the person rated the take: 32. First verdicts: ran
   biggest forecast miss: steering/same-words-a-different-melody: forecast 1.8, the person 4
 
 <!-- progress -->
+## The own model, checkpoint by checkpoint (`judge.py progress`, 2026-12-27 22:39)
+
+| take | steps | line | words heard | word ends | pitch off | in tune | timing | air | presence | mud | definition | judge 1-5 | fools 0-100 | person |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| step10000-leo | 10000 | first/low | 80% | 4 of 4 | 9 cents | 100% | ±34 ms | -30 | -19 | 13 | 15.2 | 3.4 | 45 |  |
+| step5000-ana | 5000 | first/solo | 0% | 2 of 4 | 0 cents | 100% | ±39 ms | -33 | -23 | 6 | 16.2 | 3.0 | 31 |  |
+| step10000-ana | 10000 | first/solo | 0% | 3 of 4 | 0 cents | 100% | ±42 ms | -32 | -22 | 4 | 16.3 | 3.1 | 35 |  |
+| early-alto-hook-12k-steps | 12000 | grid/hook | 73% | 6 of 9 | 6 cents | 100% | -65 ms, ±82 ms | -35 | -23 | 7 | 15.8 | 2.2 | 40 | 2 |
+| early-alto-soft-12k-steps | 12000 | grid/soft | 50% | 6 of 9 | 7 cents | 100% | -88 ms, ±89 ms | -33 | -31 | 19 | 12.9 | 3.0 | 72 | 3 |
+| DiffSinger: alt-v1-1 |  | grid/alt | 57% | 7 of 9 | 9 cents | 91% | -17 ms, ±22 ms | -24 | -17 | -4 | 16.6 | 3.3 | 51 |  |
+| DiffSinger: belt-v1-1 |  | grid/belt | 100% | 7 of 9 | 10 cents | 82% | -20 ms, ±22 ms | -21 | -16 | -6 | 16.7 | 3.5 | 70 |  |
+| DiffSinger: hook-v1-1 |  | grid/hook | 100% | 8 of 9 | 10 cents | 91% | -48 ms, ±64 ms | -27 | -22 | 7 | 16.7 | 4.1 | 82 |  |
+| DiffSinger: man-v1-1 |  | grid/man | 100% | 6 of 9 | 9 cents | 73% | -95 ms, ±90 ms | -40 | -20 | 12 | 17.7 | 4.1 | 92 |  |
+| DiffSinger: soft-v1-1 |  | grid/soft | 90% | 6 of 9 | 7 cents | 82% | -20 ms, ±26 ms | -34 | -31 | 18 | 14.2 | 3.4 | 83 |  |
+| real singers (92 recordings): 5th to 95th percentile (middle) | | | | | | | | -45 to -30 (-38) | -35 to -10 (-22) | 3 to 26 (16) | 14.5 to 19.0 (16.3) | | | |
+
+How to read it. words heard: share of the written words a speech recogniser gets back. word ends: closing consonants found at the ends of words (hiss for s and f, a gap or burst for t, d, k, a dulled hum for m, n, l), out of those written; the DiffSinger rows sing the same words and show what a good take scores, since singers swallow some of them too. pitch off: typical distance of a held note from the written one; in tune: notes within 50 cents. timing: average lateness of vowels against the beat (only where the take's place on the grid is known) and their spread. air: level above 4 kHz against the body below 1 kHz, dB (lower = duller, 'too soft'). presence: 2-5 kHz against the body. mud: 150-500 Hz against 1-4 kHz (higher = muddier). definition: how sharply the resonances stand out in each instant, dB (lower = blurred). judge 1-5 is the estimate of the person's stars (rough: see the agreement lines above); person is what they said.
+
+- step10000-leo: heard "Life is not a dream" for "life is but a dream"; every word end found; line found 0.42 s into the file
+- step5000-ana: heard "Holy gospel night" for "hold me close tonight"; unfinished: hold (d), tonight (t); line found 0.41 s into the file
+- step10000-ana: heard "Only for us, my love." for "hold me close tonight"; unfinished: tonight (t); line found 0.41 s into the file
+- early-alto-hook-12k-steps: heard "Hold me close to the light Don't let go of the light" for "hold me close tonight don't let go till the light"; unfinished: tonight (t), till (l), light (t); line found 1.80 s into the file; against DiffSinger singing the same line: air -8 dB, presence -2 dB, mud -0 dB, definition -0.9 dB, word ends 6 against 8, words heard 73% against 100%
+- early-alto-soft-12k-steps: heard "Hold me close the light Hold me close the light" for "hold me close tonight don't let go till the light"; unfinished: tonight (t), till (l), light (t); line found 1.80 s into the file; against DiffSinger singing the same line: air +1 dB, presence -0 dB, mud +1 dB, definition -1.4 dB, word ends 6 against 6, words heard 50% against 90%
+- DiffSinger: alt-v1-1: heard "Hold me close to light, don't let go of your delight" for "hold me close tonight don't let go till the light"; unfinished: till (l), light (t)
+- DiffSinger: belt-v1-1: heard "Hold me close tonight Don't let go till the light" for "hold me close tonight don't let go till the light"; unfinished: tonight (t), light (t)
+- DiffSinger: hook-v1-1: heard "Hold me close tonight Don't let go till the light" for "hold me close tonight don't let go till the light"; unfinished: light (t)
+- DiffSinger: man-v1-1: heard "Hold me close tonight Don't let go till the light" for "hold me close tonight don't let go till the light"; unfinished: tonight (t), till (l), light (t)
+- DiffSinger: soft-v1-1: heard "Hold me close tonight. Don't let go to the light." for "hold me close tonight don't let go till the light"; unfinished: tonight (t), till (l), light (t)
 <!-- /progress -->
 
 ## Outside judges (pretrained models)

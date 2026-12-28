@@ -99,6 +99,42 @@ At 12k steps on scores/grid.txt (128 BPM), `depth` (how much the flow decoder re
 
 The bar (person's ratings): community DiffSinger voices driven by our score get 4/5; complaints: held end notes "too monotone, slightly robotic", fast tempo "sounds sped up". So what must be learned, not ruled: movement inside held notes (pitch model + loudness/breath movement) and consonant timing that follows tempo.
 
+## Version 2 (training now, started 22:34)
+
+After the person's first ratings (soft 3/5, hook 2/5: "too soft", "muddier", "doesn't finish the consonants at the end of words") the model was rebuilt and restarted from zero; v1 stays usable for comparison (`OWN_ACOUSTIC=acoustic-v1 OWN_PITCH=pitch-v1 python tools/own.py write ...`).
+
+What changed (all in `tools/own.py`; `NEW` holds the shape of a new model, an old checkpoint keeps its own):
+- decoder width 384 -> 512 (10.7M weights), batch 24 x 256 frames;
+- consonant frames count 2.5x in both losses (the words are in the consonants; vowels dominated the loss);
+- a fourth expression input, **articulation**: how firmly each consonant was made (per consonant, not smoothed), rendered through the voice key `clarity`;
+- guidance: 10% of training samples get no conditioning, so `sharp` (1..3) can push a render away from the average, against "muddy";
+- **style** input (`studio | house | teacher`) and language input in the acoustic model, style in the performance model; singer table 1024;
+- wet-tier clips are kept away from the acoustic model;
+- the pitch model became a **performance model**: it draws pitch movement together with loudness, breath and tension movement inside notes (4 curves from one sample), so a held note moves as one gesture; `life` scales it, `vibrato` scales the fast pitch part;
+- consonant lengths follow tempo: per consonant, log(length) = a + b log(syllable length) fitted on the singers (`Data.finish`); a crowded syllable gives up vowel before consonants (never below half length), word-final consonants before a rest keep their slow-tempo length;
+- per-word controls in the score: `word:NOTE:BEATS:energy=2,vibrato=0,breath=1,clarity=1,tech=falsetto`.
+
+Resume commands (exactly as running):
+
+    OWN_NOPREP=1 nohup caffeinate -i -s models/own/.venv/bin/python tools/own.py train acoustic --steps 150000 --batch 24 > models/own/logs/run-acoustic.out 2>&1 &
+    OWN_NOPREP=1 nohup caffeinate -i -s models/own/.venv/bin/python tools/own.py train pitch --steps 20000 > models/own/logs/run-pitch.out 2>&1 &
+    nohup models/own/src/loop.sh > /dev/null 2>&1 &     # prep every 4 minutes, 4 workers
+    BASE="https://huggingface.co/datasets/GTSinger/GTSinger/resolve/main/" nohup python3 models/own/src/dl_gts.py models/own/data/dl/gts_en_meta.json models/own/data/gts 4 > models/own/logs/dl_gts.log 2>&1 &
+
+`--steps` is "this many more"; both resume from `models/own/ckpt/{acoustic,pitch}.pt`, which are rewritten every 1000 steps; numbered copies every 5000. Speed: 0.14 s/step alone (30k frames/s), slower while both run. Data at start: 10.1 h (EN-Alto-1 3.2 h, EN-Alto-2 4.4 h, EN-Tenor-1 2.5 h and growing: 1261 of 1845 clips; the two altos are nearly complete). VocalSet download stopped at 2.1 of 2.49 GB (not needed under "house only").
+
+Machine rules (from the coordinator): prep workers and download connections at 4 or fewer, test renders one at a time with `nice -n 10`, check `memory_pressure | tail -1` before anything large.
+
+## House flavour (plan; the person: "studio singers is totally fine, house is for extra flavour, double up or introduce more house into the training set")
+
+Studio singers are the base that teaches words and notes. House is weighted up and made a dial:
+
+1. **Style input.** Both models take `studio | house | teacher`. At render time the style is a direction with an amount: `style=house` (as house records), `style=house:1.5` (further), `style=house:.5` (half way); it is the embedding moved from studio toward house by that factor (`_style`). Per take from the score (`take body=ana style=house:1.5`). Done in code; meaningless until house clips are trained in.
+2. **Oversampling.** House clips are drawn 3x more often than their share (`HOUSE`, capped at half of a batch): dry-tier clips in the acoustic batches, dry and wet tiers in the performance model's batches (where the flavour mostly lives: phrasing against the beat, slides, vibrato habits, held notes). Done in code; applies from the next (re)start of training after house clips exist. Restart = stop and rerun the resume commands above.
+3. **House finish.** Near the end a short low-rate fine-tune on house only, kept beside the neutral model: `python tools/own.py train acoustic --only house --as acoustic-house --steps 5000 --lr 1e-4` (same for `pitch`), rendered with `OWN_ACOUSTIC=acoustic-house OWN_PITCH=pitch-house`.
+4. **Proof.** Once house data is in: the same hook as listening files, neutral and house (`style=house`, `house:1.5`, and the house finish), side by side in `~/Downloads/own model - ...`, plus measured differences (pitch slides, vibrato depth/rate, breathiness, timing against the beat) between them and against the real house clips.
+5. Teacher clips in the house idiom (short hooks, repeats, holds over four beats) are the data agent's; they carry `source: teacher` whatever the idiom.
+
 ## Known problems / next steps (in order)
 
 1. DONE in code from step 10k on: shallow flow (70% of flow training on t in 0.5..1; render starts from the aux mel, voice key `depth`, default .5) and expression curves smoothed to 0.3 s and dropped 40% of the time.

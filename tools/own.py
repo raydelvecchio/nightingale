@@ -1,5 +1,5 @@
 """The studio's own singer: a singing model trained on this computer from recordings of real singers. It reads the same scores as vocal.py.
-own.py write scores/NAME.txt [--voice V] [--stage bank|net] [--out SET] | try "words" [VOICE] [NOTE] | voices | train [acoustic|pitch|all] [--steps N] [--only house] [--batch B] | check SET | data | prep | setup
+own.py write scores/NAME.txt [--voice V] [--stage bank|net] [--out SET] | try "words" [VOICE] [NOTE] | voices | train [acoustic|pitch|all] [--steps N] [--only house] [--as NAME] [--batch B] [--lr R] | check SET | verify [VOICE] [NOTE] | data | prep | setup
 
 What it is
   Nothing here is a hand-set formant. Three learned parts, all in models/own (never committed):
@@ -21,7 +21,7 @@ Voices
     oct      whole octaves added to every note (a man reading a woman's line)                   steps    solver steps (quality against time, default 24)
     life     0..2    how much loudness, breath and tension move inside notes and phrases (1 = as the singers did, 0 = held still)
     clarity  -2..3   how firmly consonants are made (0 = as that singer usually does)            sharp    1..3   pushes the sound away from the average (crisper, more contrast; 1 = off)
-    style    studio | house | teacher: which world the take is sung in (how it is voiced and how it moves); default studio
+    style    studio | house | teacher, with an optional amount (house:1.5, house:.5): which world the take is sung in, both how it is voiced and how it moves
     depth    0..1    how much of the sound the flow decoder re-imagines from the smooth first guess (0 = smooth and plain, 1 = everything; default .5)
   In a score, `take body=NAME` picks the voice (ana, leo, nox, wisp, belt exist, so every vocal.py score sings unchanged), and a take may override
   breath= tension= energy= vibrato= tech= (any voice key) for that take alone. A word ending in ! is sung with more effort, ? with less,
@@ -29,7 +29,7 @@ Voices
 
 Making it better (repeatable; every run continues from the last checkpoint)
   1. put more singing in models/own/data: GTSinger (any language folder with its processed metadata.json; `python models/own/src/dl_gts.py`), VocalSet (data/vocalset),
-     or your own aligned recordings as data/extra/SINGER/NAME.wav + NAME.json {"ph": [...ARPABET...], "ph_durs": [...seconds...], "notes": [...midi or 0...]}.
+     or aligned recordings (the data contract is in research/voice/notes/own.md) as data/extra/SINGER/NAME.wav + NAME.json {"ph": [...ARPABET...], "ph_durs": [...seconds...], "notes": [...midi or 0...]}.
   2. `own.py prep` analyses whatever is new into data/feat (mel, pitch, breathiness, tilt, loudness per frame).
   3. `own.py train all --steps 20000` trains both models further (new singers get a new voice slot automatically); logs/train-*.log has the loss,
      ckpt/*.pt is rewritten every 1000 steps and a test phrase is rendered to models/own/renders/ at every checkpoint so you can hear progress.
@@ -101,13 +101,33 @@ def norm_ph(p):
     return {"<SP>": "SP", "<AP>": "AP", "sp": "SP", "ap": "AP"}.get(p, p)
 
 
+def vowel_notes(f0, en, vowel):
+    """A take that is one vowel sung over a scale, an arpeggio or a long tone (VocalSet) needs no aligner: where there is sound it is that vowel,
+    and each steady stretch of pitch is one note. Returns phonemes, their lengths in seconds, notes and word numbers."""
+    n = len(f0); act = box((en > en.max() - 32).astype(float), 5) > .5; fi = interp_f0(f0); st = 69 + 12 * np.log2(fi / 440); v = (f0 > 0) & act
+    off = 0.
+    if v.sum() > 20: fr = st[v] - np.round(st[v]); off = float(np.angle(np.mean(np.exp(2j * np.pi * fr))) / (2 * np.pi))  # how far the singer's tuning sits from A440
+    from scipy.ndimage import median_filter
+    q = np.round(median_filter(st, 15) - off); seg = []  # (start, end, phoneme, note)
+    b = np.flatnonzero(np.diff(np.where(act, q, -1), prepend=-2, append=-2))
+    for a, z in zip(b[:-1], b[1:]):
+        nt = q[a] if act[a] else 0
+        if seg and (z - a < 7 or (seg[-1][3] == nt and seg[-1][2] != "SP" and act[a])) and (act[a] or z - a < 7): seg[-1][1] = z  # too short to be a note: part of the one before
+        else: seg.append([a, z, vowel if act[a] else "SP", float(nt)])
+    if not seg or seg[0][0] != 0: seg.insert(0, [0, seg[0][0] if seg else n, "SP", 0.])
+    seg[-1][1] = n; w = np.cumsum([1] + [int(seg[i][2] == "SP" or seg[i - 1][2] == "SP") for i in range(1, len(seg))])
+    return [x[2] for x in seg], [(x[1] - x[0]) / FPS for x in seg], [x[3] if x[2] != "SP" else 0. for x in seg], [int(x) for x in w]
+
+
 def _prep_one(job):
     wav, out, singer, ph, durs, notes, tech, words, src, lang = job[:10]; more = job[10] if len(job) > 10 else {}
     try:
         if os.path.exists(out): return 0
         y = load_wav(wav); pk = np.abs(y).max()
         if pk > .98: y = y * .98 / pk
-        mel, f0, en, br, tilt = analyse(y); n = len(mel); ed = np.cumsum([0] + list(durs)); tot = ed[-1]
+        mel, f0, en, br, tilt = analyse(y); n = len(mel)
+        if ph[0].startswith("@"): ph, durs, notes, words = vowel_notes(f0, en, ph[0][1:]); tech = [tech[0]] * len(ph)
+        ed = np.cumsum([0] + list(durs)); tot = ed[-1]
         if abs(tot - len(y) / SR) > .5: ed = ed * (len(y) / SR) / tot
         b = np.clip(np.round(ed * FPS).astype(int), 0, n); pf = np.zeros(n, "u1"); nf = np.zeros(n, "f4"); tf = np.zeros(n, "u2"); idx = np.zeros(n, "i2")
         for i, p in enumerate(ph):
@@ -131,6 +151,12 @@ def jobs():
             if any(p not in PID for p in ph): continue
             tb = [sum(int(it.get(f"{t}_tech", [0] * len(ph))[i] or 0) << k for k, t in enumerate(TECH[:6])) for i in range(len(ph))]
             J.append((wav, f"{FEAT}/{it['singer']}/{it['item_name'].replace('#', '_').replace(' ', '-').replace('/', '_')}.npz", it["singer"], ph, it["ph_durs"], it["ep_pitches"], tb, it["ph2words"], "real", GLANG.get(it.get("language"), "xx")))
+    VT = dict(belt="belt", breathy="breathy", vocal_fry="fry", straight="straight", vibrato="vibrato", trill="trill", trillo="trill"); VV = dict(a="AA", e="EH", i="IY", o="OW", u="UW")
+    for wav in glob.glob(f"{OWN}/data/vocalset/**/*.wav", recursive=True):  # VocalSet: 20 trained singers, each vowel on scales, arpeggios and long tones in many techniques
+        q = wav.split("/"); nm = os.path.basename(wav)[:-4]; v = nm.split("_")[-1]
+        if "excerpts" in q or v not in VV or any(t in q for t in ("lip_trill", "inhaled", "spoken")): continue
+        sg = "VS-" + nm.split("_")[0]; t = next((VT[x] for x in q if x in VT), None)
+        J.append((wav, f"{FEAT}/{sg}/{nm}.npz", sg, ["@" + VV[v]], [], [], [1 << TECH.index(t) if t else 0], [], "real", "en"))
     for js in glob.glob(f"{OWN}/data/extra/*/*.json") + glob.glob(f"{OWN}/data/house/*/*.json"):
         it = json.load(open(js)); wav = js[:-5] + ".wav"; s = os.path.basename(os.path.dirname(js)); ph = [norm_ph(p) for p in it["ph"]]
         if not os.path.exists(wav) or any(p not in PID for p in ph): continue
@@ -197,7 +223,7 @@ class Data:
         if new: s.finish()
         ok = lambda it: s.only is None or SRCS[it["src"]] == s.only  # wet clips (effects, separation residue) never teach the sound of a voice
         s.real = [i for i, it in enumerate(s.items) if it["src"] != 1 and not it["wet"] and ok(it)]; s.teach = [i for i, it in enumerate(s.items) if it["src"] == 1 and ok(it)]
-        s.notes = [i for i, it in enumerate(s.items) if it["noteok"] and ok(it)]
+        s.notes = [i for i, it in enumerate(s.items) if it["noteok"] and ok(it)]; s.house = [i for i in s.real if s.items[i]["src"] == 2]; s.hnotes = [i for i in s.notes if s.items[i]["src"] == 2]
         return len(new)
 
     def finish(s):
@@ -318,7 +344,7 @@ class Acoustic(nn.Module):
     def cond(s, ph, f0, spk, tech, ctrl, pos, lang=None, src=None):
         """spk: ids [B] or ready vectors [B,D] (a mix of singers). lang, src: ids [B] (None = English, a real singer)."""
         e = s.spk(spk) if spk.dtype == torch.long else spk
-        if s.cfg["dom"]: z = torch.zeros(len(ph), dtype=torch.long, device=ph.device); e = e + s.lang(z if lang is None else lang) + s.src(z if src is None else src)
+        if s.cfg["dom"]: z = torch.zeros(len(ph), dtype=torch.long, device=ph.device); e = e + s.lang(z if lang is None else lang) + (s.src(z if src is None else src) if src is None or src.dtype == torch.long else src)
         h = s.ph(ph) + s.f0((1127 * torch.log1p(f0 / 700) / 500)[..., None]) + e[:, None] + s.tech(tech) + s.ctrl(ctrl[..., :s.cfg["nctrl"]]) + s.pos(pos)
         for b in s.enc: h = b(h)
         a = s.aux(h); return torch.cat([h, a.detach()], -1), a
@@ -343,7 +369,7 @@ class Pitcher(nn.Module):
 
     def cond(s, ph, num, spk, tech, src=None):
         e = s.spk(spk) if spk.dtype == torch.long else spk
-        if s.src is not None: e = e + s.src(torch.zeros(len(ph), dtype=torch.long, device=ph.device) if src is None else src)
+        if s.src is not None: e = e + (s.src(torch.zeros(len(ph), dtype=torch.long, device=ph.device) if src is None else src) if src is None or src.dtype == torch.long else src)
         h = s.ph(ph) + s.num(num) + e[:, None] + s.tech(tech)
         for b in s.enc: h = b(h)
         return h
@@ -457,12 +483,14 @@ def load_ck(name):
     return torch.load(p, map_location="cpu", weights_only=False) if os.path.exists(p) else None
 
 
+HOUSE = 3.  # house vocals are drawn this many times more often than their share of the recordings (never more than half of a batch): the flavour the person asked for
 CW = 2.5  # a consonant frame counts this much against a vowel frame: vowels are long and easy, the words are in the consonants
 def batch_ac(D, B, T, rng):
     X = dict(mel=np.zeros((B, T, NMEL), "f4"), w=np.zeros((B, T), "f4"), ph=np.zeros((B, T), "i8"), f0=np.full((B, T), 220., "f4"), spk=np.zeros(B, "i8"), tech=np.zeros((B, T, len(TECH)), "f4"), ctrl=np.zeros((B, T, 4), "f4"),
              pos=np.zeros((B, T, 2), "f4"), lang=np.zeros(B, "i8"), src=np.zeros(B, "i8"))
     for b in range(B):
         pool = D.teach if D.teach and (not D.real or rng.random() < min(.35, len(D.teach) / len(D.items))) else D.real  # teachers never take more than a third of the lesson
+        if pool is D.real and D.house and rng.random() < min(.5, HOUSE * len(D.house) / len(D.real)): pool = D.house
         it = D.items[pool[rng.integers(len(pool))]]; n = it["n"]; a = rng.integers(0, max(1, n - T + 1)); z = min(n, a + T); L = z - a
         X["mel"][b, :L] = it["mel"][a:z]; X["w"][b, :L] = np.where(it["ph"][a:z] >= 2 + len(VOWS), CW, 1.); X["ph"][b, :L] = it["ph"][a:z]; X["f0"][b, :L] = it["f0"][a:z]; X["spk"][b] = it["spk"]; X["pos"][b, :L] = it["pos"][a:z]
         X["lang"][b] = it["lang"]; X["src"][b] = it["src"]
@@ -474,6 +502,7 @@ def batch_ac(D, B, T, rng):
 def batch_pi(D, B, T, rng, pool):
     X = dict(y=np.zeros((B, T, 4), "f4"), w=np.zeros((B, T), "f4"), ph=np.zeros((B, T), "i8"), num=np.zeros((B, T, 8), "f4"), spk=np.zeros(B, "i8"), tech=np.zeros((B, T, len(TECH)), "f4"), src=np.zeros(B, "i8"))
     for b in range(B):
+        if D.hnotes and rng.random() < min(.5, HOUSE * len(D.hnotes) / len(pool)): pool = D.hnotes
         it = D.items[pool[rng.integers(len(pool))]]; n = it["n"]; a = rng.integers(0, max(1, n - T + 1)); z = min(n, a + T); L = z - a
         if "nf" not in it: it["nf"] = notefeat(it["note"])
         num, nf = it["nf"]; num = num[a:z].copy(); num[:, 7] = it["vib"][a:z] + 1 if rng.random() > .3 else 0  # 0 = no vibrato wish given; otherwise depth in semitones + 1
@@ -484,9 +513,9 @@ def batch_pi(D, B, T, rng, pool):
 
 
 NEW = dict(d=256, w=512, layers=6, nctrl=4, dom=True, drop=.1, nspk=1024)  # what a new acoustic model is built as (an old checkpoint keeps its own shape)
-def train(which="acoustic", steps=20000, B=16, T=256, lr=4e-4, only=None):
+def train(which="acoustic", steps=20000, B=16, T=256, lr=4e-4, only=None, name=None):
     os.makedirs(CK, exist_ok=True); os.makedirs(f"{OWN}/logs", exist_ok=True); os.makedirs(f"{OWN}/renders", exist_ok=True)
-    ck = load_ck(which); D = Data(); other = load_ck("pitch" if which == "acoustic" else "acoustic")
+    name = name or which; ck = load_ck(name) or load_ck(which); D = Data(); other = load_ck("pitch" if which == "acoustic" else "acoustic")
     spk0 = dict(ck["spk"]) if ck else {}
     if other:  # both models must agree on which slot is which singer
         for k, v in other["spk"].items(): spk0.setdefault(k, v)
@@ -496,11 +525,11 @@ def train(which="acoustic", steps=20000, B=16, T=256, lr=4e-4, only=None):
     opt = torch.optim.AdamW(M.parameters(), lr=lr, betas=(.9, .98), weight_decay=.01); step = 0
     if ck: M.load_state_dict(ck["model"]); step = ck["step"]; ema = {k: v.to(DEV) for k, v in ck["ema"].items()}; opt.load_state_dict(ck["opt"])
     else: ema = {k: v.detach().clone() for k, v in M.state_dict().items()}
-    rng = np.random.default_rng(step + 1); log = open(f"{OWN}/logs/train-{which}.log", "a"); t0 = time.time(); end = step + steps; run = []
+    rng = np.random.default_rng(step + 1); log = open(f"{OWN}/logs/train-{name}.log", "a"); t0 = time.time(); end = step + steps; run = []
     def say(m): print(m, flush=True); log.write(m + "\n"); log.flush()
     say(f"# {time.strftime('%F %T')} {which}: from step {step} to {end}, {len(D.items)} recordings, {D.hours():.2f} h, {len(D.spk)} singers, {sum(p.numel() for p in M.parameters()) / 1e6:.1f}M weights, {DEV}")
     def save():
-        torch.save(dict(cfg=M.cfg, model=M.state_dict(), ema=ema, opt=opt.state_dict(), step=step, spk=D.spk, durs=D.durs, hours=D.hours(), tech=TECH, ph=PH), f"{CK}/{which}.tmp"); os.replace(f"{CK}/{which}.tmp", f"{CK}/{which}.pt")
+        torch.save(dict(cfg=M.cfg, model=M.state_dict(), ema=ema, opt=opt.state_dict(), step=step, spk=D.spk, durs=D.durs, hours=D.hours(), tech=TECH, ph=PH), f"{CK}/{name}.tmp"); os.replace(f"{CK}/{name}.tmp", f"{CK}/{name}.pt")
     while step < end:
         for g in opt.param_groups: g["lr"] = lr * min(1, (step + 1) / 500) * (.5 ** (step / 60000))
         if which == "acoustic":
@@ -522,8 +551,8 @@ def train(which="acoustic", steps=20000, B=16, T=256, lr=4e-4, only=None):
             if step % 5000 == 0 or step == end:
                 try:
                     import shutil, subprocess
-                    shutil.copy(f"{CK}/{which}.pt", f"{CK}/{which}-{step}.pt")
-                    subprocess.Popen([PY, os.path.abspath(__file__), "snap", str(step)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    shutil.copy(f"{CK}/{name}.pt", f"{CK}/{name}-{step}.pt")
+                    subprocess.Popen(["nice", "-n", "10", PY, os.path.abspath(__file__), "snap", str(step)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 except Exception as e: say(f"# snapshot failed: {e}")
     save(); say(f"# done at step {step}")
 
@@ -692,7 +721,7 @@ def sing_pitch(tl, V, seed, own=None):
     for t in filter(None, V["tech"].split("+")): tech[tl["note"] > 0, TECH.index(t)] = 1
     tech = np.maximum(tech, tl["wtech"])
     g = torch.Generator(device=DEV).manual_seed(int(seed)); e, _ = spkvec(net, ck, f"{who}:1")
-    c = net.cond(torch.as_tensor(tl["ph"], device=DEV)[None], torch.as_tensor(num, device=DEV)[None], e, torch.as_tensor(tech, device=DEV)[None], _style(V))
+    c = net.cond(torch.as_tensor(tl["ph"], device=DEV)[None], torch.as_tensor(num, device=DEV)[None], e, torch.as_tensor(tech, device=DEV)[None], _style(V, net))
     Y = net.flow.sample(c, 4, 24, gen=g)[0].cpu().numpy(); y = Y[:, 0] * PSC; C = Y[:, 1:] * (tl["note"] > 0)[:, None]
     slow = box(y, 21); y = slow + (y - slow) * V["vibrato"] * tl["vibm"]  # the vibrato control scales what moves faster than a quarter second
     # a sung note may wander, but must be the written note: pull each note's middle back if the model drifted more than a fifth of a semitone
@@ -704,10 +733,13 @@ def sing_pitch(tl, V, seed, own=None):
     return nf + y, C
 
 
-def _style(V):
-    st = {"studio": "real", "": "real"}.get(V["style"], V["style"])
-    if st not in SRCS: raise ValueError(f"a style is one of: studio, house, teacher (not '{V['style']}')")
-    return torch.tensor([SRCS.index(st)], device=DEV)
+def _style(V, net):
+    """A style is a direction, so it has an amount: house:1.5 goes further into house than any house record, house:.5 half way from studio."""
+    nm, _, k = V["style"].partition(":"); nm = {"studio": "real", "": "real"}.get(nm, nm)
+    if nm not in SRCS: raise ValueError(f"a style is one of: studio, house, teacher, with an optional amount as in house:1.5 (not '{V['style']}')")
+    w = getattr(net, "src", None)
+    if w is None: return None
+    return (w.weight[0] + float(k or 1) * (w.weight[SRCS.index(nm)] - w.weight[0]))[None]
 
 
 def controls(tl, V, live):
@@ -729,7 +761,7 @@ def perform(syl, V, seed=1, lead=.45, stage="net", f0=None):
     for t in filter(None, V["tech"].split("+")): tech[tl["ph"] > 1, TECH.index(t)] = 1
     tech = np.maximum(tech, tl["wtech"])
     e, _ = spkvec(net, ck, V["mix"]); g = torch.Generator(device=DEV).manual_seed(int(seed)); T = lambda a: torch.as_tensor(a, device=DEV)[None]
-    mel = net.sing(T(tl["ph"]), T(hz), e, T(tech), T(controls(tl, V, live)), T(tl["pos"]), None, _style(V), steps=int(V["steps"]), start=1 - float(os.environ.get("OWN_DEPTH", V["depth"])), gen=g, aux_only=float(os.environ.get("OWN_DEPTH", V["depth"])) <= 0, g=float(os.environ.get("OWN_SHARP", V["sharp"])))[0].cpu().numpy()
+    mel = net.sing(T(tl["ph"]), T(hz), e, T(tech), T(controls(tl, V, live)), T(tl["pos"]), None, _style(V, net), steps=int(V["steps"]), start=1 - float(os.environ.get("OWN_DEPTH", V["depth"])), gen=g, aux_only=float(os.environ.get("OWN_DEPTH", V["depth"])) <= 0, g=float(os.environ.get("OWN_SHARP", V["sharp"])))[0].cpu().numpy()
     return vocode(mel, hz), tl["lead"]
 
 
@@ -813,7 +845,7 @@ def write(path, force=None, stage="net", out=None):
             elif w[0].startswith("@"): S[cur]["lines"].append((float(w[0][1:]) * 60 / bpm, phrase(" ".join(w[1:]), bpm), " ".join(x.split(":")[0].strip("!?") for x in w[1:] if not x.startswith("_"))))
             else: raise ValueError("a line starts with @BEAT, take, sound, voice, body, bpm or key")
         except (ValueError, IndexError) as e: raise ValueError(f"{path} line {no}: {e}")
-    os.makedirs(f"{ROOT}/sounds/{st}", exist_ok=True); words = {}; wrote = {}
+    os.makedirs(f"{ROOT}/sounds/{st}", exist_ok=True); words = {}; wrote = {}; phones = {}
     for f in os.listdir(f"{ROOT}/sounds/{st}"):
         if f.endswith(".wav"): os.remove(f"{ROOT}/sounds/{st}/{f}")
     for nm, d in S.items():
@@ -824,26 +856,111 @@ def write(path, force=None, stage="net", out=None):
             for j, (at, syl, _) in enumerate(d["lines"]):
                 sy = [dict(s, notes=[((degree(m, int(t["harm"]), key) if t["harm"] else m) + 12 * int(t["oct"]), dd) for m, dd in s["notes"]], t=s["t"] + (rng.normal() * t["loose"] / 1000 if k else 0)) for s in syl]
                 if k == 0: wrote.setdefault(nm, []).extend([at + s_["t"] + sum(d_ for _, d_ in s_["notes"][:q]), dd, m + 12 * t["v"]["oct"]] for s_ in sy for q, (m, dd) in enumerate(s_["notes"]))
+                if k == 0:
+                    tl_ = timeline([dict(s_) for s_ in sy], _durs()); phones.setdefault(nm, dict(singer=_main(t["v"]), seq=[]))["seq"] += [[at + a_, at + z_, p_] for a_, z_, p_, _, _ in tl_["seq"]]
                 x, lead = perform(sy, t["v"], int(t["seed"]) * 131 + j * 7 + k, stage=stage); x = polish(x) * 10 ** (t["gain"] / 20); i = int((at - lead + t["late"] / 1000) * SR)
                 if i < 0: x = x[-i:]; i = 0
                 x = x[:len(y) - i]; a = (t["pan"] + 1) * np.pi / 4; y[i:i + len(x), 0] += x * np.cos(a) * 1.414; y[i:i + len(x), 1] += x * np.sin(a) * 1.414
         y *= .8 / max(.8, np.abs(y).max()); sf.write(f"{ROOT}/sounds/{st}/{nm}-v1-1.wav", y, SR, subtype="PCM_24"); words[nm] = " ".join(t for _, _, t in d["lines"]); print(f"{st}/{nm}: {len(d['lines'])} lines, {len(d['takes']) or 1} takes, {L * bpm / 60:.1f} beats")
-    json.dump(words, open(f"{ROOT}/sounds/{st}/words.json", "w")); json.dump(wrote, open(f"{ROOT}/sounds/{st}/notes.json", "w"))
+    json.dump(words, open(f"{ROOT}/sounds/{st}/words.json", "w")); json.dump(wrote, open(f"{ROOT}/sounds/{st}/notes.json", "w")); json.dump(phones, open(f"{ROOT}/sounds/{st}/phones.json", "w"))
+
+
+def _main(V):
+    """The singer a voice is mostly made of."""
+    sp = (_models().get("acoustic") or {}).get("spk", {}); c = sorted(((float(x.partition(":")[2] or 1), x.partition(":")[0]) for x in V["mix"].split(",")), reverse=True)[0][1]
+    return next((q for q in c.split("|") if q in sp), c.split("|")[0])
+
+
+_mf = None
+def tone(mel, ph):
+    """Four numbers about the sound of the vowels: contrast (peaks against valleys, 300-3000 Hz), air (6-12 kHz against 300-3000 Hz), definition (how sharply
+    neighbouring bands differ under 2.5 kHz: clear harmonics against a smear) and movement (change from frame to frame). Low contrast and definition is what 'muddy' measures as."""
+    global _mf
+    if _mf is None: import librosa; _mf = librosa.mel_frequencies(n_mels=NMEL + 2, fmin=FMIN, fmax=FMAX)[1:-1]
+    v = (ph >= 2) & (ph < 2 + len(VOWS)); m = mel[v]
+    if len(m) < 8: return None
+    lo = (_mf > 300) & (_mf < 3000); air = (_mf > 6000) & (_mf < 12000); low = _mf < 2500; vv = v[1:] & v[:-1]
+    return [float(np.mean(np.percentile(m[:, lo], 90, 1) - np.percentile(m[:, lo], 10, 1))), float(m[:, air].mean() - m[:, lo].mean()), float(np.abs(np.diff(m[:, low], axis=1)).mean()), float(np.abs(np.diff(mel, axis=0))[vv].mean())]
+
+
+def conlev(en, ph):
+    """For every consonant: (phoneme, first frame, last frame, its loudness in dB against the vowel beside it)."""
+    b = np.flatnonzero(np.diff(ph, prepend=-1, append=-1)); seg = [(a, z, ph[a]) for a, z in zip(b[:-1], b[1:])]; out = []; isv = lambda p: 2 <= p < 2 + len(VOWS)
+    for k, (a, z, p) in enumerate(seg):
+        if p < 2 + len(VOWS): continue
+        nb = [seg[j] for j in (k - 1, k + 1, k - 2, k + 2) if 0 <= j < len(seg) and isv(seg[j][2])]
+        if nb: out.append((PH[p], int(a), int(z), float(np.mean(en[a:z]) - np.mean(en[nb[0][0]:nb[0][1]]))))
+    return out
+
+
+def realstats():
+    """What the same measures read on the real recordings, per singer (tone) and per consonant (loudness against its vowel). Cached; rebuilt when the data grows."""
+    fs = sorted(glob.glob(f"{FEAT}/*/*.npz")); p = f"{OWN}/realstats.json"
+    if os.path.exists(p):
+        R = json.load(open(p))
+        if R["n"] > .8 * len(fs): return R
+    T = {}; C = {}
+    for f in fs[::8]:
+        try: z = np.load(f)
+        except Exception: continue
+        if "wet" in z.files and bool(z["wet"]): continue
+        t = tone(z["mel"].astype("f4"), z["ph"])
+        if t: T.setdefault(str(z["singer"]), []).append(t)
+        for nm, a, e, d in conlev(z["en"], z["ph"]): C.setdefault(nm, []).append(d)
+    R = dict(n=len(fs), tone={k: [np.mean(v, 0).tolist(), (np.std(v, 0) + 1e-6).tolist()] for k, v in T.items() if len(v) > 5}, cons={k: [float(np.mean(v)), float(np.std(v) + 1e-6)] for k, v in C.items() if len(v) > 10})
+    json.dump(R, open(p, "w")); return R
+
+
+def measure(x, seq, singer=None):
+    """Tone against real singers (in their standard deviations) and consonants that came out much weaker than people make them. x: mono audio, seq: [(start s, end s, phoneme)]."""
+    R = realstats(); mel, f0, en, br, tilt = analyse(x.astype("f4")); n = len(mel); ph = np.zeros(n, "i8")
+    for a, z, p in seq: ph[int(round(a * FPS)):int(round(z * FPS))] = PID[p]
+    t = tone(mel, ph); ref = R["tone"].get(singer) or [np.mean([v[0] for v in R["tone"].values()], 0).tolist(), np.mean([v[1] for v in R["tone"].values()], 0).tolist()]
+    zt = [(t[i] - ref[0][i]) / ref[1][i] for i in range(4)] if t else [0] * 4; weak = []; last = {int(round(z * FPS)) for (a, z, p), nx in zip(seq, seq[1:] + [(0, 0, "SP")]) if nx[2] in ("SP", "AP")}; zs = []
+    for nm, a, e, d in conlev(en, ph):
+        if nm in R["cons"]:
+            zc = (d - R["cons"][nm][0]) / R["cons"][nm][1]; zs.append(zc)
+            if zc < -1.5: weak.append(f"{nm}@{a / FPS:.2f}s{' (word end)' if e in last else ''} {zc:+.1f}")
+    return zt, weak, float(np.mean(zs)) if zs else 0.
 
 
 def check(st):
-    """For every sound of a set written by this file: the share of words speech-to-text gets back, and how far the sung pitch is from the written notes."""
-    W = json.load(open(f"{ROOT}/sounds/{st}/words.json")); N = json.load(open(f"{ROOT}/sounds/{st}/notes.json")); tot = []
+    """For every sound of a set written by this file: the share of words speech-to-text gets back, how far the sung pitch is from the written notes,
+    how the tone measures against the real recordings of that singer, and which consonants came out weak."""
+    W = json.load(open(f"{ROOT}/sounds/{st}/words.json")); N = json.load(open(f"{ROOT}/sounds/{st}/notes.json")); P = json.load(open(f"{ROOT}/sounds/{st}/phones.json")) if os.path.exists(f"{ROOT}/sounds/{st}/phones.json") else {}; tot = []; out = []
     for nm, t in W.items():
         x, _ = sf.read(f"{ROOT}/sounds/{st}/{nm}-v1-1.wav"); x = x.mean(1); h = heard(x); r = match(t, h); f0 = pitch(x.astype("f4"), len(x) // HOP); stt = 69 + 12 * np.log2(np.maximum(f0, 1) / 440); e = []
         for at, d, m in N[nm]:
             a = int((at + .3 * d) * FPS); z = int((at + .9 * d) * FPS); v = stt[a:z][f0[a:z] > 0]
             if len(v) > 2: e.append(abs(100 * (np.median(v) - m)))
-        tot.append(r); print(f"{nm}: words {r:.0%} (heard: {h}); pitch {np.median(e):.0f} cents off, {np.mean(np.array(e) < 50):.0%} of {len(e)} notes within 50")
-    print(f"words understood: {np.mean(tot):.0%}")
+        tot.append(r); l = f"{nm}: words {r:.0%} (heard: {h}); pitch {np.median(e):.0f} cents off, {np.mean(np.array(e) < 50):.0%} of {len(e)} notes within 50"
+        if nm in P:
+            zt, weak, zc = measure(x, P[nm]["seq"], P[nm]["singer"]); l += f"\n   tone against real {P[nm]['singer']} (sd): contrast {zt[0]:+.1f}, air {zt[1]:+.1f}, definition {zt[2]:+.1f}, movement {zt[3]:+.1f}; consonants {zc:+.1f}" + (f"; weak: {', '.join(weak)}" if weak else "")
+        print(l, flush=True); out.append(l)
+    print(f"words understood: {np.mean(tot):.0%}"); return out, float(np.mean(tot))
 
 
-# ---------------------------------------------------------------- checking: words by speech-to-text, pitch against the score
+def verify(vname="ana", note="A4"):
+    """Does each control do what it says? One line is sung with each control low, neutral and high (same seed), and the thing it should change is measured."""
+    V0 = voice(vname); m0 = midi(note); nn_ = lambda k: f"{'CCDDEFFGGAAB'[(m0 + k) % 12]}{'#' if (m0 + k) % 12 in (1, 3, 6, 8, 10) else ''}{(m0 + k) // 12 - 1}"
+    syl = phrase(f"hold:{nn_(0)}:1 me:{nn_(-2)}:1 close:{nn_(-5)}:1 to/night:{nn_(-2)}/{nn_(0)}:1/4", 100); isv = lambda ph: (ph >= 2) & (ph < 2 + len(VOWS))
+    def run(**kw):
+        V = dict(V0, **kw); x, lead = perform([dict(s_) for s_ in syl], V, 5); tl = timeline([dict(s_) for s_ in syl], _durs()); mel, f0, en, br, tilt = analyse(x.astype("f4")); n = min(len(mel), tl["n"]); ph = tl["ph"][:n]; v = isv(ph)
+        held = np.zeros(n, bool); a = int((syl[-1]["t"] + tl["lead"] + .5) * FPS); z = int((syl[-1]["t"] + syl[-1]["d"] + tl["lead"] - .2) * FPS); held[a:z] = True; st = 69 + 12 * np.log2(np.maximum(f0[:n], 1) / 440); hv = held & (f0[:n] > 0)
+        cl = [d for _, _, _, d in conlev(en[:n], ph)]
+        return dict(loud=float(en[:n][v].mean()), noise=float(np.nanmean(br[:n][v])), tilt=float(tilt[:n][v].mean()), cons=float(np.mean(cl)), vib=float(100 * np.sqrt(2) * np.std(st[hv] - box(st[hv], 15))) if hv.sum() > 30 else 0.,
+                    move=float(np.std(box(en[:n], 9)[held])), contrast=tone(mel[:n], ph)[0], pitch=float(np.median(st[hv])) if hv.sum() else 0.)
+    tests = [("energy", (-2, 0, 2), "loud", "dB loudness of the vowels as sung (before levelling)"), ("breath", (-2, 0, 2), "noise", "dB of noise between the harmonics"), ("tension", (-2, 0, 2), "tilt", "dB brighter (2-6 kHz against 0.1-1.5 kHz)"),
+             ("clarity", (-2, 0, 2), "cons", "dB consonants against their vowels"), ("vibrato", (0, 1, 2), "vib", "cents of vibrato on the held note"), ("life", (0, 1, 2), "move", "dB of loudness movement inside the held note"),
+             ("sharp", (1, 1.5, 2.5), "contrast", "contrast of the vowels (ln units)"), ("oct", (-1, 0, 0), "pitch", "midi note of the held note")]
+    rows = []
+    for key, vals, what, unit in tests:
+        r = [run(**{key: float(v)})[what] for v in vals]; d = r[-1] - r[0]; mono = (r[1] - r[0]) * (r[2] - r[1]) >= 0
+        verdict = "works" if d > (.5 if what != "vib" else 8) and mono else "works, not evenly" if d > .5 else "backwards" if d < -.5 else "no clear effect"
+        l = f"{key:8s} {' / '.join(f'{v:g}' for v in vals):12s} -> {' / '.join(f'{v:.1f}' for v in r):22s} {unit}: {verdict}"; print(l, flush=True); rows.append(l)
+    open(f"{OWN}/logs/verify.log", "a").write(f"# {time.strftime('%F %T')} {vname} acoustic step {_models()['acoustic']['step']}\n" + "\n".join(rows) + "\n"); return rows
+
+
 def heard(x, sr=SR):
     from faster_whisper import WhisperModel
     from scipy.signal import resample_poly
@@ -878,12 +995,21 @@ def attempt(text, vname="ana", note="A3", out=None, stage="net"):
 
 FIRST = [("ana", "hold:E4:1 me:G4:1 close:A4:2 to/night:G4/E4:1/3", "hold me close tonight"), ("leo", "life:E3:1 is:D3:1 but:C3:1 a:B2:1 dream:A2:4", "life is but a dream")]
 def snap(tag, stage="net", dl=False):
-    """Sing the two test lines of scores/first.txt with the current checkpoints and report words and pitch."""
-    os.makedirs(f"{OWN}/renders", exist_ok=True); out = []
+    """Sing the test lines with the current checkpoints and log words, pitch, tone and weak consonants: the two lines of scores/first.txt, then scores/grid.txt
+    (to sounds/grid-own). With dl=LABEL the grid hook and the first-line takes are also copied to ~/Downloads as 'own model - LABEL ... (N steps).wav'."""
+    os.makedirs(f"{OWN}/renders", exist_ok=True); out = []; steps = (_models().get("acoustic") or {}).get("step", 0); D = os.path.expanduser("~/Downloads")
     for vn, line, words in FIRST:
-        syl = phrase(line, 100); x, lead = perform(syl, voice(vn), 1, stage=stage); x = polish(x); f = f"{OWN}/renders/{tag}-{vn}.wav"; sf.write(f, np.stack([x, x], 1), SR, subtype="PCM_24")
-        h = heard(x); c, ok, errs = pitch_check(x, syl, lead); r = f"{tag} {vn}: heard '{h}' ({match(words, h):.0%}); pitch {c:.0f} cents off, {ok:.0%} of notes within 50 ({errs})"; print(r, flush=True); out.append(r)
-        if dl: sf.write(os.path.expanduser(f"~/Downloads/own model - {dl} {vn}.wav"), np.stack([x, x], 1), SR, subtype="PCM_24")
+        syl = phrase(line, 100); V = voice(vn); x, lead = perform(syl, V, 1, stage=stage); tl = timeline([dict(s_) for s_ in syl], _durs()); zt, weak, zc = measure(x, [(a + tl["lead"], z + tl["lead"], p) for a, z, p, _, _ in tl["seq"]], _main(V))
+        x = polish(x); f = f"{OWN}/renders/{tag}-{vn}.wav"; sf.write(f, np.stack([x, x], 1), SR, subtype="PCM_24"); h = heard(x); c, ok, errs = pitch_check(x, syl, lead)
+        r = f"{tag} {vn}: heard '{h}' ({match(words, h):.0%}); pitch {c:.0f} cents off, {ok:.0%} of notes within 50; tone sd contrast {zt[0]:+.1f} air {zt[1]:+.1f} definition {zt[2]:+.1f} movement {zt[3]:+.1f}; consonants {zc:+.1f}" + (f"; weak: {', '.join(weak)}" if weak else "")
+        print(r, flush=True); out.append(r)
+        if dl: sf.write(f"{D}/own model - {dl} {vn} first line ({steps} steps).wav", np.stack([x, x], 1), SR, subtype="PCM_24")
+    if os.path.exists(f"{ROOT}/scores/grid.txt"):
+        write(f"{ROOT}/scores/grid.txt", stage=stage, out="grid-own"); o, w = check("grid-own"); out += [f"{tag} grid {l}" for l in o] + [f"{tag} grid words understood {w:.0%}"]
+        if dl:
+            import shutil
+            for nm in ("hook", "soft", "belt", "man"):
+                if os.path.exists(f"{ROOT}/sounds/grid-own/{nm}-v1-1.wav"): shutil.copy(f"{ROOT}/sounds/grid-own/{nm}-v1-1.wav", f"{D}/own model - {dl} {nm} ({steps} steps).wav")
     open(f"{OWN}/logs/renders.log", "a").write("\n".join(out) + "\n")
 
 
@@ -911,12 +1037,13 @@ if __name__ == "__main__":
             for k, v in voices().items(): print(f"{k}: {v}")
             print("singers learned:", ", ".join(ck["spk"]) if ck else "none yet", "| acoustic step", ck["step"] if ck else 0, "| pitch step", M["pitch"]["step"] if "pitch" in M else 0)
         elif c == "check": check(a[1])
+        elif c == "verify": verify(a[1] if len(a) > 1 else "ana", a[2] if len(a) > 2 else "A4")
         elif c == "data": D = Data(); D.nspk = 1024; D.scan((load_ck("acoustic") or {}).get("spk")); print(D.table())
         elif c == "prep": prep(int(opt("--workers", 8)))
         elif c == "train":
             w = a[1] if len(a) > 1 and not a[1].startswith("--") else "all"; n = int(opt("--steps", 20000))
             if not os.environ.get("OWN_NOPREP"): prep()
-            for which in (["pitch", "acoustic"] if w == "all" else [w]): train(which, n if which == "acoustic" else max(2000, n // 4) if w == "all" else n, int(opt("--batch", 16)), int(opt("--frames", 256)), float(opt("--lr", 4e-4)), opt("--only"))
+            for which in (["pitch", "acoustic"] if w == "all" else [w]): train(which, n if which == "acoustic" else max(2000, n // 4) if w == "all" else n, int(opt("--batch", 16)), int(opt("--frames", 256)), float(opt("--lr", 4e-4)), opt("--only"), opt("--as"))
         elif c == "snap": snap(f"step{a[1]}", opt("--stage", "net"), opt("--downloads", False))
         elif c == "setup": setup()
         else: raise ValueError(__doc__.split("\n\n")[0])

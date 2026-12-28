@@ -153,6 +153,13 @@
   "score": 20.1,
   "stars": 1.96
  },
+ "song-model/voice-only-ace-step-1-5-turbo-take-2-whole-20-s-separate": {
+  "at": "2026-12-27 22:40",
+  "evidence": 1.04,
+  "judge": "2026-12-27 22:31",
+  "score": 71.1,
+  "stars": 3.96
+ },
  "steering/140-bpm-and-three-semitones-higher": {
   "at": "2026-12-27 20:33",
   "evidence": -1.01,

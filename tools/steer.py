@@ -1,0 +1,230 @@
+"""Steering: makes a sung vocal follow a track, the way a producer places a voice. It works on score text, rendered takes and song files, so it serves every singer (neural.py, own.py).
+steer.py fit SCORE SONG [--out NEW] [--half] [--straight] [--snap] [--range A3-E5]      a copy of the score on the song's tempo, key, swing and groove
+steer.py fit SCORE --bpm N --key "X minor" [--swing N]                                   the same without a song
+A score is never changed: every command writes a new one (to songs/, which stays on this computer) and says where.
+Numbers are printed with their units; a line that starts with ! is something to fix before the person hears it."""
+import copy, math, os, re, sys
+
+for _k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS", "NUMEXPR_NUM_THREADS"): os.environ.setdefault(_k, "2")  # this tool is light on purpose: it runs beside training
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+NAMES = "C C# D D# E F F# G G# A A# B".split()
+SEM = dict(C=0, D=2, E=4, F=5, G=7, A=9, B=11)
+SHORT = .15  # seconds: a syllable shorter than this is hard to sing as a word
+
+
+# ---------------------------------------------------------------- notes and keys
+def midi(n):
+    m = re.fullmatch(r"([A-G])([#b]?)(-?\d)", n)
+    if not m: raise ValueError(f"a note is like C4, not '{n}'")
+    return SEM[m[1]] + {"#": 1, "b": -1, "": 0}[m[2]] + 12 * int(m[3]) + 12
+
+
+def note(m): return NAMES[int(round(m)) % 12] + str(int(round(m)) // 12 - 1)
+
+
+def tonic(key):
+    m = re.match(r"\s*([A-G])([#b]?)\s*(\w*)", key)
+    if not m: raise ValueError(f"a key is like 'A minor' or 'C major', not '{key}'")
+    return (SEM[m[1]] + {"#": 1, "b": -1, "": 0}[m[2]]) % 12, "major" if m[3].lower().startswith("maj") else "minor"
+
+
+def scale(key):
+    r, mode = tonic(key); return [(r + s) % 12 for s in ([0, 2, 4, 5, 7, 9, 11] if mode == "major" else [0, 2, 3, 5, 7, 8, 10])]
+
+
+def num(x): return f"{x:.4f}".rstrip("0").rstrip(".") or "0"
+
+
+def rel(p): return os.path.relpath(os.path.abspath(p), ROOT) if os.path.abspath(p).startswith(ROOT + os.sep) else p
+
+
+def setname(path): return os.path.splitext(os.path.basename(path))[0]
+
+
+def word(w): return w.strip("{}").rstrip("!?").replace("_", " ")
+
+
+# ---------------------------------------------------------------- a score, kept as the text it is
+class Score:
+    """rows: every line of the file. A sung line holds its syllables: word, notes (midi) and edges (the beat where each note starts, and where the last one ends).
+    Beats count from the start of the file, which is beat 0 of bar 1. Whatever this tool does not understand (bodies, voices, comments for one singer) is kept as written."""
+
+    def __init__(s, path):
+        s.path = path; s.bpm = 120.; s.key = "A minor"; s.rows = []; cur = None
+        for no, raw in enumerate(open(path), 1):
+            raw = raw.rstrip("\n"); m = re.search(r"(^|\s)#.*", raw); body = (raw[:m.start()] if m else raw).strip(); w = body.split()
+            try:
+                if not w: s.rows.append(dict(kind="text", raw=raw))
+                elif w[0] == "bpm": s.bpm = float(w[1]); s.rows.append(dict(kind="bpm", raw=raw))
+                elif w[0] == "key": s.key = " ".join(w[1:]); tonic(s.key); s.rows.append(dict(kind="key", raw=raw))
+                elif w[0] == "sound": cur = w[1]; s.rows.append(dict(kind="sound", name=cur, raw=raw))
+                elif w[0] == "take": s.rows.append(dict(kind="take", sound=cur, opts=dict(a.split("=", 1) for a in w[1:])))
+                elif w[0].startswith("@"):
+                    if cur is None: raise ValueError("start with: sound NAME")
+                    s.rows.append(dict(kind="line", sound=cur, syl=s.read(float(w[0][1:]), w[1:]), note=raw[m.start():].strip() if m else ""))
+                else: s.rows.append(dict(kind="text", raw=raw))
+            except (ValueError, IndexError) as e: raise ValueError(f"{rel(path)} line {no}: {e}")
+
+    @staticmethod
+    def read(at, toks):
+        t = at; out = []
+        for tok in toks:
+            w, _, rest = tok.partition(":")
+            if w == "_": t += float(rest); continue
+            f = rest.split(":")
+            if len(f) < 2 or not f[0] or not f[1]: raise ValueError(f"write it as word:NOTE:BEATS, not '{tok}'")
+            N = f[0].split("/"); B = f[1].split("/")
+            if len(N) != len(B): raise ValueError(f"'{tok}': as many lengths as notes")
+            for k, (nn, bb) in enumerate(zip(N, B)):
+                ms = [midi(x) for x in nn.split("~")]; ds = [float(x) for x in bb.split("~")]
+                if len(ms) != len(ds): raise ValueError(f"'{tok}': as many lengths as notes")
+                e = [t]
+                for d in ds: e.append(e[-1] + d)
+                out.append(dict(word=w, k=k, of=len(N), midi=ms, edges=e, extra=":".join(f[2:]), tied=bool(out) and abs(out[-1]["edges"][-1] - t) < 1e-6)); t = e[-1]
+        if not out: raise ValueError("the line has no words")
+        return out
+
+    @staticmethod
+    def text(row):
+        """A sung line back as text. A syllable that was joined to the one before stays joined, and no note gets shorter than a hundredth of a beat."""
+        syl = row["syl"]
+        for y in syl: y["edges"] = [round(e, 4) for e in y["edges"]]
+        for a, b in zip(syl, syl[1:]):
+            if b["tied"] or b["edges"][0] < a["edges"][-1]: a["edges"][-1] = b["edges"][0]
+        for i, y in enumerate(syl):
+            e = y["edges"]
+            for k in range(1, len(e)): e[k] = max(e[k], round(e[k - 1] + .01, 4))
+            if i + 1 < len(syl) and syl[i + 1]["edges"][0] < e[-1]: syl[i + 1]["edges"][0] = e[-1]
+        out = [f"@{num(syl[0]['edges'][0])}"]; i = 0
+        while i < len(syl):
+            g = syl[i:i + syl[i]["of"]]; i += len(g)
+            out.append(f"{g[0]['word']}:" + "/".join("~".join(note(m) for m in y["midi"]) for y in g) + ":" + "/".join("~".join(num(b - a) for a, b in zip(y["edges"], y["edges"][1:])) for y in g) + (":" + g[0]["extra"] if g[0]["extra"] else ""))
+            if i < len(syl) and syl[i]["edges"][0] - g[-1]["edges"][-1] > 5e-4: out.append(f"_:{num(syl[i]['edges'][0] - g[-1]['edges'][-1])}")
+        return " ".join(out) + ("  " + row["note"] if row["note"] else "")
+
+    def sounds(s):
+        """{name: dict(takes=[rows], lines=[rows])} in the order written."""
+        out = {}
+        for r in s.rows:
+            if r["kind"] == "sound": out.setdefault(r["name"], dict(takes=[], lines=[]))
+            elif r["kind"] in ("take", "line"): out[r["sound"]][r["kind"] + "s"].append(r)
+        return out
+
+    def syllables(s, sound=None): return [y for r in s.rows if r["kind"] == "line" and sound in (None, r["sound"]) for y in r["syl"]]
+
+    def sec(s, beats): return beats * 60 / s.bpm
+
+    def add(s, name, takes, lines, why=""):
+        """A new sound at the end of the score (it replaces one of the same name)."""
+        s.rows = [r for r in s.rows if not (r.get("name") == name or r.get("sound") == name or r.get("for") == name)]
+        if why: s.rows.append(dict(kind="text", raw=f"# {why}", **{"for": name}))
+        s.rows.append(dict(kind="sound", name=name, raw=f"sound {name}"))
+        s.rows += [dict(kind="take", sound=name, opts=dict(t)) for t in takes] + [dict(kind="line", sound=name, syl=copy.deepcopy(l["syl"]), note=l.get("note", "")) for l in lines]
+
+    def save(s, path, head=()):
+        out = [f"# {h}" for h in head]
+        for r in s.rows:
+            k = r["kind"]; c = (lambda m: "  " + m.group(0).strip() if m else "")(re.search(r"(^|\s)#.*", r.get("raw", "")))
+            out.append(f"bpm {num(s.bpm)}{c}" if k == "bpm" else f"key {s.key}{c}" if k == "key" else "take " + " ".join(f"{a}={b}" for a, b in r["opts"].items()) if k == "take" else s.text(r) if k == "line" else r["raw"])
+        if not any(r["kind"] == "bpm" for r in s.rows): out.insert(len(head), f"bpm {num(s.bpm)}")
+        if not any(r["kind"] == "key" for r in s.rows): out.insert(len(head) + 1, f"key {s.key}")
+        os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True); open(path, "w").write("\n".join(out) + "\n"); s.path = path
+
+
+# ---------------------------------------------------------------- a song, as far as a voice needs to know it
+def song(path):
+    """Tempo, key, swing, groove, tracks, patterns and sections of a .song file."""
+    S = dict(path=path, title="", bpm=128., key="A minor", swing=50., groove=[0.] * 16, tracks={}, patterns={}, sections=[])
+    for raw in open(path):
+        l = re.sub(r"(^|\s)#.*", "", raw).strip(); w = l.split()
+        if not w: continue
+        if w[0] == "title": S["title"] = " ".join(w[1:])
+        elif w[0] == "bpm": S["bpm"] = float(w[1])
+        elif w[0] == "key": S["key"] = " ".join(w[1:])
+        elif w[0] == "swing": S["swing"] = float(w[1])
+        elif w[0] == "groove": S["groove"] = [float(x) for x in w[1:] if x != "|"][:16]
+        elif w[0] == "track" and len(w) > 2: S["tracks"][w[1]] = dict(kind=w[2], opts=dict(a.split("=", 1) for a in w[3:] if "=" in a))
+        elif w[0] == "pattern" and len(w) > 2: S["patterns"][w[1]] = dict(track=w[2], steps=w[3:])
+        elif w[0] == "section" and len(w) > 2: S["sections"].append(dict(name=w[1], bars=int(w[2]), uses=w[3:]))
+    if len(S["groove"]) != 16: raise ValueError(f"{rel(path)}: groove takes 16 numbers")
+    return S
+
+
+def steptime(p, bpm, swing=50., groove=None):
+    """Seconds from a bar line to 16th step p (it may fall between steps), as the renderer plays it: every second 16th is late by the swing, and each step of the bar by its groove."""
+    sp = 15 / bpm; g = groove or [0.] * 16; at = lambda k: (k + (k % 2) * (swing - 50) / 50) * sp + g[k % 16] / 1000
+    a = math.floor(p + 1e-9); f = p - a
+    return at(a) if f < 1e-9 else at(a) * (1 - f) + at(a + 1) * f
+
+
+# ---------------------------------------------------------------- fit: a score onto a song
+def fit(path, song_path=None, bpm=None, key=None, swing=None, out=None, half=False, straight=False, snap=False, span=None):
+    sc = Score(path); S = song(song_path) if song_path else dict(bpm=sc.bpm, key=sc.key, swing=50., groove=[0.] * 16)
+    if bpm: S["bpm"] = float(bpm)
+    if key: tonic(key); S["key"] = key
+    if swing: S["swing"] = float(swing)
+    was = dict(bpm=sc.bpm, key=sc.key); syl = sc.syllables(); print(f"{rel(path)} -> " + (rel(song_path) if song_path else f"{num(S['bpm'])} BPM, {S['key']}"))
+    # ---- tempo: beats stay beats. Half time doubles every length, for a line that would be gabbled at the song's tempo
+    if half:
+        for y in syl: y["edges"] = [2 * e for e in y["edges"]]
+    sc.bpm = S["bpm"]; d = [(sc.sec(y["edges"][-1] - y["edges"][0]), y) for y in syl]; lo = min(d, key=lambda x: x[0]); few = [y for t, y in d if t < SHORT]
+    print(f"tempo   {num(was['bpm'])} -> {num(sc.bpm)} BPM" + (f", sung {abs(sc.bpm / was['bpm'] - 1) * 100:.0f}% {'faster' if sc.bpm > was['bpm'] else 'slower'}" if sc.bpm != was["bpm"] else "") + (", at half time" if half else "") + f"; the shortest syllable lasts {lo[0] * 1000:.0f} ms ('{word(lo[1]['word'])}')")
+    if few: print(f"! {len(few)} syllables last under {SHORT * 1000:.0f} ms at this tempo ({', '.join(sorted({word(y['word']) for y in few}))}): a singer gabbles them. Give them longer notes, or sing the line at half time (--half)")
+    # ---- key: move every note by the same interval, so the tune is the same tune
+    (r0, m0), (r1, m1) = tonic(was["key"]), tonic(S["key"]); st = (r1 - r0 + (0 if m0 == m1 else 3 if m1 == "minor" else -3)) % 12; st = st - 12 if st > 6 else st
+    if span:
+        lo_, hi_ = span; ms = [m for y in syl for m in y["midi"]]; best = min((st + 12 * k for k in range(-3, 4)), key=lambda x: (sum(m + x < lo_ or m + x > hi_ for m in ms), abs(x))); st = best
+    for y in syl: y["midi"] = [m + st for m in y["midi"]]
+    ok = scale(S["key"]); off = [(y, k) for y in syl for k, m in enumerate(y["midi"]) if m % 12 not in ok]; sc.key = S["key"]
+    if snap:
+        for y, k in off: y["midi"][k] = min((y["midi"][k] + x for x in (-1, 1, -2, 2)), key=lambda m: (m % 12 not in ok, abs(m - y["midi"][k])))
+    ms = [m for y in syl for m in y["midi"]]
+    print(f"key     {was['key']} -> {S['key']}: " + (f"every note moves {abs(st)} semitone{'s' * (abs(st) != 1)} {'up' if st > 0 else 'down'}" if st else "the notes stay where they are") + (" (the relative key: same notes, new home)" if m0 != m1 else "") + f"; they now run {note(min(ms))} to {note(max(ms))}")
+    if off: print(f"! {len(off)} notes are outside {S['key']} ({', '.join(sorted({word(y['word']) + ' ' + note(y['midi'][k] if not snap else y['midi'][k]) for y, k in off}))})" + (": moved to the nearest note of the key (--snap)" if snap else ": they will rub against the chords. --snap moves them into the key"))
+    if span and (min(ms) < span[0] or max(ms) > span[1]): print(f"! the notes run {note(min(ms))} to {note(max(ms))}, outside the range asked for ({note(span[0])} to {note(span[1])})")
+    # ---- swing and groove: each start moves to where the song's drums put that step
+    sw = S["swing"]; gr = S["groove"]; b = 60 / sc.bpm; warp = lambda x: x if straight else (steptime(4 * x, sc.bpm, sw, gr) - steptime(0, sc.bpm, sw, gr)) / b; mv = []
+    for y in syl:
+        e = [warp(x) for x in y["edges"]]; mv.append((e[0] - y["edges"][0]) * b * 1000); y["edges"] = e
+    if straight or (sw == 50 and not any(gr)): print("feel    straight: no swing or groove applied")
+    else: print(f"feel    swing {num(sw)} and the groove of the song: starts move {min(mv):+.1f} to {max(mv):+.1f} ms ({sum(abs(m) > .5 for m in mv)} of {len(mv)} syllables), the same as its drums on those steps")
+    out = out or f"{ROOT}/songs/{re.sub(r'[^A-Za-z0-9]+', '_', setname(path))}_{re.sub(r'[^A-Za-z0-9]+', '_', setname(song_path) if song_path else num(sc.bpm))}.txt"
+    if os.path.abspath(out) == os.path.abspath(path): raise ValueError("that would overwrite the score: give another name with --out")
+    sc.save(out, [f"fitted by tools/steer.py from {rel(path)} ({num(was['bpm'])} BPM, {was['key']}) to " + (rel(song_path) if song_path else "the tempo and key below") + ": edit the source and fit again"])
+    print(f"wrote   {rel(out)}  (sings into sounds/{setname(out)}/)"); return out
+
+
+# ---------------------------------------------------------------- command line
+VALUED = ("--out", "--bpm", "--key", "--swing", "--range", "--song", "--tol", "--engine", "--feel", "--sound", "--bar", "--voice", "--write", "--seed", "--level", "--rounds")
+
+
+def args(a):
+    """Plain words and options apart: --name value for the options that take one, --name alone for the rest."""
+    pos = []; opt = {}; i = 0
+    while i < len(a):
+        if a[i] in VALUED:
+            if i + 1 >= len(a): raise ValueError(f"{a[i]} needs a value")
+            opt[a[i][2:]] = a[i + 1]; i += 2
+        elif a[i].startswith("--"): opt[a[i][2:]] = True; i += 1
+        else: pos.append(a[i]); i += 1
+    return pos, opt
+
+
+def find(p, kinds=("scores", "songs")):
+    """A score or song by path or by name."""
+    for f in (p, f"{ROOT}/{p}", *[f"{ROOT}/{d}/{p}{e}" for d in kinds for e in ("", ".txt", ".song")]):
+        if os.path.isfile(f): return f
+    raise ValueError(f"no file '{p}'")
+
+
+def main(a):
+    pos, o = args(a[1:]); c = a[0] if a else ""
+    if c == "fit" and pos:
+        span = tuple(midi(x) for x in o["range"].split("-")) if o.get("range") else None
+        fit(find(pos[0]), find(pos[1], ("songs", "starters")) if len(pos) > 1 else None, o.get("bpm"), o.get("key"), o.get("swing"), o.get("out"), bool(o.get("half")), bool(o.get("straight")), bool(o.get("snap")), span)
+    else: print(__doc__)
+
+
+if __name__ == "__main__":
+    try: main(sys.argv[1:])
+    except (ValueError, KeyError, OSError) as e: sys.exit(f"! {e}")
