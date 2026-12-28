@@ -5,6 +5,7 @@ build/
 sounds/
 singers/
 __pycache__/
+.cache/
 .DS_Store
 *.wav
 *.aiff

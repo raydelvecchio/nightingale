@@ -42,8 +42,8 @@ BODIES = dict(
 # ease: dB a note loses between its loudest moment and its last tenth. tremble: dB of quick loudness movement. veil: octaves duller the tone is as a note starts and ends. sigh: how much more breath there is at those edges.
 # throb, glint, gape: what each swing of vibrato does besides pitch: dB of loudness, octaves of brightness, and how far the folds open.
 # loud_oct: dB louder per octave higher. bright_db: octaves the tone opens per 12 dB louder. press: how much the folds close per 10 dB. wander: share the mouth shape drifts while a note is held. flicker: octaves the brightness drifts. squeeze: how much polish evens out loud and soft.
-HABIT = dict(early=.045, quick=9., damp=.6, sour=12., vib_start=.7, vib_grow=.3, vib_end=.75, hurry=.13, vib_least=.3, vib_short=.4, vib_wander=.3, rate_wander=.08, sag=.1,
-             swell=3., peak=.35, ease=1.2, taper=4., uneven=1.5, waver=1.2, tremble=.8, veil=.25, sigh=1.5, loud_oct=10., bright_db=.8, press=.07, wander=.03, flesh=.013, flicker=.15, throb=.8, glint=.12, gape=.015, squeeze=.4)
+HABIT = dict(early=.045, quick=9., damp=.6, sour=12., vib_start=.7, vib_grow=.3, vib_end=.75, hurry=.13, vib_least=.3, vib_short=.4, vib_wander=.3, rate_wander=.1, sag=.1,
+             swell=3., peak=.33, ease=1.2, taper=4., uneven=1.5, waver=1.2, tremble=.8, veil=.25, sigh=1.5, loud_oct=11., bright_db=.8, press=.07, wander=.03, flesh=.013, flicker=.15, throb=.8, glint=.05, gape=.015, squeeze=.4)
 TAKE = dict(body="ana", seed=1, gain=0, pan=0, late=0, harm=0, oct=0, loose=12)
 SEM = dict(C=0, D=2, E=4, F=5, G=7, A=9, B=11)
 

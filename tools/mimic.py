@@ -1,5 +1,5 @@
 """The mirror: measures how a real singer sings, makes the built voice sing the same line, and says how far apart they are.
-mimic.py study RECORDING | sing-like RECORDING [BODY] | score BUILT REAL | tells BUILT... | stand [fit|box] | ab [SINGER...] | learn | crowd | rules | fit [ROUNDS] [all|throat|habit] [box] | bake | match RECORDING NAME
+mimic.py study RECORDING | sing-like RECORDING [BODY] | score BUILT REAL | tells BUILT... | stand [fit|box] | ab [SINGER...] | learn | crowd | rules | fit [ROUNDS] [all|throat|habit] [box] | bake | match RECORDING NAME [ROUNDS] [box]
 Real recordings are only ever measured here. Nothing of their sound is copied into anything this writes: outputs are numbers, and audio made by the throat."""
 import json, os, sys, time
 import numpy as np, soundfile as sf
@@ -521,10 +521,10 @@ def _fit1(job):
     return total(r), r
 
 
-def match(rec, name, rounds=6):
+def match(rec, name, rounds=6, box=False):
     """Fit a body to any isolated vocal and print it as a `body NAME ...` line for a score. Manner (how high it sits, vibrato, drift) is read straight off the recording; the throat (mouth size, breath, brightness...) is searched for."""
     from concurrent.futures import ProcessPoolExecutor
-    path = rec if os.path.exists(rec) else f"{ROOT}/singers/{rec}.wav"; A = hear(path); T = traits(A)[0]; base = "ana" if T["centre"] > 57 else "leo"; V = dict(vocal.BODY, **vocal.BODIES[base]); V0 = dict(V); known = bool(words_of(path)); rng = np.random.default_rng(1)
+    path = rec if os.path.exists(rec) else f"{ROOT}/singers/{rec}.wav"; A = hear(path); T = traits(A)[0]; base = (("mae" if box else "ana") if T["centre"] > 57 else ("sol" if box else "leo")); V = dict(vocal.BODY, **vocal.BODIES[base]); V0 = dict(V); known = bool(words_of(path)); rng = np.random.default_rng(1)
     V["centre"] = round(T["centre"], 1); V["rate"] = round(float(np.clip(T["vib_rate"], 4.5, 7)), 2) if T["vib_share"] > .3 else V["rate"]
     for _ in range(2):  # sing, measure the built voice the same way, and correct
         t = traits(hear(sing_like(path, V, "own")))[0]; V["vib"] = round(float(np.clip(V["vib"] * T["vib_depth"] / max(t["vib_depth"], 5), 0, 150)), 1); V["drift"] = round(float(np.clip(V["drift"] * T["drift"] / max(t["drift"], 1), 1, 30)), 1)
@@ -595,7 +595,7 @@ if __name__ == "__main__":
         elif c == "fit": fit(int(sys.argv[2]) if len(sys.argv) > 2 else 6, sys.argv[3] if len(sys.argv) > 3 else "all", "box" in sys.argv)
         elif c == "bake": bake()
         elif c == "tells": tells(sys.argv[2:])
-        elif c == "match": match(sys.argv[2], sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 6)
+        elif c == "match": match(sys.argv[2], sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 and sys.argv[4].isdigit() else 6, "box" in sys.argv)
         elif c == "rules": rules()
         elif c == "learn": learn()
         elif c == "ab": ab(sys.argv[2:] or None)

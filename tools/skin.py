@@ -11,6 +11,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOME = f"{ROOT}/models/skin"; CK = f"{HOME}/ckpt"; PY = f"{HOME}/.venv/bin/python"
 if os.path.exists(PY) and os.path.realpath(sys.prefix) != os.path.realpath(f"{HOME}/.venv"): os.execv(PY, [PY, os.path.abspath(__file__)] + sys.argv[1:])
 
+os.environ.setdefault("TQDM_DISABLE", "1"); import warnings; warnings.filterwarnings("ignore")
 import numpy as np, soundfile as sf, torch, librosa
 from scipy.signal import resample_poly
 from scipy.ndimage import gaussian_filter1d as blur, median_filter
@@ -146,8 +147,8 @@ def to_nsf(m):
 def seed(x, ref, steps=30, cfg=.7, shift=0., rnd=0, ref_s=12., voc="bigvgan"):
     """Seed-VC singing conversion: whisper hears the words, the pitch curve is passed through, the reference gives the voice."""
     import torchaudio
-    from modules.audio import mel_spectrogram
     model, semantic, camp, rm = seed_models(); torch.manual_seed(rnd)
+    from modules.audio import mel_spectrogram
     ma = dict(n_fft=NFFT, win_size=NFFT, hop_size=HOP, num_mels=NM, sampling_rate=SR, fmin=0, fmax=None, center=False)
     src = torch.from_numpy(x)[None].to(DEV); rf = torch.from_numpy(ref[:int(SR * ref_s)])[None].to(DEV)
     s16 = torchaudio.functional.resample(src, SR, 16000); r16 = torchaudio.functional.resample(rf, SR, 16000)

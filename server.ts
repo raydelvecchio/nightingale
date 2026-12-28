@@ -12,13 +12,13 @@ const AUD = "auditions", rated = (): Record<string, any> => { try { return JSON.
 function auditions() {
   if (!existsSync(AUD)) return { groups: [] }; const r = rated();
   const groups = readdirSync(AUD).filter(g => name(g) && statSync(`${AUD}/${g}`).isDirectory()).map(g => {
-    const [title = "", about = ""] = read(`${AUD}/${g}/about.txt`).split("\n");
+    const [title = "", about = "", place = ""] = read(`${AUD}/${g}/about.txt`).split("\n");
     const items = readdirSync(`${AUD}/${g}`).filter(f => f.endsWith(".wav") && name(f.slice(0, -4))).map(f => {
       const n = f.slice(0, -4), id = `${g}/${n}`; let j: any = {}; try { j = JSON.parse(read(`${AUD}/${g}/${n}.json`)); } catch {}
       return { id, title: String(j.title ?? n), line: String(j.line ?? ""), at: statSync(`${AUD}/${g}/${f}`).mtimeMs, stars: +r[id]?.stars || 0, note: String(r[id]?.note ?? "") };
     }).sort((a, b) => b.at - a.at);
-    return { id: g, title: title || g, about, born: statSync(`${AUD}/${g}`).birthtimeMs, items };
-  }).sort((a, b) => +(b.id === "reference") - +(a.id === "reference") || a.born - b.born);
+    return { id: g, title: title || g, about, place: +place || 1e6, born: statSync(`${AUD}/${g}`).birthtimeMs, items };
+  }).sort((a, b) => +(b.id === "reference") - +(a.id === "reference") || a.place - b.place || a.born - b.born);
   return { groups };
 }
 setInterval(() => { for (const p of pages) try { p.enqueue(": \n\n"); } catch { pages.delete(p); } }, 5000);

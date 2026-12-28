@@ -13,7 +13,7 @@ How the built voice is brought closer to a real singer, and what was learned doi
     mimic.py tells FILE...            which fine measures fall outside every real singer, worst first
     mimic.py stand [box]              the whole table: every reference singer, puppet and own
     mimic.py fit [ROUNDS] [all|throat|habit] [box]   search bodies and habits; `bake` prints what it found
-    mimic.py match RECORDING NAME     fit a body to any isolated vocal; prints a `body NAME ...` line and adds it to scores/bodies.txt
+    mimic.py match RECORDING NAME [box]  fit a body to any isolated vocal; prints a `body NAME ...` line and adds it to scores/bodies.txt
     mimic.py learn                    teach the voice box again from singers/ (writes scores/voice-tables.json)
     mimic.py crowd                    measure the real singers against each other again (scores/voice-lab.json)
 

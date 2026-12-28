@@ -31,7 +31,7 @@ from phones import VOW, say, syllables
 from vocal import phrase, degree, midi, heard, match, TAKE, BODY, BODIES
 
 SR = 44100
-CTL = dict(gender=0., breath=0., tension=0., energy=0., voicing=0., speed=1., expr=1., tune=1., vib=1., air=1., steps=0, depth=0., key=0., pitch="model", body="")
+CTL = dict(gender=0., breath=0., tension=0., energy=0., voicing=0., speed=1., expr=1., tune=1., vib=1., air=1., steps=0, depth=0., key=0., cfg=0., pitch="model", body="")
 # which voice sings each of vocal.py's bodies, and what of the body's character is passed on. Filled from what is installed: see cast().
 PREFER = dict(female=["azure", "leona", "chiaki", "qixuan"], male=["tiger", "canary", "triton", "chiaki"])
 CHARACTER = dict(ana={}, leo={}, nox=dict(gender=.35), wisp=dict(breath=5., tension=-.4, energy=-2.), belt=dict(tension=.5, energy=3.))
@@ -72,16 +72,21 @@ class Bank:
 
     def run(self, cfg, key, feed, seeded=False):
         """Run one model of the bank. feed holds every input any version might want; only the ones this model declares are sent, cast to the type and rank it asks for."""
-        p = os.path.join(cfg["_dir"], cfg[key]); k = (p, self.seed if seeded else None)
-        if k not in self.sess:
-            if seeded: ort.set_seed(int(self.seed or 0) + 1)
-            o = ort.SessionOptions(); o.log_severity_level = 3; self.sess[k] = ort.InferenceSession(p, o, providers=["CPUExecutionProvider"])
-        s = self.sess[k]; d = {}
+        s = self.session(cfg, key, seeded); p = cfg[key]; d = {}
         for i in s.get_inputs():
             if i.name not in feed: raise ValueError(f"{self.name}: {os.path.basename(p)} wants '{i.name}', which neural.py does not know")
             t = dict(int64=np.int64, float=np.float32, bool=np.bool_, double=np.float64, int32=np.int32)[re.search(r"\((\w+)\)", i.type)[1]]; v = np.asarray(feed[i.name]).astype(t)
             d[i.name] = v.reshape([1] * len(i.shape)) if v.ndim == 0 or (v.size == 1 and len(i.shape) < v.ndim) else v
         return dict(zip([o.name for o in s.get_outputs()], s.run(None, d)))
+
+    def session(self, cfg, key, seeded=False):
+        p = os.path.join(cfg["_dir"], cfg[key]); k = (p, self.seed if seeded else None)
+        if k not in self.sess:
+            if seeded:
+                ort.set_seed(int(self.seed or 0) + 1)
+                for old in [x for x in self.sess if x[0] == p]: del self.sess[old]  # one copy of each model in memory
+            o = ort.SessionOptions(); o.log_severity_level = 3; self.sess[k] = ort.InferenceSession(p, o, providers=["CPUExecutionProvider"])
+        return self.sess[k]
 
     def tokens(self, cfg):
         """name -> number for one model, and the language numbers if it has them."""
@@ -150,8 +155,9 @@ def cast(body, own=None):
 def frames(t, hop): return int(round(t / hop))
 
 
-def perform(syl, spec, seed=1, lead=.6, tail=.5, **ctl):
+def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
     """One singer, one phrase (the syllables phrase() returns). Returns audio that starts `lead` seconds before the first beat, so the breath and first consonant fit, and the lead."""
+    if reference(spec): return croon(syl, reference(spec), seed, lead, tail, **ctl)
     C = dict(CTL, **ctl); b, mix = voice(spec); b.seed = int(seed); hop = b.hop; A = b.cfg; shift = float(C["key"])
     # ---- the sounds, in groups that each start on a vowel: the consonants that follow belong to it, up to the next vowel. The first group is silence (and a breath) and the first consonants.
     G = []; t0 = -lead; pre = ["SP"]
@@ -207,6 +213,7 @@ def perform(syl, spec, seed=1, lead=.6, tail=.5, **ctl):
     nmidi = np.array(fill, float)[keep]; nrest = np.array([m is None for m in nm_])[keep]; nd = nd[keep]; step = np.repeat(nmidi, nd); sung = np.repeat(~nrest, nd)
     P = b.sub["dspitch"]; got = None
     if C["pitch"] == "curve": got = drawn(syl, C["body"] or "ana", seed, N, hop, lead)
+    elif C["pitch"] in banks() and C["pitch"] != b.name: got = np.interp(np.arange(N), *(lambda p_, h_, _: (np.arange(len(p_)) * h_ / hop, p_))(*perform(syl, C["pitch"], seed, lead, tail, sketch=True, **{k: v for k, v in ctl.items() if k in ("expr", "tune", "vib", "air", "steps", "key")})))  # another voice's pitch model draws it
     if got is not None: pit = got
     elif P and C["pitch"] != "notes":
         f = tok(P); f.update(ph_dur=[dur]); e = b.run(P, "linguistic", f)
@@ -226,6 +233,7 @@ def perform(syl, spec, seed=1, lead=.6, tail=.5, **ctl):
         if C["vib"] != 1:
             slow = gaussian_filter1d(pit, .09 / hop); pit = slow + (pit - slow) * C["vib"]
     f0 = 440 * 2 ** ((pit - 69) / 12)
+    if sketch: return pit, hop, sung  # only the pitch was wanted
     # ---- breath, effort and tone, frame by frame
     var = {}; Vc = b.sub["dsvariance"]; want = [k for k in ("energy", "breathiness", "voicing", "tension") if A.get(f"use_{k}_embed")]
     if Vc and want:
@@ -249,30 +257,102 @@ def perform(syl, spec, seed=1, lead=.6, tail=.5, **ctl):
     md = float(A.get("max_depth", 0) or 0); steps = int(C["steps"] or 20); dp = float(C["depth"]) or (md if 0 < md <= 1 else md / 1000 if md > 1 else 1.)
     f = tok(A); f.update(durations=[dur], f0=[f0 * 2 ** (shift / 12)] if 0 else [f0], gender=np.full((1, N), ks if not shift else ks), velocity=np.full((1, N), 1.), spk_embed=b.embed(A, mix, N),
                          steps=steps, speedup=max(1, 1000 // steps), **{k: [v] for k, v in var.items()})
-    s = b.sess.get((os.path.join(A["_dir"], A["acoustic"]), b.seed))
     f["depth"] = dp
-    try: mel = b.run(A, "acoustic", f, seeded=True)["mel"]
-    except Exception as e:
-        if "depth" not in str(e): raise
-        f["depth"] = int(round(dp * 1000 / f["speedup"]) * f["speedup"]); mel = b.run(A, "acoustic", f, seeded=True)["mel"]
-    vd = A["_dir"] + "/dsvocoder"
-    if not os.path.exists(vd + "/vocoder.yaml"): vd = next((f"{SVS}/vocoders/{d}" for d in sorted(os.listdir(f"{SVS}/vocoders")) if os.path.exists(f"{SVS}/vocoders/{d}/vocoder.yaml")) if os.path.isdir(f"{SVS}/vocoders") else None, None)
-    if not vd: raise ValueError(f"{b.name} has no vocoder (dsvocoder/) and none is in models/svs/vocoders")
-    vc = yaml.safe_load(open(vd + "/vocoder.yaml")); vc["_dir"] = vd; x = b.run(vc, "model", dict(mel=mel, f0=[f0]))
+    if any(i.name == "depth" and "int" in i.type for i in b.session(A, "acoustic", True).get_inputs()): f["depth"] = int(round(dp * 1000 / f["speedup"]) * f["speedup"])  # older voices count it in steps
+    mel = b.run(A, "acoustic", f, seeded=True)["mel"]
+    vd = next((d for d in (os.path.join(A["_dir"], str(A.get("vocoder", "dsvocoder"))), A["_dir"] + "/dsvocoder", f"{SVS}/vocoders/{A.get('vocoder')}") if os.path.exists(d + "/vocoder.yaml")), None)
+    if not vd: raise ValueError(f"{b.name} needs the vocoder '{A.get('vocoder')}': unpack it into models/svs/vocoders/{A.get('vocoder')}/")
+    vc = yaml.safe_load(open(vd + "/vocoder.yaml")); vc["_dir"] = vd; ba, bv = str(A.get("mel_base", "10")), str(vc.get("mel_base", "10"))
+    if ba != bv: mel = mel * (np.log(10) if bv == "e" else 1 / np.log(10))  # the voice and its vocoder may count loudness in different logarithms
+    x = b.run(vc, "model", dict(mel=mel, f0=[f0]))
     x = np.asarray(next(iter(x.values()))).reshape(-1).astype(float); sr = vc.get("sample_rate", 44100)
     if sr != SR: x = resample_poly(x, SR, sr)
     perform.last = dict(names=names, dur=dur, hop=hop, pitch=pit, notes=list(zip(nmidi, nd, nrest)), var=var)
     return x, lead
 
 
-def weak(syl):
-    """For each syllable: is its vowel the unstressed 'uh' of 'a', 'the', 'tonight'? Singers keep that one small, and the voicebanks have a sound for it."""
+def stress(syl):
+    """cmudict's stress for each syllable's vowel: '1' sung, '0' weak ('a', 'the', the first of 'tonight')."""
     import cmudict
     global _cmu; _cmu = globals().get("_cmu") or cmudict.dict(); out = []
     while len(out) < len(syl):
         w = syl[len(out)]["word"]; e = None if w.startswith("{") else _cmu.get(re.sub(r"[^a-z']", "", w.lower()))
-        out += [x == "AH0" for x in e[0] if x[-1].isdigit()] if e else [False] * max(1, sum(x in VOW for x in w.strip("{}").upper().split()))
+        out += [x[-1] for x in e[0] if x[-1].isdigit()] if e else ["1"] * max(1, sum(x in VOW for x in w.strip("{}").upper().split()))
     return out[:len(syl)]
+
+
+def weak(syl):
+    """For each syllable: is its vowel the unstressed 'uh' of 'a', 'the', 'tonight'? Singers keep that one small, and the voicebanks have a sound for it."""
+    return [y["v"] == "AH" and d == "0" for y, d in zip(syl, stress(syl))]
+
+
+# ---------------------------------------------------------------- the second singer: SoulX-Singer, which sings in the voice of any short recording
+SOULX = f"{SVS}/soulx"
+_worker = None
+
+
+def reference(spec):
+    """The recording a voice name points to, if it is one: a .wav path, a singer in singers/ (f1, m3), or a cast voice (cast/NAME/ref.wav)."""
+    if not spec: return None
+    nm = spec[6:] if spec.startswith("soulx:") else spec
+    for f in (nm, f"{ROOT}/{nm}", f"{ROOT}/singers/{nm}.wav", f"{ROOT}/cast/{nm}/ref.wav", f"{ROOT}/cast/{nm}.wav"):
+        if f.endswith(".wav") and os.path.isfile(f): return os.path.abspath(f)
+    if spec.startswith("soulx:"): raise ValueError(f"no recording for '{nm}': give a .wav path, a singer from singers/ or a cast name")
+    return None
+
+
+def worker(job):
+    """One request to the SoulX-Singer process, which is started on first use and keeps the model loaded."""
+    import subprocess, atexit
+    global _worker
+    if _worker is None or _worker.poll() is not None:
+        py = f"{SOULX}/.venv/bin/python"
+        if not os.path.exists(py) or not os.path.exists(f"{SOULX}/render.py"): raise ValueError("SoulX-Singer is not installed in models/svs/soulx")
+        _worker = subprocess.Popen([py, f"{SOULX}/render.py", "--serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(f"{SOULX}/serve.log", "a"), text=True, env=dict(os.environ, HF_HUB_OFFLINE="1"))
+        atexit.register(lambda: _worker and _worker.poll() is None and _worker.terminate())
+        while True:
+            l = _worker.stdout.readline()
+            if not l: raise ValueError(f"SoulX-Singer did not start: see {SOULX}/serve.log")
+            if l.startswith("{") and json.loads(l).get("ready"): break
+    _worker.stdin.write(json.dumps(job) + "\n"); _worker.stdin.flush()
+    while True:
+        l = _worker.stdout.readline()
+        if not l: raise ValueError(f"SoulX-Singer stopped: see {SOULX}/serve.log")
+        if l.startswith("{"):
+            r = json.loads(l)
+            if not r.get("ok"): raise ValueError(f"SoulX-Singer: {r.get('error')}")
+            return r
+
+
+def croon(syl, wav, seed=1, lead=.6, tail=.5, **ctl):
+    """One phrase in the voice of the recording `wav`. The model is given the notes and words (pitch=model), or a pitch curve to follow: vocal.py's (pitch=curve), the plain notes (pitch=notes),
+    or the curve a DiffSinger voice's pitch model would sing (pitch=tiger, pitch=azure ...)."""
+    import tempfile
+    C = dict(CTL, **ctl); st = stress(syl); score = []
+    for y, d in zip(syl, st):
+        tt = y["t"] + lead
+        for k, (m, dd) in enumerate(y["notes"]):
+            e = dict(word=y["word"], midi=int(round(m)), start=round(tt, 4), dur=round(dd, 4)); tt += dd
+            if k: e["slur"] = True
+            else: e["phones"] = [*y["on"], y["v"] + d, *y["co"]]
+            score.append(e)
+    out = tempfile.mktemp(suffix=".wav", dir=os.environ.get("TMPDIR")); job = dict(score=score, prompt=wav, out=out, seed=int(seed), tail=tail)
+    if C["steps"]: job["steps"] = int(C["steps"])
+    if C.get("cfg"): job["cfg"] = float(C["cfg"])
+    if C["pitch"] != "model":
+        fps = 100; N = int((syl[-1]["t"] + syl[-1]["d"] + lead + tail) * fps); end = syl[-1]["t"] + syl[-1]["d"] + lead
+        if C["pitch"] == "curve": pit = drawn(syl, C["body"] or "ana", seed, N, 1 / fps, lead)
+        elif C["pitch"] == "notes": pit = None
+        else: p_, hop, _ = perform(syl, C["pitch"], seed, lead, tail, sketch=True, **{k: v for k, v in ctl.items() if k in ("expr", "tune", "vib", "air", "steps", "key")}); pit = np.interp(np.arange(N) / fps, np.arange(len(p_)) * hop, p_)
+        if pit is not None:
+            f = 440 * 2 ** ((pit - 69) / 12); t = np.arange(N) / fps; on = np.zeros(N, bool)
+            for y in syl: on |= (t > y["t"] + lead - .12) & (t < y["t"] + y["d"] + lead + .05)  # silent between phrases; the model decides which consonants are voiced
+            job.update(control="melody", f0=[round(float(v), 2) for v in f * on], f0_fps=fps)
+        else: job.update(control="melody")
+    r = worker(job); x, sr = sf.read(out); os.remove(out); x = x.mean(1) if x.ndim > 1 else x
+    if sr != SR: x = resample_poly(x, SR, sr)
+    perform.last = dict(engine="soulx", answer=r)
+    return x, lead + float(r.get("offset") or 0)
 
 
 def drawn(syl, body, seed, N, hop, lead):

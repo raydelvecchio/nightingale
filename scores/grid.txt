@@ -1,0 +1,24 @@
+# a four-bar house hook, to hear that a sung voice lands on the grid and follows the notes it is given
+# the first word falls on beat 4, so each file starts one bar before the singing: play it one bar early
+bpm 128
+# which neural voice sings each body, and how
+# neural ana = chiaki
+# neural wisp = chiaki breath=5 tension=-0.4 energy=-2
+# neural belt = chiaki tension=0.5 energy=3
+# neural leo = tiger
+key A minor
+sound hook
+take body=ana
+@4 hold:A4:1 me:G4:0.5 close:E4:1.5 to/night:G4/A4:0.5/2.5 _:2 don't:C5:1 let:B4:0.5 go:A4:1.5 till:G4:0.5 the:G4:0.5 light:E4:2.5
+sound alt
+take body=ana
+@4 hold:E5:1 me:D5:0.5 close:C5:1.5 to/night:B4/A4:0.5/2.5 _:2 don't:A4:1 let:C5:0.5 go:E5:1.5 till:D5:0.5 the:C5:0.5 light:B4:2.5
+sound soft
+take body=wisp
+@4 hold:A4:1 me:G4:0.5 close:E4:1.5 to/night:G4/A4:0.5/2.5 _:2 don't:C5:1 let:B4:0.5 go:A4:1.5 till:G4:0.5 the:G4:0.5 light:E4:2.5
+sound belt
+take body=belt
+@4 hold:A4:1 me:G4:0.5 close:E4:1.5 to/night:G4/A4:0.5/2.5 _:2 don't:C5:1 let:B4:0.5 go:A4:1.5 till:G4:0.5 the:G4:0.5 light:E4:2.5
+sound man
+take body=leo
+@4 hold:A3:1 me:G3:0.5 close:E3:1.5 to/night:G3/A3:0.5/2.5 _:2 don't:C4:1 let:B3:0.5 go:A3:1.5 till:G3:0.5 the:G3:0.5 light:E3:2.5

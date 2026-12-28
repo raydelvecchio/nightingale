@@ -133,7 +133,7 @@ const C: Record<string, (...x: any[]) => any> = {
     const [what, x] = a; if (!what) fail("sing fetch | who [SINGER] | scores/NAME.txt"); const w = what === "fetch" || what === "who", f = w ? "" : [what, `scores/${what}.txt`, `songs/${what}.txt`].find(p => p.endsWith(".txt") && existsSync(p)) ?? fail(`no score '${what}'`);
     const r = run([".venv/bin/python", "tools/sing.py", ...(w ? [what, ...(x ? [x] : [])] : ["write", f])]); if (!r.ok) fail(r.err); console.log(r.out); if (!w) await C.hear(basename(f, ".txt"));
   },
-  async audition() { // (open the page) | add GROUP FILE... [--line "text"] | about GROUP "Title" "what it is" | ratings | drop GROUP[/NAME]
+  async audition() { // (open the page) | add GROUP FILE... [--line "text"] | about GROUP "Title" "what it is" [PLACE] | ratings | drop GROUP[/NAME]
     const [what, ...r] = a, D = "auditions"; mkdirSync(D, { recursive: true }); const json = (f: string) => { try { return JSON.parse(read(f)); } catch { return {}; } };
     const ping = async () => { await up(); await fetch(URL_ + "/cmd", { method: "POST", body: JSON.stringify({ do: "auditions" }) }); };
     if (!what) { await up(); run(["open", URL_ + "/auditions"]); console.log(`auditions open at ${URL_}/auditions`); }
@@ -147,7 +147,7 @@ const C: Record<string, (...x: any[]) => any> = {
         writeFileSync(`${D}/${g}/${n}.json`, JSON.stringify({ ...json(`${D}/${g}/${n}.json`), title: k > 1 ? `${title} (${k})` : title, from, ...(line === undefined ? {} : { line }) })); console.log(`${g}/${n}${have ? " (already there)" : ""}`);
       }
       await ping();
-    } else if (what === "about") { const g = clean(r[0] ?? fail('audition about GROUP "Title" "what it is"')); mkdirSync(`${D}/${g}`, { recursive: true }); writeFileSync(`${D}/${g}/about.txt`, `${r[1] ?? g}\n${r[2] ?? ""}`); await ping(); }
+    } else if (what === "about") { const g = clean(r[0] ?? fail('audition about GROUP "Title" "what it is"')); mkdirSync(`${D}/${g}`, { recursive: true }); writeFileSync(`${D}/${g}/about.txt`, `${r[1] ?? g}\n${r[2] ?? ""}\n${r[3] ?? ""}`); await ping(); }
     else if (what === "ratings") { // what the person said, best first: this is the ground truth every score has to agree with
       const R = json(`${D}/ratings.json`), all: any[] = (await (await (await up(), fetch(URL_ + "/auditions.json"))).json()).groups;
       for (const g of all) { const s = g.items.filter((i: any) => i.stars).map((i: any) => i.stars); console.log(`${g.title}: ${s.length ? `${(s.reduce((p: number, q: number) => p + q, 0) / s.length).toFixed(1)} of 5 from ${s.length} rated, best ${Math.max(...s)}` : "not rated"}${g.items.length - s.length ? `, ${g.items.length - s.length} waiting` : ""}`); }

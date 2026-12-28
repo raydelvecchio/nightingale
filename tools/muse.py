@@ -166,7 +166,8 @@ def heard(x):
     from scipy.signal import resample_poly
     global _w
     if "_w" not in globals(): _w = WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=6)
-    s, _ = _w.transcribe(resample_poly(x.mean(1), 160, 441).astype("f4"), language="en", beam_size=5, condition_on_previous_text=False, word_timestamps=True)
+    y = resample_poly(x.mean(1), 160, 441); y = y / (np.abs(y).max() + 1e-9) * .7  # it hears quiet singing badly
+    s, _ = _w.transcribe(y.astype("f4"), language="en", beam_size=5, condition_on_previous_text=False, word_timestamps=True)
     W = [dict(w=w.word.strip(), a=float(w.start), b=float(w.end)) for t in s for w in (t.words or [])]
     return " ".join(w["w"] for w in W), W
 

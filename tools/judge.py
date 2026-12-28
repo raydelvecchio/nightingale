@@ -10,6 +10,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOME = f"{ROOT}/models/judge"; PY = f"{HOME}/.venv/bin/python"
 if os.path.exists(PY) and os.path.realpath(sys.prefix) != os.path.realpath(f"{HOME}/.venv") and not (len(sys.argv) > 1 and sys.argv[1] == "setup"):
     os.execv(PY, [PY, os.path.abspath(__file__), *sys.argv[1:]])
+os.environ.setdefault("OMP_NUM_THREADS", "4")  # more threads than this fight each other and training takes ten times longer
 os.environ.setdefault("HF_HOME", f"{HOME}/hf"); os.environ.setdefault("TORCH_HOME", f"{HOME}/torch")
 if not os.environ.get("JUDGE_ONLINE"): os.environ["HF_HUB_OFFLINE"] = "1"; os.environ["TRANSFORMERS_OFFLINE"] = "1"
 
@@ -21,6 +22,7 @@ VER = 3  # change when the features change: old caches and models are ignored
 SR = 32000; HOP = 160; FR = SR / HOP; NFFT = 1024; NM = 64; WIN = 300; STEP = 150  # 5 ms frames, 1.5 s windows every 0.75 s
 RATES = [.7, 2, 4, 6, 8, 12, 18, 30, 50, 100]  # Hz: edges of the movement-rate bins
 NG = 8  # bands grouped in eights for movement and noisiness
+HUMAN = {1: 0., 2: .1, 3: .4, 4: .75, 5: 1.}  # how much of a person each of the person's stars is worth as a label: a 2 is still "a robot"
 MODEL = f"{HOME}/disc-v{VER}.pkl"; CACHE = f"{HOME}/cache"; DATA = f"{HOME}/data"
 
 
@@ -135,14 +137,17 @@ def feats(path):
 
 # ---------- the judge ----------
 class Judge:
-    def fit(self, X, y, w=None):
+    def fit(self, X, q, w=None):
+        """q is how human each window is: 1 a real singer, 0 built, and between for takes the person rated 2, 3 or 4 (those count partly as each)."""
         from sklearn.linear_model import LogisticRegression
         from sklearn.ensemble import HistGradientBoostingClassifier
-        R = X[y == 1]; self.med = np.nanmedian(R, 0); self.mu = np.nanmean(R, 0); self.sd = np.nanstd(R, 0) + 1e-6
+        w = np.ones(len(q)) if w is None else w; R = X[q == 1]; self.med = np.nanmedian(R, 0); self.mu = np.nanmean(R, 0); self.sd = np.nanstd(R, 0) + 1e-6
         self.q = np.nanpercentile(R, [1, 5, 50, 95, 99], 0); Z = self.z(X)
         # the space real singers move in: the directions that hold 90% of how they differ from each other, and how much is left outside it
-        Zr = Z[y == 1]; self.m = Zr.mean(0); _, sv, Vt = np.linalg.svd(Zr - self.m, full_matrices=False); var = sv ** 2 / len(Zr); k = int(np.searchsorted(np.cumsum(var) / var.sum(), .9)) + 1
-        self.V = Vt[:k]; self.var = var[:k]; self.rv = var[k:].sum(); cw = np.where(y == 1, .5 / (y == 1).mean(), .5 / (y == 0).mean()) * (1 if w is None else w)
+        Zr = Z[q == 1]; self.m = Zr.mean(0); _, sv, Vt = np.linalg.svd(Zr - self.m, full_matrices=False); var = sv ** 2 / len(Zr); k = int(np.searchsorted(np.cumsum(var) / var.sum(), .9)) + 1
+        self.V = Vt[:k]; self.var = var[:k]; self.rv = var[k:].sum()
+        mix = (q > 0) & (q < 1); Z = np.concatenate([Z, Z[mix]]); y = np.r_[q >= .5, q[mix] < .5].astype(int); cw = np.r_[w * np.maximum(q, 1 - q), w[mix] * np.minimum(q, 1 - q)[mix]]
+        cw = cw * np.where(y == 1, .5 / cw[y == 1].sum(), .5 / cw[y == 0].sum()) * len(y)  # real and built weigh the same in total
         self.lr = LogisticRegression(C=.02, max_iter=2000).fit(Z, y, sample_weight=cw)
         self.gb = HistGradientBoostingClassifier(max_iter=150, max_depth=3, learning_rate=.1, l2_regularization=1., random_state=0).fit(Z, y, sample_weight=cw); return self
 
@@ -166,14 +171,16 @@ class Judge:
     def p(self, X): return self.told(X) * self.inside(X)
 
 
-def sets(extra=()):
-    """Every training file as (path, real?, group). Groups are what gets held out together: one singer, one body, one file."""
+def sets():
+    """Every training file as (path, how human 0-1, group). Groups are what gets held out together: one singer, one body, one file."""
     out = [(f, 1, "real-" + re.sub(r"v$", "", os.path.basename(f)[:-4])) for f in sorted(glob.glob(f"{ROOT}/singers/*.wav"))]
-    for d in sorted(glob.glob(f"{DATA}/synth/*/")):
-        meta = json.load(open(d + "meta.json")) if os.path.exists(d + "meta.json") else {}
-        out += [(f, 0, "syn-" + meta.get(os.path.basename(f), {}).get("body", os.path.basename(d[:-1]) + os.path.basename(f))) for f in sorted(glob.glob(d + "*.wav"))]
+    ds = sorted(glob.glob(f"{DATA}/synth/*/"), key=os.path.getmtime, reverse=True); gens = [d for d in ds if os.path.basename(d[:-1]).startswith("gen-")]
+    for d in ds:  # every generation of the built voice stays, the newest six in full and older ones thinned, so training stays quick
+        meta = json.load(open(d + "meta.json")) if os.path.exists(d + "meta.json") else {}; fl = sorted(glob.glob(d + "*.wav")); fl = fl[:60] if d in gens[6:] else fl
+        out += [(f, 0, "syn-" + meta.get(os.path.basename(f), {}).get("body", os.path.basename(d[:-1]) + os.path.basename(f))) for f in fl]
     out += [(f, 0, "bad-" + os.path.basename(f).split("-")[0]) for f in sorted(glob.glob(f"{DATA}/bad/*.wav"))]
-    return out + [(f, 0, "syn-extra") for f in extra]
+    # takes the person rated on the auditions page are labels that outrank everything else: 5 is a person, 1 a robot, 3 half of each
+    return out + [(f, HUMAN[int(round(st))], "rated-" + k) for f, (st, k) in sorted(ratings().items())]
 
 
 GEN = r'''
@@ -208,7 +215,7 @@ json.dump(meta, open(f"{out}/meta.json", "w"))
 '''
 
 
-def refresh(n=260):
+def refresh(n=150):
     """Add the newest built voice to the pile: fresh phrases from the current vocal.py (once per version of it) and a copy of every set a score has written. Old ones stay."""
     h = hashlib.sha1(b"".join(open(f"{ROOT}/tools/{f}", "rb").read() for f in ("vocal.py", "throat.py", "phones.py") if os.path.exists(f"{ROOT}/tools/{f}"))).hexdigest()[:10]; d = f"{DATA}/synth/gen-{h}"
     if not os.path.exists(d + "/meta.json") and os.path.exists(f"{ROOT}/tools/vocal.py"):
@@ -223,41 +230,104 @@ def refresh(n=260):
             if not os.path.exists(t): open(t, "wb").write(open(f, "rb").read())
 
 
+def ratings():
+    """What the person said on the auditions page: {path: (stars 1-5, "GROUP/NAME")}. Their ears outrank every number here."""
+    try: R = json.load(open(f"{ROOT}/auditions/ratings.json"))
+    except (OSError, ValueError): return {}
+    return {f"{ROOT}/auditions/{k}.wav": (float(v["stars"]), k) for k, v in R.items() if isinstance(v, dict) and v.get("stars") and os.path.exists(f"{ROOT}/auditions/{k}.wav")}
+
+
+def evidence(p):
+    """One number for a file on an open scale (0 = a coin toss, +5 = surely real, -5 = surely built), so that two voices that both score 0 out of 100 can still be told apart."""
+    p = np.clip(p, 1e-6, 1 - 1e-6); return float(np.mean(np.log(p / (1 - p))))
+
+
+def _fx(path): return feats(path)[1]
+
+
+def _fold(a):
+    X, y, w, ff, k = a; j = Judge().fit(X[ff != k], y[ff != k], w[ff != k]); return j.told(X[ff == k]), np.stack(j.far(X[ff == k]), 1)
+
+
 def train(extra=()):
     from sklearn.metrics import roc_auc_score
+    from sklearn.isotonic import IsotonicRegression
+    from concurrent.futures import ProcessPoolExecutor
     t0 = time.time(); os.makedirs(f"{DATA}/synth/extra", exist_ok=True)
     for f in extra: open(f"{DATA}/synth/extra/{hashlib.sha1(open(f, 'rb').read()).hexdigest()[:8]}-{os.path.basename(f)}", "wb").write(open(f, "rb").read())
-    refresh(); S = sets(); F = [feats(f)[1] for f, _, _ in S]; X = np.concatenate(F); fi = np.concatenate([[i] * len(a) for i, a in enumerate(F)]); y = np.array([S[i][1] for i in fi]); grp = [s[2] for s in S]
-    # each file counts the same however long it is, so a pile of fresh renders cannot drown the old ones
-    w = np.concatenate([[1 / len(a)] * len(a) for a in F]); w = w / w.mean()
-    print(f"{sum(s[1] for s in S)} real recordings ({(y == 1).sum()} windows), {sum(1 - s[1] for s in S)} built or bad ({(y == 0).sum()} windows), {X.shape[1]} measures; measured in {time.time() - t0:.0f} s", flush=True)
-    # held-out test: every group (a singer with both their takes, a body, a kind of bad signal) is judged by a model that never heard it
-    K = 5; ug = sorted(set(grp)); fold = {g: (i % K if g.startswith("real") else int(hashlib.sha1(g.encode()).hexdigest(), 16) % K) for i, g in enumerate(ug)}; ff = np.array([fold[grp[i]] for i in fi]); Pd = np.zeros(len(y)); D = np.zeros((len(y), 2))
-    for k in range(K): j = Judge().fit(X[ff != k], y[ff != k], w[ff != k]); Pd[ff == k] = j.told(X[ff == k]); D[ff == k] = np.stack(j.far(X[ff == k]), 1)
-    J = Judge().fit(X, y, w); J.oc = [float(v) for v in (*np.percentile(D[y == 1, 0], [50, 95]), *np.percentile(D[y == 1, 1], [50, 95]))]  # distances of singers the model had not heard set the scale
-    u = np.maximum((D[:, 0] - J.oc[0]) / (J.oc[1] - J.oc[0]), (D[:, 1] - J.oc[2]) / (J.oc[3] - J.oc[2])); Pi = 1 / (1 + np.exp(2.5 * (u - 1.8))); P = Pd * Pi
-    fs = np.array([100 * P[fi == i].mean() for i in range(len(S))]); fd = np.array([100 * Pd[fi == i].mean() for i in range(len(S))]); fn = np.array([100 * Pi[fi == i].mean() for i in range(len(S))]); fy = np.array([s[1] for s in S]); kind = np.array([s[2].split("-")[0] for s in S]); kind2 = np.array([s[2] for s in S])
-    cv = dict(auc_windows=float(roc_auc_score(y, P)), auc_files=float(roc_auc_score(fy, fs)), real=[float(v) for v in np.percentile(fs[fy == 1], [0, 10, 50, 90, 100])],
+    refresh(); S = sets(); RT = ratings()
+    with ProcessPoolExecutor(max(2, (os.cpu_count() or 4) - 2)) as ex:
+        F = list(ex.map(_fx, [s[0] for s in S], chunksize=8)); X = np.concatenate(F); fi = np.concatenate([[i] * len(a) for i, a in enumerate(F)]); q = np.array([float(S[i][1]) for i in fi]); grp = [s[2] for s in S]; hard = np.array([not S[i][2].startswith("rated") for i in fi]); y = q[hard].astype(int); rw = np.array([S[i][2].startswith("real") for i in fi])
+        # a rated take is often a copy of a file already here (a singer, an old render): it is held out together with its twin, or the test would be an open book
+        R0 = X[rw]; mu = np.nanmean(R0, 0); sd = np.nanstd(R0, 0) + 1e-6; md = np.stack([np.nanmedian(np.clip((np.nan_to_num(a, nan=0.) - mu) / sd, -8, 8), 0) for a in F]); isr = [j for j, t in enumerate(S) if t[2].startswith("rated-")]
+        for i in isr:
+            d = np.abs(md - md[i]).mean(1); d[isr] = 9; j = int(d.argmin())
+            if d[j] < .15: grp[i] = grp[j]
+        # each file counts the same however long it is, so a pile of fresh renders cannot drown the old ones; a take the person rated counts five times
+        w = np.concatenate([[(5 if S[i][0] in RT else 1) / len(a)] * len(a) for i, a in enumerate(F)]); w = w / w.mean()
+        print(f"{sum(s[2].startswith('real') for s in S)} real recordings ({(y == 1).sum()} windows), {sum(s[2][:3] in ('syn', 'bad') for s in S)} built or bad ({(y == 0).sum()} windows), {len(isr)} takes rated by the person; {X.shape[1]} measures; measured in {time.time() - t0:.0f} s", flush=True)
+        # held-out test: every group (a singer with both their takes, a body, a kind of bad signal, a rated take) is judged by a model that never heard it
+        K = 5; ug = sorted(set(grp)); fold = {g: (i % K if g.startswith("real") else int(hashlib.sha1(g.encode()).hexdigest(), 16) % K) for i, g in enumerate(ug)}; ff = np.array([fold[grp[i]] for i in fi]); Pd = np.zeros(len(q)); D = np.zeros((len(q), 2))
+        for k, (a, b) in enumerate(ex.map(_fold, [(X, q, w, ff, k) for k in range(K)])): Pd[ff == k] = a; D[ff == k] = b
+    J = Judge().fit(X, q, w); J.oc = [float(v) for v in (*np.percentile(D[rw, 0], [50, 95]), *np.percentile(D[rw, 1], [50, 95]))]  # distances of singers the model had not heard set the scale
+    u = np.maximum((D[:, 0] - J.oc[0]) / (J.oc[1] - J.oc[0]), (D[:, 1] - J.oc[2]) / (J.oc[3] - J.oc[2])); Pi = 1 / (1 + np.exp(2.5 * (u - 1.8))); P = Pd * Pi; nf = range(len(S))
+    fs = np.array([100 * P[fi == i].mean() for i in nf]); fd = np.array([100 * Pd[fi == i].mean() for i in nf]); fn = np.array([100 * Pi[fi == i].mean() for i in nf]); fe = np.array([evidence(P[fi == i]) for i in nf])
+    kind = np.array([s[2].split("-")[0] for s in S]); kind2 = np.array([s[2] for s in S]); rl = kind == "real"
+    hf = kind != "rated"; cv = dict(auc_windows=float(roc_auc_score(y, P[hard])), auc_files=float(roc_auc_score(rl[hf], fs[hf])), real=[float(v) for v in np.percentile(fs[rl], [0, 10, 50, 90, 100])],
               synth=[float(v) for v in np.percentile(fs[kind == "syn"], [0, 50, 90, 100])], bad=[float(v) for v in np.percentile(fs[kind == "bad"], [0, 50, 100])] if (kind == "bad").any() else [],
-              real_files={os.path.basename(S[i][0]): float(fs[i]) for i in range(len(S)) if fy[i]},
-              unseen={k: [float(np.median(a[kind2 == k])) for a in (fs, fd, fn)] for k in sorted(set(kind2)) if k.startswith("bad")}, best_built=[(os.path.relpath(S[i][0], ROOT), float(fs[i])) for i in np.argsort(-fs * (kind == "syn"))[:5]], n=[int((fy == 1).sum()), int((kind == "syn").sum()), int((kind == "bad").sum())])
+              real_files={os.path.basename(S[i][0]): float(fs[i]) for i in nf if rl[i]}, unseen={k: [float(np.median(a[kind2 == k])) for a in (fs, fd, fn)] for k in sorted(set(kind2)) if k.startswith("bad")},
+              best_built=[(os.path.relpath(S[i][0], ROOT), float(fs[i])) for i in np.argsort(-fs * (kind == "syn"))[:5]], n=[int(rl.sum()), int((kind == "syn").sum()), int((kind == "bad").sum())],
+              rated={RT[S[i][0]][1]: [RT[S[i][0]][0], float(fe[i]), float(fs[i])] for i in nf if S[i][0] in RT})
+    # the 1-5 scale: where the person's stars fall on the evidence scale (each judged by a model that had not heard that take), held in order;
+    # until they have rated many, a few fixed points fill in: a typical real singer is a 5, the least convincing real one in ten 4.5, a typical built render 1.5, a sawtooth 1
+    pts = [(-14., 1., 1.), (float(np.median(fe[kind == "syn"])), 1.5, 1.), (float(np.percentile(fe[rl], 10)), 4.5, 1.), (float(np.median(fe[rl])), 5., 1.), (14., 5., 1.)] + [(v[1], v[0], 3.) for v in cv["rated"].values()]
+    if (kind2 == "bad-saw").any(): pts.append((float(np.median(fe[kind2 == "bad-saw"])), 1., 1.))
+    pts.sort(); iso = IsotonicRegression(y_min=1, y_max=5, out_of_bounds="clip").fit([a for a, _, _ in pts], [b for _, b, _ in pts], sample_weight=[c for _, _, c in pts]); xs = np.linspace(-14, 14, 57); pa = np.array(pts)
+    # held in order, but never flat: a fifth of a straight line through the same points is mixed in, so two takes with different evidence never show the same stars
+    J.cal = ([float(a) for a in xs], [float(a) for a in .8 * iso.predict(xs) + .2 * np.clip(np.polyval(np.polyfit(pa[:, 0], pa[:, 1], 1, w=np.sqrt(pa[:, 2])), xs), 1, 5)])
     J.cv = cv; J.names = names(); J.when = time.strftime("%Y-%m-%d %H:%M")
     # how well each measure alone tells real from built (0.5 = not at all, 1 = perfectly), for `why`
-    Z = J.z(X); J.alone = np.array([max(a, 1 - a) for a in (roc_auc_score(y, Z[:, j]) for j in range(Z.shape[1]))]); pickle.dump(J, open(MODEL, "wb"))
+    Z = J.z(X); J.alone = np.array([max(a, 1 - a) for a in (roc_auc_score(y, Z[hard, j]) for j in range(Z.shape[1]))]); pickle.dump(J.__dict__, open(MODEL, "wb"))
     print(f"held out (singers and bodies the judge never heard): tells real from built in {cv['auc_windows']:.1%} of window pairs, {cv['auc_files']:.1%} of file pairs")
     print(f"  real singers score {cv['real'][0]:.0f} to {cv['real'][4]:.0f} (middle {cv['real'][2]:.0f}); built voice {cv['synth'][0]:.0f} to {cv['synth'][3]:.0f} (middle {cv['synth'][1]:.0f})" + (f"; say and sawtooth {cv['bad'][0]:.0f} to {cv['bad'][2]:.0f}" if cv["bad"] else ""))
     for k, (a, b, c_) in cv["unseen"].items(): print(f"  a kind of fake it was never shown ({k[4:]}): scores {a:.0f}  (discriminator alone {b:.0f}, inside the real range {c_:.0f})")
     print("  built files that fool it most: " + ", ".join(f"{os.path.basename(k)} {v:.0f}" for k, v in cv["best_built"]))
-    low = sorted(cv["real_files"].items(), key=lambda a: a[1])[:3]; print("  lowest real: " + ", ".join(f"{k} {v:.0f}" for k, v in low) + f"\nsaved {MODEL} ({time.time() - t0:.0f} s)")
+    low = sorted(cv["real_files"].items(), key=lambda a: a[1])[:3]; print("  lowest real: " + ", ".join(f"{k} {v:.0f}" for k, v in low)); agree(J); print(f"saved {MODEL} ({time.time() - t0:.0f} s)")
 
 
 def judge():
     if not os.path.exists(MODEL): sys.exit("no judge yet: run `tools/judge.py train`")
-    return pickle.load(open(MODEL, "rb"))
+    J = Judge(); J.__dict__.update(pickle.load(open(MODEL, "rb"))); return J
 
 
 def score(J, path):
     t, X = feats(path); p = J.p(X); return 100 * float(p.mean()), t, p, X
+
+
+def stars(J, p): return float(np.interp(evidence(p), *J.cal))
+
+
+def said(path, _c={}):
+    """The person's stars for this file if they rated it (the file itself, or a byte-for-byte copy of a rated take), else None."""
+    if not _c: _c[0] = ratings(); _c[1] = {hashlib.sha1(open(f, "rb").read()).hexdigest(): v for f, v in _c[0].items()}
+    return (_c[0].get(os.path.abspath(path)) or _c[1].get(hashlib.sha1(open(path, "rb").read()).hexdigest()) or (None,))[0] if _c[0] else None
+
+
+def agree(J):
+    """How well the judge agrees with the person, on every take they rated. A take that was in training is represented by the verdict of a model that had not heard it."""
+    RT = ratings(); rows = []
+    if not RT: print("the person has not rated anything yet (auditions/ratings.json): the 1-5 scale is the judge's own guess"); return
+    for f, (st, k) in sorted(RT.items()):
+        old = J.cv.get("rated", {}).get(k); e = old[1] if old and old[0] == st else evidence(J.p(feats(f)[1])); rows.append((st, e, float(np.interp(e, *J.cal)), k, bool(old and old[0] == st)))
+    a = np.array([r[0] for r in rows]); e = np.array([r[1] for r in rows]); new = sum(not r[4] for r in rows); line = f"against the person's {len(rows)} ratings: "
+    if len(rows) >= 3 and a.std() > 0 and e.std() > 0:
+        from scipy.stats import spearmanr
+        pairs = [(i, j) for i in range(len(a)) for j in range(len(a)) if a[i] > a[j]]; ok = sum(e[i] > e[j] for i, j in pairs)
+        line += f"rank agreement {spearmanr(a, e)[0]:+.2f} (1 = same order); {ok} of {len(pairs)} pairs they rated differently are in their order; off by {np.mean([abs(r[0] - r[2]) for r in rows]):.1f} stars on average"
+    else: line += "too few to measure agreement"
+    print(line + (f"; {new} rated since the judge was trained (run train to learn from them)" if new else ""))
+    for st, e_, m, k, _ in sorted(rows, key=lambda r: -abs(r[0] - r[2]))[:3]:
+        if abs(st - m) >= .75: print(f"  ! disagrees: {k}: the person {st:.0f}, the judge {m:.1f}" + (" (the judge is too kind)" if m > st else " (the judge is too harsh)"))
 
 
 def short(path):
@@ -288,19 +358,23 @@ def show(J, files, rank=False):
     for f in files:
         try: s, t, p, X = score(J, f)
         except Exception as e: print(f"{f}: cannot read ({e})", file=sys.stderr); continue
-        rows.append((s, f, {k: fn(f) for k, (fn, _) in E.items()}, 100 * J.told(X).mean(), 100 * J.inside(X).mean()))
-    if rank: rows.sort(key=lambda r: -r[0])
-    c = J.cv; print(f"fools the judge 0-100 (real singers it never heard: {c['real'][1]:.0f} to {c['real'][4]:.0f}, middle {c['real'][2]:.0f}; built voice when trained {J.when}: middle {c['synth'][1]:.0f}, best {c['synth'][3]:.0f})")
-    print("score  not told from built  inside real range  file")
-    for s, f, e, a, b in rows:
+        m = stars(J, p); h = said(f); rows.append((h if h else m, s, f, {k: fn(f) for k, (fn, _) in E.items()}, 100 * J.told(X).mean(), 100 * J.inside(X).mean(), m, h))
+    dt = (time.time() - t0) / max(1, len(rows))
+    if rank: rows.sort(key=lambda r: (-r[0], -r[1]))
+    c = J.cv; print(f"stars: 1 a robot to 5 a person, the scale the person rates on. score: fools the judge, 0-100 (real singers it never heard: {c['real'][1]:.0f} to {c['real'][4]:.0f}, middle {c['real'][2]:.0f}; built voice when trained {J.when}: middle {c['synth'][1]:.0f}, best {c['synth'][3]:.0f})")
+    print("stars  score  not told from built  inside real range  file")
+    for st, s, f, e, a, b, m, h in rows:
         v = "passes for a real singer" if s >= c["real"][1] else "close: some windows pass" if s >= 30 else "told apart easily" if s >= 5 else "told apart at once"
-        print(f"{s:5.1f}  {a:10.0f}  {b:18.0f}         {os.path.relpath(f)}  {v}" + ("  (under 1.5 s: too short to judge well)" if short(f) else "") + "".join(f"  | {k} {val:.2f} (real {E[k][1]['real'][0]:.2f} to {E[k][1]['real'][1]:.2f})" for k, val in e.items() if E[k][1]))
-    if rows: print(f"{(time.time() - t0) / len(rows):.2f} s a file")
+        print(f"{st:4.1f}{'*' if h else ' '} {s:5.1f}  {a:10.0f}  {b:18.0f}         {os.path.relpath(f)}  " + (f"the person said {h:.0f} (the judge alone: {m:.1f}, {v})" if h else v) + ("  (under 1.5 s: too short to judge well)" if short(f) else "")
+              + "".join(f"  | {k} {val:.2f} (real {E[k][1]['real'][0]:.2f} to {E[k][1]['real'][1]:.2f})" for k, val in e.items() if E[k][1]))
+    if any(r[7] for r in rows): print("* rated by the person: their stars stand, whatever the judge thinks")
+    agree(J)
+    if rows: print(f"{dt:.2f} s a file")
 
 
 def why(J, path):
     s, t, p, X = score(J, path); Z = J.z(X); zm = np.median(Z, 0); nm = J.names; grp = sorted(set(g for g, _ in nm)); c = J.cv
-    print(f"{os.path.relpath(path)}: fools the judge {s:.1f} / 100 (real singers {c['real'][1]:.0f} to {c['real'][4]:.0f}); not told from built {100 * J.told(X).mean():.0f}, inside the real range {100 * J.inside(X).mean():.0f}")
+    print(f"{os.path.relpath(path)}: fools the judge {s:.1f} / 100 (real singers {c['real'][1]:.0f} to {c['real'][4]:.0f}); not told from built {100 * J.told(X).mean():.0f}, inside the real range {100 * J.inside(X).mean():.0f}; on the person's scale {stars(J, p):.1f} of 5" + (f" (the person said {said(path):.0f})" if said(path) else ""))
     o = np.argsort(p); print("most built-sounding seconds: " + ", ".join(f"{t[i]:.1f}-{t[i] + WIN / FR:.1f} s ({100 * p[i]:.0f})" for i in o[:3]) + (f"; most real: {t[o[-1]]:.1f}-{t[o[-1]] + WIN / FR:.1f} s ({100 * p[o[-1]]:.0f})" if len(o) > 3 else ""))
     # each kind of measure: how much of it lies outside what any real singer does, and how hard the judge leans on it
     con = J.lr.coef_[0] * zm; out = (np.where(np.isnan(X), J.med, X) < J.q[0]) | (np.where(np.isnan(X), J.med, X) > J.q[4]); rows = []
@@ -322,7 +396,7 @@ def why(J, path):
         fl = zm[k0 + 2 * len(RB) + 80 + g]; fs_ = zm[k0 + 2 * len(RB) + 80 + NG + g]; print(f"  {GB[g]:16s} {T[g]:+5.1f}   {Mv[g]:+5.1f}     {Qk[g]:+5.1f}         {fl:+5.1f}      {fs_:+5.1f}")
     print("\nby rate of movement (how much the sound moves at each speed, against real singers):\n  rate" + " " * 22 + "loudness   pitch   bands low to high")
     for r in range(len(RB)): print(f"  {RB[r]:26s}{zm[k0 + r]:+5.1f}    {zm[k0 + len(RB) + r]:+5.1f}   " + " ".join(f"{B[g, r]:+5.1f}" for g in range(NG)))
-    lo = [(B[:, r].mean() + zm[k0 + r]) / 2 for r in range(len(RB))]; print("  in words: " + "; ".join(f"{RB[r]}: {word(lo[r])}" for r in range(len(RB)) if word(lo[r]) != "like real") or "  in words: movement at every rate is within the real range")
+    lo = [(B[:, r].mean() + zm[k0 + r]) / 2 for r in range(len(RB))]; print("  in words: " + ("; ".join(f"{RB[r]}: {word(lo[r])}" for r in range(len(RB)) if word(lo[r]) != "like real") or "movement at every rate is within what real singers do"))
 
 
 def calibrate(J):
