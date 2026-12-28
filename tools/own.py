@@ -397,7 +397,7 @@ def prep(workers=2, budget=0, invent=False):
     t0 = time.time(); J = jobs(); ex = os.path.exists
     A = [j for j in J if not all(ex(j[1][:-4] + e) for e in (".npz", ".mel.npy", ".alt.npy")) or (ex(SPKM) and not ex(j[1][:-4] + ".emb.npy"))]
     A.sort(key=lambda j: (ex(j[1]), j[9] != "en"))  # recordings never analysed come first; then the ones only missing an analysis, English first
-    I = sorted((j for j in J if invent and j[8] != "teacher" and not j[2].startswith("WET-") and ex(j[1]) and not ex(invpath(j[1], j[2])[0])), key=lambda j: (j[8] != "house", j[9] != "en"))
+    I = sorted((j for j in J if invent and j[8] not in ("teacher", "house") and not j[2].startswith("WET-") and ex(j[1]) and not ex(invpath(j[1], j[2])[0])), key=lambda j: (j[8] != "house", j[9] != "en"))
     can = {}  # an invented person is made only where the rule allows one (see person): the singer's range, moved, has to stay where that sex sings
     for j in I:
         nm = invpath(j[1], j[2])[1]
@@ -616,7 +616,11 @@ class Data:
         if src in (1, 4): noteok = False  # a teacher's pitch is a machine's, and speech is not sung: the performance model learns from people singing
         ef = f[:-4] + ".emb.npy"; emb = np.load(ef).astype("f4") if os.path.exists(ef) else np.zeros(192, "f4")
         a = str(z["accent"]) if "accent" in z.files else ""; acc = ACCENTS.index(a) if a in ACCENTS else ACCENTS.index("native") if lang and src == 0 else 0
-        wet = bool(z["wet"]) if "wet" in z.files else False; rv = fl = None; side = _side(f) if src == 2 else {}; tone = not bool(side.get("labels_ok", True))  # labels the aligner made under its bar: the clip may teach a tone, never the sounds of words
+        wet = bool(z["wet"]) if "wet" in z.files else False; rv = fl = None; side = _side(f) if src == 2 else {}
+        if src == 2 and not side: return None  # a house clip whose recording and sidecar are gone: the data work withdrew or re-cut it, so its analysis is not a lesson
+        # A house clip may teach a singer's tone and never the sounds of words when its labels were made under the aligner's bar, or when it is wet: the
+        # room proof (12-28) found singers learned from wet lessons sang 44% of the words against 87% learned dry.
+        tone = src == 2 and (wet or not bool(side.get("labels_ok", True)))
         if wet and s.room:  # what room this clip is in (measured on its own picture; else what the data agent measured), and where in it the voice can be trusted
             m = np.asarray(zmel(f, z)[:n], "f4"); g0 = ~(np.convolve(f0 > 0, np.ones(11), "same") > 0) if tone else np.isin(z["ph"][:n], (PID["SP"], PID["AP"])); t = tailnum(m, g0, g0 if tone else z["ph"][:n] == PID["SP"]); rm_ = side.get("room") or {}
             if t is None:  # the data agent's numbers: its tail is against the phrase's last 0.1 s, about 10 dB under the loud level; else from how fast the sound falls
