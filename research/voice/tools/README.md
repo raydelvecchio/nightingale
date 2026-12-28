@@ -34,6 +34,7 @@ Every file here is an experiment that ended or is paused. **Nothing in the studi
 - With no arguments each prints its commands, or lists what it has. That changes nothing. `throat.py` and `voicebox.py` have no commands: other files import them.
 - Most start again in their own Python under `models/NAME/` when that folder exists.
 - Their data is in `models/`, `cast/`, `TEMPORARY/` and `singers/`, which are never in git. On a fresh copy of the repository most commands will only say what is missing.
+- Older helper scripts under `models/own/src/` (never in git) still look for `own.py` in `tools/`. Start them with `PYTHONPATH=research/voice/tools` in front.
 - Do not start training, a download or a long render to see whether a tool works. Read its first lines.
 
 ## Where they touch the studio
