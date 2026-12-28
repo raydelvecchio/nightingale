@@ -30,6 +30,7 @@ Voices
     temp     0..1    how large the chance is that the flow decoder starts from (1 = as trained; lower = steadier loudness inside held notes, the decoder's detail and the word endings kept; default .6, where the flutter equals a real alto's)
     apart    0..1    how much further than learned the voice is moved from the average of all voices (0 = as learned): more of what makes this singer different
     room     0..1.5  the room the voice is in (a model with the room input): 0 = a dry studio (default), 1 = the reverb of a typical house record
+    closure  0..1    share of the guidance taken off the closure of every word-final stop (the silence before its release): 0 = guided like everything else, which draws it deeper than singers make it; 1 = unguided there
     endlift  0..9    decibels the release of every word-final stop is raised between about 2 and 5 kHz, where a t or a k has its body (a producer's consonant lift; 0 = as sung; about 6 brings the model's endings level with real singers')
     ends     0..1    depth by sound: the depth at which the last consonant of every word is drawn while the rest is drawn at `depth` (0 = off; .3 = endings from the smooth picture, as at depth .3)
     cdepth   0..1    the same for every consonant (0 = off)
@@ -816,7 +817,7 @@ class Flow(nn.Module):
         e = (s(xt, t, c, v) - (x1 - x0)) ** 2; return ((e * w).sum() if w.dim() == 3 else (e.mean(-1) * w).sum()) / w.sum().clamp_min(1.)  # w per frame, or per frame and band
 
     @torch.no_grad()
-    def sample(s, c, dim, steps=24, x1=None, start=0., gen=None, g=1., v=None, c0=None, gv=1., gto=1., fs=None):
+    def sample(s, c, dim, steps=24, x1=None, start=0., gen=None, g=1., v=None, c0=None, gv=1., gto=1., fs=None, gs=None):
         if isinstance(gen, np.ndarray): x = torch.as_tensor(gen[:c.shape[1]], device=c.device)[None].expand(c.shape[0], -1, -1).clone()  # noise made by `anchored`
         elif isinstance(gen, int): x = torch.as_tensor(np.random.default_rng(gen).standard_normal((c.shape[1], dim), dtype="f4"), device=c.device)[None].expand(c.shape[0], -1, -1).clone()  # frame by frame, in order
         else: x = torch.randn(c.shape[0], c.shape[1], dim, device=c.device, generator=gen)
@@ -828,7 +829,7 @@ class Flow(nn.Module):
         x = hold(x, ts[0])
         def vel(x, t):  # g: away from "no instructions at all" (sharp); gv: away from the same line with no voice named (likeness; c0 is that line's conditioning)
             tt = t.expand(len(x)); o = s(x, tt, c, v)
-            if g != 1 and float(t) < gto: u = s(x, tt, torch.zeros_like(c), None if v is None else torch.zeros_like(v)); o = u + g * (o - u)  # gto: guidance only in the first part of the way (the last steps finish the sound unpushed)
+            if (g != 1 or gs is not None) and float(t) < gto: u = s(x, tt, torch.zeros_like(c), None if v is None else torch.zeros_like(v)); o = u + (g if gs is None else gs[..., None]) * (o - u)  # gs: the guidance of each frame (guidance by sound)  # gto: guidance only in the first part of the way (the last steps finish the sound unpushed)
             if gv != 1 and c0 is not None: u = s(x, tt, c0, None if v is None else torch.zeros_like(v)); o = u + gv * (o - u)
             return o
         for a, b in zip(ts[:-1], ts[1:]):  # midpoint rule: half as many errors as plain Euler for the same cost x2
@@ -872,12 +873,12 @@ class Acoustic(nn.Module):
         return (((aux - x).abs() * w).sum() if w.dim() == 3 else ((aux - x).abs().mean(-1) * w).sum()) / w.sum().clamp_min(1.), s.flow.loss(x, c, w, FLOWT, s.cfg["drop"], s._voice if s.cfg.get("film") else None)
 
     @torch.no_grad()
-    def sing(s, *a, steps=24, start=.5, gen=None, aux_only=False, g=1., gv=1., gto=1., fs=None):
+    def sing(s, *a, steps=24, start=.5, gen=None, aux_only=False, g=1., gv=1., gto=1., fs=None, gs=None):
         c, aux = s.cond(*a); v = s._voice if s.cfg.get("film") else None; c0 = None
         if gv != 1 and s.cfg.get("vdrop"):  # likeness: the same line with no voice named is the answer to push away from, in the smooth picture and in the flow
             a0 = list(a); a0[2] = torch.zeros_like(s._voice); c0, aux0 = s.cond(*a0); aux = aux0 + gv * (aux - aux0)
         if aux_only: return aux * MSD + MMU
-        return s.flow.sample(c, NMEL, steps, aux, start, gen, g if s.cfg["drop"] else 1., v, c0, gv, gto, fs) * MSD + MMU
+        return s.flow.sample(c, NMEL, steps, aux, start, gen, g if s.cfg["drop"] else 1., v, c0, gv, gto, fs, gs if s.cfg["drop"] else None) * MSD + MMU
 
 
 PSC = 2.  # pitch is trained as semitones away from the written note, / PSC
@@ -1303,7 +1304,7 @@ def timeline(syl, durs, lead=.45, tail=.4):
 
 
 # ---------------------------------------------------------------- voices
-VKEYS = dict(mix="", pitch="", breath=0., tension=0., energy=0., vibrato=1., tech="", oct=0., steps=24., depth=.3, life=1., clarity=0., sharp=1., tune=.7, style="", like="", ref="", size=0., ending=0., accent="", temp=.6, room=0., apart=0., likeness=1., lang="", even=0., sharpto=1., ends=0., cdepth=0., endlift=0.)
+VKEYS = dict(mix="", pitch="", breath=0., tension=0., energy=0., vibrato=1., tech="", oct=0., steps=24., depth=.3, life=1., clarity=0., sharp=1., tune=.7, style="", like="", ref="", size=0., ending=0., accent="", temp=.6, room=0., apart=0., likeness=1., lang="", even=0., sharpto=1., ends=0., cdepth=0., endlift=0., closure=0.)
 # Settings are the ones measured to keep the words (models/own/src/range_test.py, 12-28): belt was tension 1.5, energy 1.5, tech mix, which an accented word
 # pushed past where words survive (0 to 10% heard); wisp was breath 1.5, tension -1 (78%; now 96% at the same darkness of tone).
 BUILTIN = dict(  # the names vocal.py scores already use, sung by learned singers; replaced by better ones as more singers are trained
@@ -1584,7 +1585,7 @@ def perform(syl, V, seed=1, lead=.45, stage="net", f0=None):
     if V.get("lang") and V["lang"] not in LANGS: raise ValueError(f"a language is one of: {', '.join(LANGS[:-1])} (not '{V['lang']}')")
     lang_ = torch.tensor([LANGS.index(V["lang"])], device=DEV) if V.get("lang") and net.cfg.get("dom") else None
     ph_, pos_ = sounds(tl, V, ck)
-    mel = net.sing(T(ph_), T(hz), e, T(tech), T(controls(tl, V, live, ph_ if ck.get("rel") else None)), T(pos_), lang_, _style(V, net), torch.tensor([V["size"] / 12], device=DEV) if net.cfg.get("shift") else None, None, _accent(V, net), _room(V, net), steps=int(V["steps"]), start=1 - float(os.environ.get("OWN_DEPTH", V["depth"])), gen=g, aux_only=float(os.environ.get("OWN_DEPTH", V["depth"])) <= 0, g=float(os.environ.get("OWN_SHARP", V["sharp"])), gv=float(V["likeness"]), gto=float(V["sharpto"]), fs=None if (fs_ := depthmap(tl, V)) is None else T(fs_))[0].cpu().numpy()
+    mel = net.sing(T(ph_), T(hz), e, T(tech), T(controls(tl, V, live, ph_ if ck.get("rel") else None)), T(pos_), lang_, _style(V, net), torch.tensor([V["size"] / 12], device=DEV) if net.cfg.get("shift") else None, None, _accent(V, net), _room(V, net), steps=int(V["steps"]), start=1 - float(os.environ.get("OWN_DEPTH", V["depth"])), gen=g, aux_only=float(os.environ.get("OWN_DEPTH", V["depth"])) <= 0, g=float(os.environ.get("OWN_SHARP", V["sharp"])), gv=float(V["likeness"]), gto=float(V["sharpto"]), fs=None if (fs_ := depthmap(tl, V)) is None else T(fs_), gs=None if (gs_ := guidemap(tl, V, ph_)) is None else T(gs_))[0].cpu().numpy()
     if V.get("endlift"): mel = endlifted(mel, tl, ph_, float(V["endlift"]))
     if V.get("even"): mel = evened(mel, tl, float(V["even"]))
     return vocode(mel, hz), tl["lead"]
@@ -1602,6 +1603,15 @@ def endlifted(mel, tl, ph, db):
     n = min(len(mel), tl["n"]); ph = np.asarray(ph[:n]); m = (ph >= REL0) & (tl["fin"][:n] > 0) & np.isin(PARENT[ph], [PID[p] for p in STOPS])
     if not m.any(): return mel
     g = np.zeros(len(mel), "f4"); g[:n] = np.clip(box(m.astype("f4"), 3) * 1.5, 0, 1); return (mel + (min(max(db, 0.), 9.) / 8.686) * g[:, None] * _lift[0][None]).astype(mel.dtype)
+
+
+def guidemap(tl, V, ph):
+    """Guidance by sound: the guidance of each frame, or None when it is the same everywhere. `closure` takes that share of the guidance off the closure
+    of every word-final stop (not off its release), so the silence before a final t is drawn as the singers make it and not pushed deeper."""
+    k = float(V.get("closure", 0)); g = float(os.environ.get("OWN_SHARP", V["sharp"]))
+    if k <= 0 or g == 1: return None
+    n = tl["n"]; ph = np.asarray(ph[:n]); m = (tl["fin"][:n] > 0) & (ph < REL0) & np.isin(ph, [PID[p] for p in STOPS])
+    return (g - min(k, 1.) * (g - 1) * np.clip(box(m.astype("f4"), 3) * 1.5, 0, 1)).astype("f4") if m.any() else None
 
 
 def depthmap(tl, V):
