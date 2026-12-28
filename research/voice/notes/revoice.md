@@ -137,6 +137,17 @@ Machine load 10 to 23 from other jobs throughout; the render of this song with n
 - Tested: track settings (`rev`, `dly`, `hp`, `duck`, `pan`), a sweep in a section (`hook_drop1[rev=0.1>0.5,gain=-3,to=4]`), mute and solo, stems, the mix check, the MIDI export, moving a line to another section, a second line in the same song, the error messages. `./nightingale doctor`: all good.
 - Not tested by running: `export` and `snapshot` as whole commands (they write into the music library); their parts were run on their own, and `snapshot` now copies each sung line's file into `voices/`.
 
+### After the fast singer landed (same morning)
+
+The [fast] agent's loaded singer and its cache per phrase reached this path without a change here, because the binding only calls `tools/neural.py write` on one hidden score.
+
+- A line sung afresh: 5.1 to 7.5 s for 10 s of singing (was 9.8 to 13.0 s).
+- One word changed in the man's line ("left" to "back"), no `as=`: sung in 6.6 s, 16.5 s with the render.
+- The same song rendered with nothing changed: 10.4 s. Python is not started.
+- Comparing two versions of a song (`./nightingale ab`): a phrase sung before comes back from the singer's cache (0.9 s for a line), and a re-recording made before from `build/revoiced/` (0 s).
+
+So the render is now the largest part of every wait. Profile of the renderer on this song (236 s of sound, 12 tracks, load 13 on 12 cores): about 9 s for the starter alone and 11 s with a lead vocal, on one thread, nearly all of it in the mastering stage (`tanhf` 46% of samples, then `glue`, `lufs`, `limit`, `truepeak`, `powf`). With `tone=` set it masters up to three times, each time searching the loudness with up to four passes of the limiter; a track with `lead=1` adds one more pass of `glue` and `limit` per round, to measure the band without the voice. Nothing was changed there: it is the sound of every track.
+
 ### What it cannot do yet
 
 - The neural voices have few controls: azure takes air, press and throat size; the three others only a little throat size. `--who` says what it honoured and what it could not.
