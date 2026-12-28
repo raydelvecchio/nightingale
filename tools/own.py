@@ -594,7 +594,8 @@ class Flow(nn.Module):
 
     @torch.no_grad()
     def sample(s, c, dim, steps=24, x1=None, start=0., gen=None, g=1.):
-        if isinstance(gen, int): x = torch.as_tensor(np.random.default_rng(gen).standard_normal((c.shape[1], dim), dtype="f4"), device=c.device)[None].expand(c.shape[0], -1, -1).clone()  # frame by frame, in order
+        if isinstance(gen, np.ndarray): x = torch.as_tensor(gen[:c.shape[1]], device=c.device)[None].expand(c.shape[0], -1, -1).clone()  # noise made by `anchored`
+        elif isinstance(gen, int): x = torch.as_tensor(np.random.default_rng(gen).standard_normal((c.shape[1], dim), dtype="f4"), device=c.device)[None].expand(c.shape[0], -1, -1).clone()  # frame by frame, in order
         else: x = torch.randn(c.shape[0], c.shape[1], dim, device=c.device, generator=gen)
         if x1 is not None and start > 0: x = start * x1 + (1 - start) * x
         ts = torch.linspace(start, 1, steps + 1, device=c.device)
@@ -865,7 +866,7 @@ def train(which="acoustic", steps=20000, B=16, T=256, lr=4e-4, only=None, name=N
     logline("training", f"{'Acoustic' if not perf else 'Performance'} model `{name}` {how}: steps {step:,} to {end:,}, {sum(p.numel() for p in M.parameters()) / 1e6:.2f} million weights, batch {B} windows of {T} frames, rate {lr:g}{', only ' + only + ' clips' if only else ''}. "
             f"Training set: {D.hours():.1f} hours of recordings + {D.hours(True):.1f} hours of invented-person copies, {len(D.items):,} clips, {len(D.sid)} voices. Share of each batch: {sh()}.")
     def save():
-        torch.save(dict(cfg=M.cfg, model=M.state_dict(), ema=ema, opt=opt.state_dict(), step=step, spk=D.spk, durs=D.durs, hours=D.hours(), tech=TECH, ph=PH, semb=D.semb, rng=D.rng), f"{CK}/{name}.tmp"); os.replace(f"{CK}/{name}.tmp", f"{CK}/{name}.pt")
+        torch.save(dict(cfg=M.cfg, model=M.state_dict(), ema=ema, opt=opt.state_dict(), step=step, spk=D.spk, durs=D.durs, durfit=DURFIT, hours=D.hours(), tech=TECH, ph=PH, semb=D.semb, rng=D.rng), f"{CK}/{name}.tmp"); os.replace(f"{CK}/{name}.tmp", f"{CK}/{name}.pt")
     while step < end:
         for g in opt.param_groups: g["lr"] = lr * min(1, (step - step0 + 1) / 300) * (.5 ** (step / 60000))
         if not perf:
@@ -1027,9 +1028,10 @@ def _models():
     return _M
 
 
+DURFIT = 2  # 2: consonants with few fast examples share the slope of the others (CH was kept at 134 ms at 128 BPM)
 def _durs():
-    d = (_models().get("acoustic") or {}).get("durs", {})
-    if (not d or not isinstance(next(iter(d.values())), list)) and os.path.exists(f"{OWN}/durs.json"): d = json.load(open(f"{OWN}/durs.json"))
+    ck = _models().get("acoustic") or {}; d = ck.get("durs", {})
+    if (not d or not isinstance(next(iter(d.values())), list) or ck.get("durfit", 1) < DURFIT) and os.path.exists(f"{OWN}/durs.json"): d = json.load(open(f"{OWN}/durs.json"))
     return d
 
 
@@ -1084,7 +1086,7 @@ def sing_pitch(tl, V, seed, own=None):
     tech = np.maximum(tech, tl["wtech"])
     g = int(seed); e, _ = spkvec(net, ck, f"{who}:1") if V["pitch"] or not V["ref"] else spkvec(net, ck, "", V["ref"])
     c = net.cond(torch.as_tensor(tl["ph"], device=DEV)[None], torch.as_tensor(num, device=DEV)[None], e, torch.as_tensor(tech, device=DEV)[None], _style(V, net))
-    Y = net.flow.sample(c, 4, 24, gen=g)[0].cpu().numpy(); y = Y[:, 0] * PSC; C = Y[:, 1:] * (tl["note"] > 0)[:, None]
+    Y = net.flow.sample(c, 4, 24, gen=anchored(tl, g, 4))[0].cpu().numpy(); y = Y[:, 0] * PSC; C = Y[:, 1:] * (tl["note"] > 0)[:, None]
     slow = box(y, 21); y = slow + (y - slow) * V["vibrato"] * tl["vibm"]  # the vibrato control scales what moves faster than a quarter second
     # a sung note may wander, but must be the written note: `tune` pulls the settled part of each note toward it (0 = as sampled, 1 = centred exactly;
     # the slide into the note, the vibrato and the drift inside it stay), and nothing is allowed to sit more than a fifth of a semitone off
@@ -1115,6 +1117,19 @@ def controls(tl, V, live):
     return np.clip(C, -3.5, 3.5) * sung[:, None]
 
 
+def anchored(tl, seed, dim):
+    """The noise a take is made from, tied to the phonemes and not to the clock: each phoneme of each syllable has its own stream, read from the phoneme's
+    first frame. Moving a word a few frames then moves its noise with it, so the word is sung the same way at its new place and only its edges change
+    (the steering agent's `lock` moves starts and sings again: before this, every move re-rolled the consonant it was trying to place)."""
+    x = np.zeros((tl["n"], dim), "f4"); seen = {}; rest = 0; fr = lambda t: int(np.clip(round((t + tl["lead"]) * FPS), 0, tl["n"])); nxt = [i for _, _, _, i, _ in tl["seq"]]
+    for k, (a, z, p, i, m) in enumerate(tl["seq"]):
+        if i < 0: i = next((j for j in nxt[k:] if j >= 0), 9999); rest += 1; key = (i, 1000 + rest)
+        else: rest = 0; seen[i] = seen.get(i, 0) + 1; key = (i, seen[i])
+        A, Z = fr(a), fr(z)
+        if Z > A: x[A:Z] = np.random.default_rng([int(seed), key[0] + 1, key[1]]).standard_normal((Z - A, dim), dtype="f4")
+    return x
+
+
 def perform(syl, V, seed=1, lead=.45, stage="net", f0=None):
     """One singer, one phrase -> (audio, seconds of audio before the first beat)."""
     M = _models(); rng = np.random.default_rng(seed)
@@ -1124,7 +1139,7 @@ def perform(syl, V, seed=1, lead=.45, stage="net", f0=None):
     tech = np.zeros((tl["n"], len(TECH)), "f4")
     for t in filter(None, V["tech"].split("+")): tech[tl["ph"] > 1, TECH.index(t)] = 1
     tech = np.maximum(tech, tl["wtech"])
-    e, _ = spkvec(net, ck, V["mix"], V["ref"]); g = int(seed) + 7919; T = lambda a: torch.as_tensor(a, device=DEV)[None]
+    e, _ = spkvec(net, ck, V["mix"], V["ref"]); g = anchored(tl, int(seed) + 7919, NMEL); T = lambda a: torch.as_tensor(a, device=DEV)[None]
     mel = net.sing(T(tl["ph"]), T(hz), e, T(tech), T(controls(tl, V, live)), T(tl["pos"]), None, _style(V, net), torch.tensor([V["size"] / 12], device=DEV) if net.cfg.get("shift") else None, None, steps=int(V["steps"]), start=1 - float(os.environ.get("OWN_DEPTH", V["depth"])), gen=g, aux_only=float(os.environ.get("OWN_DEPTH", V["depth"])) <= 0, g=float(os.environ.get("OWN_SHARP", V["sharp"])))[0].cpu().numpy()
     return vocode(mel, hz), tl["lead"]
 

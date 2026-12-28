@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+"""Align: words and speech sounds, each with a start and an end, for any sung recording.
+
+align.py FILE ["the words, if known"]   words (by speech-to-text when not given) and phonemes with times; writes FILE.align.json
+align.py train [--hold SINGER] [--steps N]   teach the listener from the hand-aligned studio singers (the own model's analysed clips)
+align.py test [--hold]                  boundary error in ms on clips it never saw: clean, and after a real separation (the truth test of corpus.py)
+
+How it works
+  1. words: faster-whisper, with a time for each word (or the words you give).
+  2. sounds: each word becomes ARPABET by tools/phones.py (cmudict). A word it does not know makes the clip unusable, and it says so.
+  3. times: a small network (models/corpus/align.pt) hears, for each 11.6 ms frame, which of the 39 sounds, silence (SP) or breath (AP) it is.
+     It was taught on singing aligned by hand (GTSinger), with the same sound list and the same spectrogram the own model trains on, so its
+     labels mean what that model expects. The best path through the known order of sounds (Viterbi) gives each sound its start and end.
+What it cannot do: chopped or re-pitched vocals, vocoders, stacked harmonies, words speech-to-text gets wrong, languages other than English.
+It reports how sure it is (`sure`, the mean probability along the path) so a caller can refuse a clip."""
+import glob, json, math, os, re, sys, time, warnings
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+C = f"{ROOT}/models/corpus"; PY = f"{C}/.venv/bin/python"
+THREADS = os.environ.get("CORPUS_THREADS", "3")
+for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS", "NUMEXPR_NUM_THREADS"): os.environ[k] = THREADS
+if os.path.exists(PY) and os.path.realpath(sys.prefix) != os.path.realpath(f"{C}/.venv"):
+    os.execv(PY, [PY, os.path.abspath(__file__), *sys.argv[1:]])
+os.environ.setdefault("HF_HUB_OFFLINE", "1"); os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+warnings.filterwarnings("ignore")
+try: os.nice(10) if __name__ == "__main__" else None
+except OSError: pass
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import numpy as np
+
+# the same picture of sound and the same list of sounds as tools/own.py, so labels made here mean what that model expects
+SR = 44100; HOP = 512; NFFT = 2048; NMEL = 128; FMIN = 40; FMAX = 16000; FPS = SR / HOP
+VOWS = "IY IH EH AE AA AO UH UW AH ER EY AY OW AW OY".split()
+CONS = "P B T D K G CH JH F V TH DH S Z SH ZH HH M N NG L R W Y".split()
+PH = ["SP", "AP"] + VOWS + CONS; PID = {p: i for i, p in enumerate(PH)}
+FEAT = f"{ROOT}/TEMPORARY/own/data/feat"; CK = f"{C}/align.pt"
+log = lambda *a: print(*a, flush=True)
+_mb = None
+
+
+def melspec(y):
+    """ln mel spectrogram, exactly as tools/own.py analyses a recording."""
+    global _mb
+    import librosa
+    if _mb is None: _mb = librosa.filters.mel(sr=SR, n_fft=NFFT, n_mels=NMEL, fmin=FMIN, fmax=FMAX)
+    p = (NFFT - HOP) // 2; S = np.abs(librosa.stft(np.pad(y, (p, p + 1), mode="reflect"), n_fft=NFFT, hop_length=HOP, win_length=NFFT, window="hann", center=False))
+    return np.log(np.clip(_mb @ S, 1e-5, None)).T.astype("f4")
+
+
+def norm(mel):
+    """Take the recording chain out: per mel band, the level of the louder half of the frames becomes zero."""
+    e = mel.mean(1); m = mel[e >= np.median(e)].mean(0, keepdims=True); return (mel - m) / 2.
+
+
+# ---------------------------------------------------------------- the listener
+def net():
+    import torch, torch.nn as nn
+
+    class Res(nn.Module):
+        def __init__(s, d, dil):
+            super().__init__(); s.c1 = nn.Conv1d(d, d, 5, padding=2 * dil, dilation=dil); s.c2 = nn.Conv1d(d, d, 1); s.n = nn.GroupNorm(8, d); s.a = nn.GELU()
+        def forward(s, x): return x + s.c2(s.a(s.n(s.c1(x))))
+
+    class Net(nn.Module):
+        def __init__(s, d=256):
+            super().__init__(); s.inp = nn.Conv1d(NMEL, d, 5, padding=2); s.blocks = nn.ModuleList([Res(d, 2 ** i) for i in (0, 1, 2, 3, 0, 1, 2)])
+            s.gru = nn.GRU(d, d // 2, batch_first=True, bidirectional=True); s.drop = nn.Dropout(.1); s.out = nn.Linear(d, len(PH))
+        def forward(s, x):  # x: batch, frames, mel
+            h = s.inp(x.transpose(1, 2))
+            for b in s.blocks: h = b(h)
+            h, _ = s.gru(s.drop(h.transpose(1, 2))); return s.out(h)
+    return Net()
+
+
+_M = {}
+def listener(path=None):
+    import torch
+    path = path or CK
+    if path not in _M:
+        if not os.path.exists(path): raise SystemExit(f"! the aligner is not trained yet ({os.path.relpath(path, ROOT)}): run `python tools/align.py train`")
+        torch.set_num_threads(int(THREADS)); m = net(); m.load_state_dict(torch.load(path, map_location="cpu")["net"]); _M[path] = m.eval()
+    return _M[path]
+
+
+def posteriors(y, path=None):
+    """log probability of each sound for each frame of mono 44.1 kHz audio."""
+    import torch
+    m = listener(path); x = torch.from_numpy(norm(melspec(np.asarray(y, "f4"))))[None]
+    with torch.no_grad(): return torch.log_softmax(m(x)[0], -1).numpy()
+
+
+# ---------------------------------------------------------------- the best path through a known order of sounds
+def viterbi(lp, seq, opt, win=None):
+    """lp: frames x classes log probabilities. seq: for each state the classes it may be (a tuple, e.g. (SP, AP) for a gap). opt: may the state be skipped.
+    win: per state (first frame, last frame) it may occupy, or None. Returns for each state (start frame, end frame); skipped states get start == end."""
+    T, S = len(lp), len(seq); em = np.full((T, S), -1e9, "f4")
+    for j, cl in enumerate(seq):
+        e = lp[:, cl[0]] if len(cl) == 1 else np.logaddexp.reduce(lp[:, list(cl)], axis=1)
+        if win and win[j]: a, b = win[j]; e = e.copy(); e[:max(0, a)] = -1e9; e[max(a + 1, b):] = -1e9
+        em[:, j] = e
+    D = np.full((T, S), -1e18); bp = np.zeros((T, S), "i2"); D[0, 0] = em[0, 0]
+    if S > 1 and opt[0]: D[0, 1] = em[0, 1]; bp[0, 1] = 1
+    for t in range(1, T):
+        stay = D[t - 1]; nxt = np.concatenate([[-1e18], D[t - 1, :-1]]); best = np.where(nxt > stay, nxt, stay); src = np.where(nxt > stay, 1, 0)
+        if S > 2:
+            sk = np.concatenate([[-1e18, -1e18], D[t - 1, :-2]]); can = np.concatenate([[False, False], np.array(opt[1:-1], bool)]); sk = np.where(can, sk, -1e18)
+            src = np.where(sk > best, 2, src); best = np.where(sk > best, sk, best)
+        D[t] = best + em[t]; bp[t] = src
+    j = S - 1
+    if S > 1 and opt[-1] and D[T - 1, S - 2] > D[T - 1, S - 1]: j = S - 2
+    score = float(D[T - 1, j]); st = np.zeros(T, "i4")
+    for t in range(T - 1, -1, -1): st[t] = j; j -= int(bp[t, j])
+    out = []
+    for j in range(S):
+        f = np.flatnonzero(st == j); out.append((int(f[0]), int(f[-1]) + 1) if len(f) else None)
+    last = 0
+    for j in range(S):
+        if out[j] is None: out[j] = (last, last)
+        last = out[j][1]
+    return out, score / T
+
+
+def say(word):
+    """A word as ARPABET sounds, or None when the dictionary does not have it."""
+    import phones
+    w = re.sub(r"[^a-z']", "", word.lower().replace("’", "'")).strip("'")
+    for c in (w, w.replace("in'", "ing"), w + "g" if w.endswith("in") else w, w.replace("'", ""), re.sub(r"'s$", "", w)):
+        if not c: continue
+        try: return phones.say(c)
+        except Exception: pass
+    return None
+
+
+def align(y, words, path=None, lp=None):
+    """y: mono 44.1 kHz. words: [(text, start s or None, end s or None)]. Returns dict: ph, starts, ends (seconds), word (index per phoneme, -1 for gaps),
+    sure (0-1, mean probability along the path over sung frames), unknown (words the dictionary lacks), or None when no word could be said."""
+    lp = posteriors(y, path) if lp is None else lp; T = len(lp); seq = [(PID["SP"], PID["AP"])]; opt = [True]; wi = [-1]; win = [None]; unknown = []
+    for i, (w, a, b) in enumerate(words):
+        p = say(w)
+        if p is None: unknown.append(w); continue
+        for q in p:
+            seq.append((PID[q],)); opt.append(False); wi.append(i)
+            win.append(None if a is None else (int((a - .7) * FPS), int((b + .7) * FPS)))
+        seq.append((PID["SP"], PID["AP"])); opt.append(True); wi.append(-1); win.append(None)
+    if len(seq) < 3 or T < len(seq): return None
+    st, score = viterbi(lp, seq, opt, win); ph = []; S = []; E = []; W = []; ps = []
+    for (a, b), cl, w in zip(st, seq, wi):
+        if b <= a: continue
+        if len(cl) == 1: nm = PH[cl[0]]
+        else: nm = "AP" if lp[a:b, PID["AP"]].mean() > lp[a:b, PID["SP"]].mean() and b - a >= 8 else "SP"
+        if ph and ph[-1] == nm and nm in ("SP", "AP") and W[-1] == -1: E[-1] = b / FPS; continue
+        ph.append(nm); S.append(a / FPS); E.append(b / FPS); W.append(w)
+        if len(cl) == 1: ps.append(np.exp(lp[a:b, cl[0]]).mean())
+    return dict(ph=ph, starts=[round(float(x), 4) for x in S], ends=[round(float(x), 4) for x in E], word=W, sure=round(float(np.mean(ps)) if ps else 0., 3), unknown=unknown)
+
+
+# ---------------------------------------------------------------- words by speech-to-text
+_W = {}
+def hear(y, lang=None):
+    """Words with times and how sure the listener is of each. y: mono 44.1 kHz. Returns (words [(text, start, end, probability)], language, its probability)."""
+    from faster_whisper import WhisperModel
+    from scipy.signal import resample_poly
+    name = os.environ.get("CORPUS_WHISPER", "small")
+    if name not in _W: _W[name] = WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=int(THREADS))
+    z = resample_poly(np.asarray(y, "f4"), 160, 441); z = z / (np.abs(z).max() + 1e-9) * .7
+    seg, info = _W[name].transcribe(z.astype("f4"), language=lang, beam_size=5, condition_on_previous_text=False, word_timestamps=True, vad_filter=False)
+    W = [(w.word.strip(), float(w.start), float(w.end), float(w.probability)) for s in seg for w in (s.words or []) if w.word.strip()]
+    return W, info.language, float(info.language_probability)
+
+
+# ---------------------------------------------------------------- teaching it
+def clips(hold=None):
+    """The hand-aligned clips: (file, singer). Originals only: no invented people (~) and no clips of the separator's truth test."""
+    out = []
+    for f in sorted(glob.glob(f"{FEAT}/*/*.npz")):
+        s = os.path.basename(os.path.dirname(f))
+        if "~" in s or f.endswith(".tmp.npz"): continue
+        out.append((f, s))
+    return out
+
+
+def heldout():
+    """Clips nobody trains on: every 25th, and every clip used in the separator's truth test (their phoneme times identify them)."""
+    tr = set(); S = json.load(open(f"{ROOT}/TEMPORARY/corpus/truth/set.json")) if os.path.exists(f"{ROOT}/TEMPORARY/corpus/truth/set.json") else []
+    sig = set()
+    for it in S:
+        L = it.get("labels") or []
+        for i in range(len(L) - 5): sig.add(tuple(round(L[i + k][2] - L[i + k][1], 2) for k in range(1, 5)))
+    return sig
+
+
+def train(hold=None, steps=4000, B=24, Tn=384, lr=2e-3):
+    import torch, torch.nn.functional as F
+    torch.set_num_threads(int(THREADS)); torch.manual_seed(1); rng = np.random.default_rng(1); sig = heldout(); X = []; Y = []; kept = 0; out = 0
+    for i, (f, s) in enumerate(clips()):
+        if hold and s == hold: out += 1; continue
+        try: z = np.load(f); mel = z["mel"]; ph = z["ph"]; d = z["dur"]
+        except Exception: continue
+        if i % 25 == 0 or any(tuple(round(float(d[j + k]), 2) for k in range(4)) in sig for j in range(1, max(1, len(d) - 4))): out += 1; continue
+        if len(mel) < 60 or ph.max() >= len(PH): continue
+        X.append(norm(mel.astype("f4")).astype("f2")); Y.append(ph.astype("i8")); kept += 1
+    hrs = sum(len(x) for x in X) / FPS / 3600; log(f"teaching the aligner on {kept} clips, {hrs:.1f} hours ({out} held out{', singer ' + hold + ' not used at all' if hold else ''})")
+    m = net(); opt = torch.optim.AdamW(m.parameters(), lr=lr, weight_decay=1e-2); sched = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=steps, pct_start=.05)
+    lens = np.array([len(x) for x in X]); p = lens / lens.sum(); t0 = time.time(); run = 0.; acc = 0.
+    for step in range(1, steps + 1):
+        xb = np.zeros((B, Tn, NMEL), "f4"); yb = np.full((B, Tn), -100, "i8")
+        for b in range(B):
+            i = int(rng.choice(len(X), p=p)); a = int(rng.integers(0, max(1, len(X[i]) - Tn))); x = X[i][a:a + Tn].astype("f4") * 2.; y = Y[i][a:a + Tn]; n = len(x)
+            # what a voice from a record brings and a studio take does not: another tone, a floor of noise, a band left underneath, a room
+            k = int(rng.integers(-4, 5)); x = np.roll(x, k, 1) if k else x
+            x = x + rng.uniform(-1.2, 1.2) * (np.arange(NMEL) / NMEL - .5)[None, :]
+            if rng.random() < .6:
+                j = int(rng.choice(len(X), p=p)); o = X[j].astype("f4") * 2.; o = np.roll(o, int(rng.integers(0, len(o))), 0); o = np.resize(o, (n, NMEL)) if len(o) < n else o[:n]
+                x = .5 * np.logaddexp(2 * x, 2 * o - rng.uniform(3.5, 8))
+            if rng.random() < .5:
+                from scipy.signal import lfilter
+                pw = np.exp(2 * x); rho = rng.uniform(.9, .985); x = .5 * np.log(pw + rng.uniform(.02, .15) * (1 - rho) * lfilter([1], [1, -rho], pw, axis=0) * 8 + 1e-12)
+            x = np.logaddexp(x, x.max() - rng.uniform(4, 9))
+            e = x.mean(1); x = (x - x[e >= np.median(e)].mean(0, keepdims=True)) / 2.
+            xb[b, :n] = x; yb[b, :n] = y
+        out_ = m(torch.from_numpy(xb)); loss = F.cross_entropy(out_.reshape(-1, len(PH)), torch.from_numpy(yb).reshape(-1), ignore_index=-100, label_smoothing=.05)
+        opt.zero_grad(); loss.backward(); torch.nn.utils.clip_grad_norm_(m.parameters(), 1.); opt.step(); sched.step()
+        run = .98 * run + .02 * float(loss) if step > 1 else float(loss); acc = .98 * acc + .02 * float((out_.argmax(-1).reshape(-1)[torch.from_numpy(yb).reshape(-1) >= 0] == torch.from_numpy(yb).reshape(-1)[torch.from_numpy(yb).reshape(-1) >= 0]).float().mean())
+        if step % 100 == 0: log(f"  step {step}/{steps}  loss {run:.3f}  frames right {acc / (1 - .98 ** step):.0%}  {(time.time() - t0) / step:.2f} s/step")
+        if step % 1000 == 0 or step == steps:
+            path = CK.replace(".pt", "-hold.pt") if hold else CK; torch.save(dict(net=m.state_dict(), hold=hold, steps=step, hours=hrs), path + ".tmp"); os.replace(path + ".tmp", path)
+    log(f"aligner saved: {os.path.relpath(path, ROOT)}")
+
+
+# ---------------------------------------------------------------- how good is it
+def _errs(pred, true):
+    """ms between predicted and true starts of the same sounds, in order. pred, true: [(ph, start)]"""
+    return [(p[0], (p[1] - t[1]) * 1000) for p, t in zip(pred, true) if p[0] == t[0]]
+
+
+def _report(name, E):
+    if not E: log(f"{name:46s} nothing to compare"); return None
+    a = np.abs([e for _, e in E]); v = np.abs([e for p, e in E if p in VOWS]); c = np.abs([e for p, e in E if p in CONS])
+    log(f"{name:46s} {len(a):6d} boundaries: median {np.median(a):5.1f} ms, 90% within {np.percentile(a, 90):5.1f} ms, within 20 ms {np.mean(a <= 20):4.0%}, 50 ms {np.mean(a <= 50):4.0%}"
+        f" | vowel starts {np.median(v):5.1f} / {np.percentile(v, 90):5.1f} | consonant starts {np.median(c):5.1f} / {np.percentile(c, 90):5.1f}")
+    return dict(n=int(len(a)), median=round(float(np.median(a)), 1), p90=round(float(np.percentile(a, 90)), 1), in20=round(float(np.mean(a <= 20)), 3), vowel_median=round(float(np.median(v)), 1), vowel_p90=round(float(np.percentile(v, 90)), 1))
+
+
+def test(hold=None, n=250):
+    """Boundary error on clips the aligner never saw. With --hold, on a singer it never heard at all."""
+    path = CK.replace(".pt", "-hold.pt") if hold else CK; sig = heldout(); rng = np.random.default_rng(2); R = {}
+    if hold is None:
+        import torch
+        hold_s = torch.load(path, map_location="cpu").get("hold")
+    else: hold_s = hold
+    C_ = [(f, s) for i, (f, s) in enumerate(clips()) if (hold_s and s == hold_s) or (not hold_s and i % 25 == 0 and not s.startswith("T-"))]; rng.shuffle(C_); E = []; EW = []; sure = []
+    for f, s in C_[:n]:
+        z = np.load(f); mel = z["mel"].astype("f4"); seq = z["seq"]; d = z["dur"].astype("f8"); st = np.concatenate([[0], np.cumsum(d)])[:-1]
+        import torch
+        with torch.no_grad(): lp = torch.log_softmax(listener(path)(torch.from_numpy(norm(mel))[None])[0], -1).numpy()
+        # the true order of sounds is given, as it is when words are known; gaps (SP, AP) are optional states
+        sq = []; op = []; idx = []
+        for j, p in enumerate(seq):
+            if PH[p] in ("SP", "AP"):
+                if not sq or len(sq[-1]) == 1: sq.append((PID["SP"], PID["AP"])); op.append(True); idx.append(-1)
+            else: sq.append((int(p),)); op.append(False); idx.append(j)
+        if not sq or len(sq[0]) == 1: sq.insert(0, (PID["SP"], PID["AP"])); op.insert(0, True); idx.insert(0, -1)
+        if len(sq[-1]) == 1: sq.append((PID["SP"], PID["AP"])); op.append(True); idx.append(-1)
+        if len(lp) < len(sq): continue
+        al, sc = viterbi(lp, sq, op); pred = [(PH[seq[j]], al[k][0] / FPS) for k, j in enumerate(idx) if j >= 0]; true = [(PH[seq[j]], st[j]) for j in idx if j >= 0]
+        E += _errs(pred, true); sure.append(np.exp(sc))
+    who = f"a singer it never heard ({hold_s})" if hold_s else "held-out clips of singers it knows"
+    R["clean"] = _report(f"clean studio singing, {who}:", E)
+    # after a real separation: the truth test's voices are GTSinger clips, mixed into a band and pulled out again
+    T = f"{ROOT}/TEMPORARY/corpus/truth"; S = json.load(open(f"{T}/set.json")) if os.path.exists(f"{T}/set.json") else []
+    import soundfile as sf
+    for nm, pat in (("the same voices, true voice with reverb/delay", "voice/{}.wav"), ("pulled out of a band by htdemucs", "stems/htdemucs/{}.flac"), ("pulled out of a band by bs1296", "stems/bs1296/{}.flac")):
+        E = []
+        for it in S:
+            if not it.get("labels") or (hold_s and hold_s not in it["voice"]) or not os.path.exists(f"{T}/{pat.format(it['id'])}"): continue
+            if "voice/" in pat and not it["wet"]: continue
+            y, _ = sf.read(f"{T}/{pat.format(it['id'])}", dtype="float32", always_2d=True); y = y.mean(1); lp = posteriors(y, path); L = [l for l in it["labels"] if l[2] <= len(y) / SR]
+            sq = []; op = []; idx = []
+            for j, (p, a, b) in enumerate(L):
+                if p in ("SP", "AP"):
+                    if not sq or len(sq[-1]) == 1: sq.append((PID["SP"], PID["AP"])); op.append(True); idx.append(-1)
+                elif p in PID: sq.append((PID[p],)); op.append(False); idx.append(j)
+            if not sq: continue
+            if len(sq[0]) == 1: sq.insert(0, (PID["SP"], PID["AP"])); op.insert(0, True); idx.insert(0, -1)
+            if len(sq[-1]) == 1: sq.append((PID["SP"], PID["AP"])); op.append(True); idx.append(-1)
+            al, sc = viterbi(lp, sq, op); E += _errs([(L[j][0], al[k][0] / FPS) for k, j in enumerate(idx) if j >= 0], [(L[j][0], L[j][1]) for j in idx if j >= 0])
+        R[nm] = _report(nm + ":", E)
+    json.dump(R, open(f"{C}/align-test{'-hold' if hold else ''}.json", "w"), indent=1); return R
+
+
+def main():
+    a = sys.argv[1:]
+    if not a: print(__doc__); return
+    opt = lambda k, d=None: a[a.index(k) + 1] if k in a and a.index(k) + 1 < len(a) else d
+    if a[0] == "train": train(hold=opt("--hold"), steps=int(opt("--steps", 4000)))
+    elif a[0] == "test": test(hold=opt("--hold") if "--hold" in a else None)
+    else:
+        import soundfile as sf
+        y, sr = sf.read(a[0], dtype="float32", always_2d=True); y = y.mean(1)
+        if sr != SR:
+            from scipy.signal import resample_poly
+            g = math.gcd(sr, SR); y = resample_poly(y, SR // g, sr // g).astype("f4")
+        if len(a) > 1: W = [(w, None, None) for w in a[1].split()]; lang = "given"
+        else: H, lang, lpb = hear(y); W = [(w, s, e) for w, s, e, _ in H]; log(f"heard ({lang}): " + " ".join(w for w, *_ in W))
+        r = align(y, W)
+        if r is None: log("! no sound could be placed: no known words"); return
+        if r["unknown"]: log("! words the dictionary does not have (left out): " + ", ".join(r["unknown"]))
+        for p, s, e in zip(r["ph"], r["starts"], r["ends"]): log(f"  {s:7.3f} {e:7.3f}  {p}")
+        log(f"how sure: {r['sure']:.2f} (under 0.5 the words or the sounds are probably wrong)"); json.dump(r, open(a[0] + ".align.json", "w"), indent=1)
+
+
+if __name__ == "__main__": main()

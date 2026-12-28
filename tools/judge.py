@@ -698,6 +698,9 @@ def perf(path, line, ph, C):
     for _, t, d, m in syl:
         a, z = fr(tau + t + .2 * d), fr(tau + t + .8 * d); v = voi[a:z]; pe.append(float(np.median(cents[a:z][v]) - 100 * m) if v.sum() >= 3 else None)
     got = [abs(e) for e in pe if e is not None]; out.update(pitch=float(np.median(got)) if got else None, in_tune=float(np.mean([e <= 50 for e in got])) if got else 0., unsung=sum(e is None for e in pe), notes=len(pe), found=tau)
+    if out["in_tune"] < .5 or out["pitch"] > 100:  # it does not sing these notes at this tempo (another key, another tempo, another arrangement): nothing can be said about its timing or its word endings
+        for k in ("pitch", "in_tune", "unsung", "notes", "found"): out.pop(k)
+        out["off"] = True; return out
     rise = np.r_[np.zeros(3), low[6:] - low[:-6], np.zeros(3)]; dev = []  # timing: where each vowel begins (the steepest rise of the body of the sound) against the beat
     for _, t, d, m in syl:
         a, z = fr(tau + t - .15), fr(tau + t + .15)
@@ -734,7 +737,7 @@ def measure(items):
     cl = lambda t: re.sub(r"[^a-z ]", "", t.lower().replace("'", "")).split()
     for f, w, cf in todo:
         l = lines.get(w[:2]) if w else None; d = perf(f, (*l, w[2]) if l else None, H["phones"], C)
-        if l: h = H["stt"].get(f); d.update(line=f"{w[0]}/{w[1]}", want=" ".join(wd for wd, _ in l[2]), heard=h, words=difflib.SequenceMatcher(None, cl(" ".join(wd for wd, _ in l[2])), cl(h)).ratio() if h is not None else None)
+        if l: h = H["stt"].get(f); d.update(line=f"{w[0]}/{w[1]}" + (" (the words only: sung in another key, tempo or arrangement)" if d.get("off") else ""), want=" ".join(wd for wd, _ in l[2]), heard=h, words=difflib.SequenceMatcher(None, cl(" ".join(wd for wd, _ in l[2])), cl(h)).ratio() if h is not None else None)
         res[f] = d
         if not l or f in H["stt"]: json.dump(d, open(cf, "w"))
     return res
@@ -793,7 +796,7 @@ def progress(J):
         key = os.path.relpath(f, ROOT) + "@" + hashlib.sha1(open(f, "rb").read()).hexdigest()[:8]; r = _row(J, f, res[f], name, "ref" if f in ref else "own")
         if f in ref: refr.append(r); continue
         new += [r] if key not in H else []; H[key] = r
-    json.dump(H, open(HIST, "w"), indent=1, sort_keys=True); ownr = sorted([r for r in H.values() if r.get("pver", 0) >= PKEEP], key=lambda r: (r["line"], r["t"])); hm = lambda r: time.strftime("%m-%d %H:%M", time.localtime(r["t"])); refr.sort(key=lambda r: r["line"])
+    json.dump(H, open(HIST, "w"), indent=1, sort_keys=True); ownr = sorted([r for r in H.values() if r.get("pver", 0) >= PKEEP], key=lambda r: (not r["line"], r["line"], r["t"])); hm = lambda r: time.strftime("%m-%d %H:%M", time.localtime(r["t"])); refr.sort(key=lambda r: r["line"])
     rr = {k: np.percentile([res[f][k] for f in real if res[f].get(k) is not None], [5, 50, 95]) for k in ("air", "mud", "clear")}; head = []; wins = []
     behind = []
     for ln in sorted({r["line"] for r in ownr if r["line"]}):
@@ -816,7 +819,7 @@ def progress(J):
         d = r["d"]; twin = next((q["d"] for q in refr if q["line"] == r["line"]), None) if r["cat"] == "own" else None
         if d.get("heard") is None: continue
         out.append(f"- {r['name']}: heard \"{d['heard']}\" for \"{d['want']}\"" + (f"; unfinished: {', '.join(d['missing'])}" if d.get("missing") else "; every judged word ending found" if d.get("ends_of") else "") + (f"; not judged: {', '.join(d['unjudged'])}" if d.get("unjudged") else "")
-                   + (f"; line found {d['found']:.2f} s into the file" if r["cat"] == "own" else "")
+                   + (f"; line found {d['found']:.2f} s into the file" if r["cat"] == "own" and d.get("found") is not None else "")
                    + (f"; against DiffSinger singing the same line: words {d['words']:.0%} against {twin['words']:.0%}, word endings {d.get('ends', 0)} against {twin.get('ends', 0)} of {twin.get('ends_of', 0)}, air {d['air'] - twin['air']:+.0f} dB, harmonics over gaps {d['clear'] - twin['clear']:+.0f} dB"
                       if twin and twin.get("words") is not None and d.get("clear") is not None and twin.get("clear") is not None else ""))
     txt = "\n".join(out); print(txt); _notes("progress", txt)
@@ -926,6 +929,7 @@ def sweep(J, args):
     out += ["", f"Read it with care: {ns} seeds per setting. The same checkpoint and settings give 'words heard' anywhere in the range shown, so a difference smaller than that range between two settings is chance; "
             "trust a setting only when it wins by more, or wins again on the next checkpoint. On these averages 'better' means at least 10 points more of the words, half a word ending more, 1 dB more harmonics over gaps. How the columns are measured is under the progress table."]
     txt = "\n".join(out); print(txt); _notes("sweep", txt); d = top["d"]; dd = R["default"]["d"]
+    for old in sorted([q for q in glob.glob(f"{SWEEP}/*/") if os.path.basename(q.rstrip("/")) != "ck"], key=os.path.getmtime)[:-2]: shutil.rmtree(old, ignore_errors=True)  # the renders of the last two sweeps are kept to listen to; older ones go
     if new: log(f"sweep of the own model's render settings (judge.py sweep), checkpoint {'step %d' % step if step is not None else ident}, {sound} of scores/grid.txt, {len(R)} settings x {ns} seeds: best `{top['name']}`: words {d['words']:.0%}, word endings {d['ends']:.3g} of {d['ends_of']:.3g}, "
         f"mud {d['clear']:.0f} dB of harmonics over gaps, pitch {d['pitch']:.0f} cents, timing {('%+.0f ' % d['late']) if d.get('late') is not None else ''}±{d.get('spread') or 0:.0f} ms, judge {top['judge']:.1f} of 5; default: words {dd['words']:.0%}, "
         f"word endings {dd['ends']:.3g} of {dd['ends_of']:.3g}, mud {dd['clear']:.0f} dB. " + (vs.replace("**", "") + " " if vs else "") + "Table: research/voice/notes/judge.md")

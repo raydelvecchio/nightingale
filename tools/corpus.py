@@ -243,14 +243,19 @@ def _truth_bands(rng):
     return sorted(glob.glob(f"{out}/*.wav"))
 
 
-def truth_build(seed=1, rounds=2):
+def truth_build(seed=1, rounds=2, more=False):
+    """36 mixes at the levels of a drop and a verse (voice from 6 dB over the band to 12 under). `more` adds 18 with the voice far in front
+    (12 and 18 dB over the band, as in a breakdown), which is where clean stems come from and where the checker's bar has to be exact."""
     rng = np.random.default_rng(seed); V = _truth_voices(rng); B = _truth_bands(rng)
     if not V or not B: raise SystemExit("! no clean voices or no instrumentals to build the truth test from")
     S = []; lv = [6, 0, -6, -12]; k = 0
+    if more:
+        S = jload(f"{T}/set.json", []); k = len(S); lv = [12, 18, 12, 18]; rounds = 1; rng = np.random.default_rng(seed + 7)
+        if k != 36: raise SystemExit(f"! the truth test has {k} mixes: `more` adds to the first 36 only once")
     for r in range(rounds):
         for i, (nm, v, lab) in enumerate(V):
             bf = B[(i * 5 + r * 3 + k) % len(B)]; bm = jload(bf[:-4] + ".json", {}); band = read(bf); n = min(len(v), len(band)); v = v[:n]; a = int(rng.integers(0, len(band) - n + 1)); band = band[a:a + n]
-            wet = (i + r) % 2 == 1; dry = np.stack([v, v], 1)
+            wet = (i + r + int(more)) % 2 == 1; dry = np.stack([v, v], 1)
             voice, wp = _wet(v, bm.get("bpm", 126), rng) if wet else (dry, None)
             act = frame_db(v) > frame_db(v).max() - 30; va = float(np.sqrt(np.mean(np.concatenate([v[j * 512:j * 512 + 2048] for j in np.flatnonzero(act)]) ** 2)))
             vbr = lv[k % 4]; g = va / (rms(band.mean(1)) + 1e-9) / 10 ** (vbr / 20); band = band * g; mix = voice + band; sc = .89 / np.abs(mix).max()
@@ -297,9 +302,10 @@ def truth_measure(stem, voice, band, labels=None):
     return {k: (None if x is None else round(x, 1)) for k, x in m.items()}
 
 
-def truth_run(names):
-    """Run each chain over every truth mix, keep the stems (the checker is calibrated on them) and the measurements."""
+def truth_run(names, only=None):
+    """Run each chain over every truth mix (or only those whose number is in `only`), keep the stems (the checker is calibrated on them) and the measurements."""
     S = jload(f"{T}/set.json")
+    if only: S = [s for s in S if int(s["id"]) in only]
     if not S: raise SystemExit("! build the truth test first: corpus.py truth build")
     for nm in names:
         out = f"{T}/stems/{nm}"; res = jload(f"{out}/result.json", {}); os.makedirs(out, exist_ok=True); pace0 = train_pace(); t_all = 0.; sec = 0.
@@ -343,18 +349,18 @@ FPS = 100; HOPC = SR // FPS
 _rm = {}
 
 
-def pitch_of(x, conf=False):
+def pitch_of(x, conf=False, sr=SR):
     """Sung pitch in Hz, 100 times a second, 0 where there is none. RMVPE (made for a voice inside music) when its weights are here, else pyworld.
     With conf=True also how sure it is of a voice in each frame (0-1), which works on a full mix too."""
     import torch
-    n = len(x) // HOPC + 1; ck = f"{ROOT}/models/skin/ckpt/rmvpe.pt"; src = f"{ROOT}/models/skin/seed-vc/modules/rmvpe.py"
+    n = int(len(x) / sr * FPS) + 1; ck = f"{ROOT}/models/skin/ckpt/rmvpe.pt"; src = f"{ROOT}/models/skin/seed-vc/modules/rmvpe.py"
     if os.path.exists(ck) and os.path.exists(src):
         if "m" not in _rm:
             import importlib.util
             sp = importlib.util.spec_from_file_location("rmvpe_mod", src); mod = importlib.util.module_from_spec(sp); sp.loader.exec_module(mod); torch.set_num_threads(int(THREADS))
             _rm["m"] = mod.RMVPE(ck, is_half=False, device="cpu")
         import librosa
-        m = _rm["m"]; y = librosa.resample(np.asarray(x, "f4"), orig_sr=SR, target_sr=16000); F = []; Cf = []
+        m = _rm["m"]; y = np.asarray(x, "f4") if sr == 16000 else librosa.resample(np.asarray(x, "f4"), orig_sr=sr, target_sr=16000); F = []; Cf = []
         for a in range(0, len(y), 16000 * 30):
             seg = y[a:a + 16000 * 30]
             if len(seg) < 1600: break
@@ -595,9 +601,9 @@ def scan(quiet=False):
 
 
 # ---------------------------------------------------------------- where someone sings: a cheap first look at a whole track
-def activity(x):
-    """Per 10 ms: the sung pitch a voice-in-music model hears in the full mix, and how sure it is. Light: no separation."""
-    return pitch_of(x.mean(1) if x.ndim > 1 else x, conf=True)
+def activity(path):
+    """Per 10 ms: the sung pitch a voice-in-music model hears in the full mix of a file, and how sure it is. Light: no separation, 16 kHz mono."""
+    return pitch_of(read(path, sr=16000, mono=True), conf=True, sr=16000)
 
 
 def regions(f0, conf, sure=.5, least=4., pad=1.5, join=4., most=45.):
@@ -616,13 +622,225 @@ def regions(f0, conf, sure=.5, least=4., pad=1.5, join=4., most=45.):
     return out
 
 
+# ---------------------------------------------------------------- from a stretch of singing to labelled clips
+# GATE: the bars a clip has to clear. Set on the truth test (corpus.py truth calibrate) and by the listener's ratings of the "acapella check" files.
+GATE = dict(
+    dry=dict(leak=-40., sub=-30., low_gap=-45., tail=-22., between=-9.),   # tier "dry": voice only, nothing audible behind it, no room: trains everything
+    wet=dict(leak=-24., sub=-18.),                                          # tier "wet": the voice is clearly in front: trains pitch, timing and expression only
+    words=.55, sure_dry=.5, sure_wet=.35, flat=.45, jumps=.8)
+
+
+def grade(m, al=None, wp=None, lang="en"):
+    """Tier of a clip from its measurements: ("dry" | "wet" | None, [why not dry / why dropped])."""
+    why = []; drop = []; g = GATE
+    if m.get("voiced", 0) < .15: drop.append("hardly any sung pitch")
+    if m.get("flat", 0) > g["flat"]: drop.append("pitch held machine-still (vocoder, hard tuning or a synth)")
+    if m.get("jumps", 0) > g["jumps"]: drop.append("notes change without any slide (hard tuning or a chopped sample)")
+    if lang != "en": drop.append(f"language {lang}")
+    if al is None: drop.append("words could not be placed")
+    else:
+        if al.get("unknown"): drop.append("a word the dictionary does not have")
+        if al.get("sure", 0) < g["sure_wet"]: drop.append("sounds do not match the words")
+        elif al.get("sure", 0) < g["sure_dry"]: why.append("sounds match the words only loosely")
+    if wp is not None and wp < g["words"]: why.append("speech-to-text unsure of the words")
+    for k, lim in g["wet"].items():
+        if m.get(k) is not None and m[k] > lim: drop.append(f"{k} {m[k]} over {lim}")
+    for k, lim in g["dry"].items():
+        if m.get(k) is not None and m[k] > lim: why.append(f"{k} {m[k]} over {lim}")
+    if "leak" in m and m.get("leak_floor", -99) > g["dry"]["leak"]: why.append("band too loud to prove the voice clean")
+    return (None, drop) if drop else ("wet", why) if why else ("dry", [])
+
+
+def phrases(v, words, total, least=3., most=12., gap=.3, edge=.3):
+    """Cut a stretch of singing into clips of 3 to 12 s at its silences. v: voiced per 10 ms. words: [(text, start, end, p)]. Returns [(start, end)] seconds."""
+    busy = np.zeros(int(total * FPS) + 2, bool); busy[:len(v)] |= v[:len(busy)]
+    for _, a, b, _ in words: busy[int(a * FPS):int(b * FPS) + 1] = True
+    P = [(a / FPS, b / FPS) for a, b in _runs(busy)]; M = []
+    for a, b in P:
+        if M and a - M[-1][1] < gap: M[-1][1] = b
+        else: M.append([a, b])
+    M = [m for m in M if m[1] - m[0] > .25]; out = []; cur = None
+    for a, b in M:
+        if cur is None: cur = [a, b]
+        elif b - cur[0] <= most and (cur[1] - cur[0] < least or a - cur[1] < 1.2): cur[1] = b
+        else: out.append(cur); cur = [a, b]
+    if cur: out.append(cur)
+    res = []
+    for i, (a, b) in enumerate(out):
+        if b - a < 1.5 or b - a > most + 1: continue  # too short to learn from, or one unbroken line longer than a clip may be
+        lo = out[i - 1][1] if i else 0.; hi = out[i + 1][0] if i + 1 < len(out) else total
+        res.append((max(lo, a - min(edge, (a - lo) / 2 if i else a)), min(hi, b + min(edge, (hi - b) / 2 if i + 1 < len(out) else total - b))))
+    return [(round(a, 3), round(b, 3)) for a, b in res if b - a >= 2.]
+
+
+def notes_of(al, f0, off=0.):
+    """A note for every sound. al: alignment of the clip. f0: sung pitch per 10 ms of the clip. A vowel sung over several notes is repeated once per note.
+    Returns (ph, durs, notes, words, syllables); syllables: [vowel start, end, sounds before the vowel, midi]."""
+    import phones
+    st = np.where(f0 > 0, 69 + 12 * np.log2(np.maximum(f0, 1) / 440), np.nan) - off; ph, S, E, W = al["ph"], al["starts"], al["ends"], al["word"]
+    out = []; syl = []; i = 0; n = len(ph)
+    def med(a, b):
+        x = st[int(a * FPS):max(int(a * FPS) + 1, int(b * FPS))]; x = x[np.isfinite(x)]; return float(np.median(x)) if len(x) >= 2 else None
+    def plateaus(a, b):
+        """The notes inside one vowel: stretches of 0.14 s or more near one semitone; a wobble (vibrato) is not a new note."""
+        x = st[int(a * FPS):int(b * FPS)]
+        if len(x) < 30 or np.isfinite(x).mean() < .7: m_ = med(a, b); return [(a, b, m_)]
+        idx = np.arange(len(x)); ok = np.isfinite(x); x = np.interp(idx, idx[ok], x[ok]); k = 15; xs = np.array([np.median(x[max(0, j - k // 2):j + k // 2 + 1]) for j in idx]); q = np.round(xs)
+        runs = []; j0 = 0
+        for j in range(1, len(q) + 1):
+            if j == len(q) or q[j] != q[j0]: runs.append([j0, j, q[j0]]); j0 = j
+        keep = [r for r in runs if r[1] - r[0] >= 14]
+        if len(keep) < 2: return [(a, b, float(np.median(x)))]
+        cuts = [a] + [a + (keep[j][1] + keep[j + 1][0]) / 2 / FPS for j in range(len(keep) - 1)] + [b]
+        return [(cuts[j], cuts[j + 1], float(np.median(x[keep[j][0]:keep[j][1]]))) for j in range(len(keep))]
+    while i < n:
+        if W[i] < 0: out.append((ph[i], S[i], E[i], 0, -1)); i += 1; continue
+        j = i
+        while j < n and W[j] == W[i]: j += 1
+        try: SY = phones.syllables(ph[i:j])
+        except Exception: SY = [(ph[i:j], None, [])]
+        k = i
+        for on, vw, co in SY:
+            if vw is None:
+                for q in range(k, j): out.append((ph[q], S[q], E[q], 0, W[i]))
+                k = j; continue
+            vi = k + len(on); P = plateaus(S[vi], E[vi]); first = P[0][2]; last = P[-1][2]
+            if first is None: first = last = med(S[k], E[min(j, vi + len(co) + 1) - 1])
+            n1 = int(round(first)) if first is not None else 0; n2 = int(round(last)) if last is not None else n1
+            for q in range(k, vi): out.append((ph[q], S[q], E[q], n1, W[i]))
+            for a_, b_, m_ in P: out.append((ph[vi], a_, b_, int(round(m_)) if m_ is not None else n1, W[i]))
+            for q in range(vi + 1, vi + 1 + len(co)): out.append((ph[q], S[q], E[q], n2, W[i]))
+            syl.append([round(S[vi], 3), round(E[vi + len(co)] if co else E[vi], 3), " ".join(on), n1 if n1 else None]); k = vi + 1 + len(co)
+        i = j
+    wmap = {}; words = []
+    for p_, a_, b_, n_, w_ in out:
+        key = w_ if w_ >= 0 else ("gap", a_); wmap.setdefault(key, len(wmap)); words.append(wmap[key])
+    return [o[0] for o in out], [round(o[2] - o[1], 4) for o in out], [o[3] for o in out], words, syl
+
+
+def tuning(f0):
+    """How far the singing sits from the piano, in semitones (-0.5..0.5), when it clearly sits somewhere; else 0."""
+    st = 69 + 12 * np.log2(f0[f0 > 0] / 440)
+    if len(st) < 100: return 0.
+    ang = np.exp(2j * np.pi * st); r = np.abs(ang.mean()); return float(np.angle(ang.mean()) / (2 * np.pi)) if r > .25 else 0.
+
+
+# ---------------------------------------------------------------- one source file through everything
+def file_sha1(path):
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for c in iter(lambda: f.read(1 << 20), b""): h.update(c)
+    return h.hexdigest()
+
+
+def rank(rec):
+    """The cheap first look: how many seconds of a file have singing, and where. Fills rec['sung'] and rec['regions']."""
+    f0, cf = activity(rec["path"]); R = regions(f0, cf); rec["regions"] = R; rec["sung"] = round(sum(b - a for a, b in R), 1); rec["voiced_share"] = round(float(((cf > .5) & (f0 > 0)).mean()), 3)
+    if rec.get("status") == "new": rec["status"] = "ranked"
+    return rec
+
+
+def take(rec, src="library", kind="track", chain_name=None, origin="library", only=None):
+    """One source file: find the singing, pull the voice out (unless it is an acapella already), check it, hear the words, cut clips, label them.
+    Writes TEMPORARY/corpus/SRC/KEY/: ctx.json, the voice of each sung stretch (flac), cNNN.wav + cNNN.json per clip. Returns the summary that goes in the record."""
+    import align
+    chain_name = chain_name or CHAIN; key = rec["key"]; d = f"{H}/{src}/{key}"; os.makedirs(d, exist_ok=True); t0 = time.time(); x = read(rec["path"]); dur = len(x) / SR
+    if "sha1" not in rec: rec["sha1"] = file_sha1(rec["path"])
+    if "regions" not in rec: rank(rec)
+    ctx = dict(seconds=round(dur, 1))
+    if kind == "track": ctx.update(grid(x)); ctx["key"], ctx["key_sure"] = key_of(x); ctx["grid_from"] = "track"
+    else: ctx.update(bpm=rec.get("bpm"), grid_from="tag" if rec.get("bpm") else None)
+    jsave(f"{d}/ctx.json", ctx); G = ctx if ctx.get("bpm") and ctx.get("t0") is not None else None
+    clips = []; rej = {}; t_sep = 0.; sung = 0.; n = 0
+    def no(why, sec): rej[why] = round(rej.get(why, 0) + sec, 1)
+    for ri, (a, b) in enumerate(rec["regions"]):
+        if only is not None and ri not in only: continue
+        seg = x[int(a * SR):int(b * SR)]; sung += b - a
+        if kind == "track":
+            wait_for_memory(); t = time.time(); stem = chain(seg, chain_name); t_sep += time.time() - t; rest = seg - stem
+        else: stem, rest = seg, None
+        save(f"{d}/voice-{int(a):04d}.flac", stem, sub="PCM_16"); sm = stem.mean(1); f0 = pitch_of(sm)
+        if (f0 > 0).mean() < .08: no("no sung pitch once the band was removed (a synth or an effect, not a voice)", b - a); continue
+        W, lang, lp_ = align.hear(sm)
+        if not W: no("no words heard", b - a); continue
+        if lang != "en" and lp_ > .6: no(f"language: {lang}", b - a); continue
+        tune = tuning(f0); P = phrases(f0 > 0, W, b - a); used = 0.
+        for ca, cb in P:
+            cw = [(w, s_ - ca, e_ - ca, p_) for w, s_, e_, p_ in W if ca <= (s_ + e_) / 2 <= cb]
+            if not cw: no("no words in the phrase", cb - ca); continue
+            y = sm[int(ca * SR):int(cb * SR)]; fc = f0[int(ca * FPS):int(ca * FPS) + int((cb - ca) * FPS) + 1]
+            m = look(stem[int(ca * SR):int(cb * SR)], None if rest is None else rest[int(ca * SR):int(cb * SR)], fc)
+            al = align.align(y, [(w, s_, e_) for w, s_, e_, _ in cw]); wp = float(np.mean([p_ for *_, p_ in cw])); tier, why = grade(m, al, wp, "en")
+            cid = f"{key}-{n:03d}"; n += 1; used += cb - ca
+            c = dict(id=cid, src=src, origin=origin, track=key, at=round(a + ca, 3), seconds=round(cb - ca, 3), tier=tier, why=why, chain=chain_name if kind == "track" else "acapella", checks=m,
+                     text=" ".join(w for w, *_ in cw), words_sure=round(wp, 3), lang="en", made=time.strftime("%Y-%m-%d %H:%M"))
+            if al is not None and tier is not None:
+                ph, durs, notes, widx, syl = notes_of(al, fc, tune); durs[-1] = round(durs[-1] + (len(y) / SR - sum(durs)), 4)
+                c.update(ph=ph, ph_durs=durs, notes=notes, words=widx, sure=al["sure"], tuning_cents=round(tune * 100), syllables=syl, f0=[int(round(q)) for q in fc])
+                if G:
+                    per = 60 / G["bpm"]; c.update(bpm=G["bpm"], beat0=round((G["t0"] - (a + ca)) % per, 4), first_bar=round((G["t0"] - (a + ca)) % (4 * per), 4), key=ctx.get("key"),
+                                                  grid=dict(source=ctx["grid_from"], steady=ctx.get("steady"), err_ms=ctx.get("err_ms"), beat_sure=ctx.get("beat_sure"), bar_sure=ctx.get("bar_sure")))
+                    for sy in syl: sy += list(beat_pos(a + ca + sy[0], G))  # beat in the bar, ms from the nearest sixteenth
+                save(f"{d}/c{n - 1:03d}.wav", y)
+            else: no(why[0] if why else "dropped", cb - ca)
+            jsave(f"{d}/c{n - 1:03d}.json", c); clips.append(c)
+        if b - a - used > 1: no("between phrases, or phrases too short or too long to cut", b - a - used)
+    # the same sampled line repeated through a track: keep the two cleanest for training, mark the rest
+    seen = {}
+    for c in sorted([c for c in clips if c["tier"]], key=lambda c: c["checks"].get("leak", 0)):
+        k = re.sub(r"[^a-z ]", "", c["text"].lower()); seen[k] = seen.get(k, 0) + 1
+        if seen[k] > 2: c["repeat"] = True; jsave(f"{d}/c{int(c['id'][-3:]):03d}.json", c)
+    keep = lambda t: round(sum(c["seconds"] for c in clips if c["tier"] == t and not c.get("repeat")), 1)
+    out = dict(status="done", date=time.strftime("%Y-%m-%d %H:%M"), chain=chain_name if kind == "track" else "acapella", sung=round(sung, 1), clips=[c["id"] for c in clips if c["tier"]],
+               kept=dict(dry=keep("dry"), wet=keep("wet"), repeats=round(sum(c["seconds"] for c in clips if c.get("repeat")), 1)), rejected=rej,
+               leak_median=(lambda v: round(float(np.median(v)), 1) if v else None)([c["checks"]["leak"] for c in clips if c["tier"] and "leak" in c["checks"]]),
+               bpm=ctx.get("bpm"), steady=ctx.get("steady"), compute_s=round(time.time() - t0), separate_s=round(t_sep))
+    rec.update(out); return out
+
+
+def steer_lines(src):
+    """What the steering layer learns house phrasing from: one line per clip in TEMPORARY/steer/labels/SRC.jsonl. No names: clip ids only."""
+    out = f"{ROOT}/TEMPORARY/steer/labels"; os.makedirs(out, exist_ok=True); n = 0
+    with open(f"{out}/{src}.jsonl.tmp", "w") as f:
+        for js in sorted(glob.glob(f"{H}/{src}/*/c*.json")):
+            c = jload(js)
+            if not c or not c.get("tier") or "syllables" not in c: continue
+            g = c.get("grid") or {}; sure = "high" if g.get("source") == "track" and g.get("steady") and (g.get("beat_sure") or 0) > 3 else "low"
+            f.write(json.dumps(dict(id=c["id"], source=c["track"], at=c["at"], seconds=c["seconds"], tier=c["tier"], repeat=bool(c.get("repeat")), bpm=c.get("bpm"), first_bar=c.get("first_bar"),
+                                    tempo_sure=sure if c.get("bpm") else "none", bar_sure="high" if sure == "high" and (g.get("bar_sure") or 0) >= 1.5 else "low" if c.get("bpm") else "none",
+                                    grid_from=g.get("source"), syllables=[sy[:4] for sy in c["syllables"]], grid_ms=[sy[5] if len(sy) > 5 else None for sy in c["syllables"]])) + "\n"); n += 1
+    os.replace(f"{out}/{src}.jsonl.tmp", f"{out}/{src}.jsonl"); return n
+
+
+def export(src="library", confirmed=None):
+    """Clips into the own model's folder, in its data contract. Held back until the listener has confirmed the acapella samples by ear."""
+    ok = jload(f"{REC}/corpus-confirmed.json")
+    if not ok and not confirmed: log("! not exported: the listener has not confirmed the acapella samples yet (corpus.py confirm \"what they said\")"); return 0
+    dst = f"{ROOT}/TEMPORARY/own/data/house"; n = 0
+    for js in sorted(glob.glob(f"{H}/{src}/*/c*.json")):
+        c = jload(js); wav = js[:-5] + ".wav"
+        if not c or not c.get("tier") or c.get("repeat") or "ph" not in c or not os.path.exists(wav): continue
+        sg = f"H-{c['track']}"; o = f"{dst}/{sg}/{c['id']}"
+        if os.path.exists(o + ".json"): continue
+        os.makedirs(os.path.dirname(o), exist_ok=True)
+        j = dict(ph=c["ph"], ph_durs=c["ph_durs"], notes=c["notes"], words=c["words"], source="house", origin=c["origin"], tier=c["tier"], lang=c["lang"], clip=c["id"], chain=c["chain"])
+        for k in ("bpm", "beat0", "key", "first_bar"):
+            if c.get(k) is not None: j[k] = c[k]
+        subprocess.run(["cp", wav, o + ".wav"], check=True); jsave(o + ".json", j); n += 1
+    return n
+
+
 # ---------------------------------------------------------------- command line
 def main():
     a = sys.argv[1:]
     if not a: print(__doc__); return
     if a[0] == "truth":
         if a[1:2] == ["build"]: truth_build()
-        elif a[1:2] == ["run"]: truth_run(a[2:]); truth_report()
+        elif a[1:2] == ["more"]: truth_build(more=True)
+        elif a[1:2] == ["run"]:
+            only = None
+            if "--only" in a: i = a.index("--only"); lo, hi = a[i + 1].split("-"); only = set(range(int(lo), int(hi) + 1)); a = a[:i] + a[i + 2:]
+            truth_run(a[2:], only); truth_report()
         else: truth_report()
     elif a[0] == "scan": scan()
     elif a[0] == "sep":

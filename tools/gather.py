@@ -67,7 +67,7 @@ TEXT_EXT = {'txt', 'md', 'lrc', 'rtf'}
 # every host here answers slowly, so the lanes do not take speed from each other.
 LANES = [
     ('voices', 2, ['ccmixter']),
-    ('tracks', 1, []),
+    ('tracks', 1, ['jamendo']),
 ]
 MINE = ('ccmixter', 'stems', 'jamendo', 'archive', 'fma', 'soundcloud', 'packs')   # record files this tool owns
 
@@ -351,7 +351,7 @@ def probe(path):
     with _probe_lock:
         try:
             r = subprocess.run([FFPROBE, '-v', 'error', '-threads', '1', '-show_entries',
-                                'format=duration,bit_rate,format_name:stream=codec_type,codec_name,sample_rate,channels,bits_per_raw_sample',
+                                'format=duration,bit_rate,format_name:format_tags:stream=codec_type,codec_name,sample_rate,channels,bits_per_raw_sample',
                                 '-of', 'json', path], capture_output=True, text=True, timeout=120)
             j = json.loads(r.stdout or '{}')
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -371,6 +371,11 @@ def probe(path):
             break
     if str(fmt.get('bit_rate', '')).isdigit():
         out['kbps'] = int(fmt['bit_rate']) // 1000
+    tags = {str(k).lower(): str(v)[:300] for k, v in (fmt.get('tags') or {}).items()}
+    keep = {k: tags[k] for k in ('copyright', 'genre', 'date', 'composer', 'bpm', 'tbpm', 'initialkey', 'key', 'language', 'license')
+            if tags.get(k)}
+    if keep:
+        out['file_tags'] = keep
     return out
 
 
@@ -941,6 +946,113 @@ def src_ccmixter(args):
     return run_source('ccmixter', cc_tasks(args), args, workers=2)
 
 
+# ---------------------------------------------------------------- MTG-Jamendo (full tracks, fetched one by one)
+
+JAM_TABLES = ['https://cdn.jsdelivr.net/gh/MTG/mtg-jamendo-dataset@master/data/', 'https://raw.githubusercontent.com/MTG/mtg-jamendo-dataset/master/data/']
+JAM_FILE = 'https://prod-1.storage.jamendo.com/download/track/%d/mp32/'     # what the site's download button gives: MP3, 192 kbit/s
+JAM_HOUSE = ['house', 'deephouse', 'techhouse', 'electrohouse', 'club', 'edm', 'eurodance', 'disco', 'dance', 'trance']
+JAM_NEAR = ['electropop', 'synthpop', 'pop', 'rnb', 'soul', 'funk', 'electronic', 'triphop', 'lounge', 'chillout',
+            'downtempo', 'easylistening', 'popfolk', 'poprock', 'indie', 'alternative', 'jazz', 'reggae', 'latin']
+
+
+def jam_table(name):
+    path = os.path.join(CACHE, 'jamendo', name)
+    if not os.path.exists(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        err = None
+        for base in JAM_TABLES:
+            try:
+                data = fetch(base + name, timeout=300, tries=3, binary=True)
+                with open(path + '.tmp', 'wb') as f:
+                    f.write(data)
+                os.replace(path + '.tmp', path)
+                break
+            except (Permanent, SourceDown) as e:
+                err = e
+        else:
+            raise SourceDown('MTG-Jamendo tables: %s' % err)
+    with open(path, encoding='utf-8') as f:
+        next(f)
+        for line in f:
+            yield line.rstrip('\n').split('\t')
+
+
+def jam_order():
+    """Voice-tagged tracks first (house family, then nearby styles, then the rest), then house-family
+    tracks whose voice is unknown, then house-family tracks tagged with instruments but no voice."""
+    names = {p[0]: p for p in jam_table('raw.meta.tsv')}
+    rows = []
+    for p in jam_table('raw_30s.tsv'):
+        tags = [t.split('---') for t in p[5:]]
+        genres = [t[1] for t in tags if t[0] == 'genre']
+        inst = [t[1] for t in tags if t[0] == 'instrument']
+        moods = [t[1] for t in tags if t[0] not in ('genre', 'instrument')]
+        fam = min([JAM_HOUSE.index(g) for g in genres if g in JAM_HOUSE] or [99])
+        near = min([JAM_NEAR.index(g) for g in genres if g in JAM_NEAR] or [99])
+        voice = 'voice' in inst
+        if voice and fam < 99:
+            tier = 0
+        elif voice and near < 99:
+            tier = 1
+        elif voice:
+            tier = 2
+        elif fam < 4 and not inst:
+            tier = 3
+        elif fam < 99 and not inst:
+            tier = 4
+        elif fam < 99:
+            tier = 5
+        else:
+            continue
+        m = names.get(p[0], [None] * 8)
+        rows.append(((tier, fam if tier != 1 else near, p[0]), {
+            'id': int(p[0].split('_')[1]), 'seconds_listed': float(p[4]), 'tags': genres + inst + moods,
+            'title': m[3], 'artist': m[4], 'album': m[5], 'released': m[6], 'page_url': m[7],
+            'has_voice': 'likely' if voice else 'unknown', 'tier': tier,
+            'voice_note': ('tagged with a voice' if voice else 'no instrument tags' if not inst else 'instrument tags without a voice')}))
+    rows.sort(key=lambda x: x[0])
+    return [r for _, r in rows]
+
+
+def jam_tasks(args):
+    rows = jam_order()
+    tiers = {}
+    for r in rows:
+        t = tiers.setdefault(r['tier'], [0, 0.0])
+        t[0] += 1
+        t[1] += r['seconds_listed']
+    names = ['house family with a voice tag', 'nearby styles with a voice tag', 'other styles with a voice tag',
+             'house, voice unknown', 'dance, club, disco, trance, voice unknown', 'house family, tagged without a voice']
+    counts = {names[k]: '%d tracks, %.0f hours' % (v[0], v[1] / 3600) for k, v in sorted(tiers.items())}
+    log('jamendo:', json.dumps(counts))
+    PROG.set(candidates=counts)
+    for r in rows:
+        url = JAM_FILE % r['id']
+        dest = os.path.join(TEMP, 'jamendo', '%02d' % (r['id'] % 100), '%d.mp3' % r['id'])
+        yield url, 'jamendo %d' % r['id'], (lambda r=r, url=url, dest=dest: jam_fetch(r, url, dest))
+
+
+def jam_fetch(r, url, dest):
+    download(url, dest)
+    with open(dest, 'rb') as f:
+        head = f.read(3)
+    if not (head == b'ID3' or (head[:1] == b'\xff' and head[1] & 0xE0 == 0xE0)):
+        os.remove(dest)
+        raise Permanent('not an MP3 (the track is probably gone from the site)')
+    rec = {'key': url, 'file_url': url, 'page_url': r['page_url'] or 'https://www.jamendo.com/track/%d' % r['id'],
+           'title': r['title'], 'artist': r['artist'], 'album': r['album'], 'released': r['released'],
+           'tags': r['tags'], 'bpm': None, 'key_of_song': None, 'language': None, 'sex': None, 'notes': None,
+           'has_voice': r['has_voice'], 'voice_note': r['voice_note'], 'kind': 'track', 'role': 'mix',
+           'group': 'jamendo:%d' % r['id'], 'tier': r['tier'], 'listing': 'MTG-Jamendo raw_30s.tsv'}
+    finish_file(dest, rec)
+    rec['licence'] = ((rec.get('format') or {}).get('file_tags') or {}).get('copyright') or 'not stated'
+    return [rec]
+
+
+def src_jamendo(args):
+    return run_source('jamendo', jam_tasks(args), args, workers=JOB_CONNECTIONS)
+
+
 # ---------------------------------------------------------------- queue and status
 
 HOUSE_WORDS = ('house', 'deephouse', 'deep_house', 'garage', 'techhouse', 'electrohouse', 'club', 'dance', 'edm',
@@ -972,7 +1084,8 @@ def build_queue():
             voice_rank = {'yes': 0, 'likely': 1, 'unknown': 2}.get(r.get('has_voice'), 2)
             sure_rank = {'stated': 0, 'named': 1}.get(r.get('voice_only'), 2) if r['kind'] == 'acapella' else 0
             rap = 1 if any(t in ('rap', 'hip_hop') for t in (r.get('tags') or [])) else 0
-            rows.append(((kind_rank, voice_rank if kind_rank == 2 else 0, rap, style_rank(r), sure_rank), r))
+            rows.append(((kind_rank, voice_rank if kind_rank == 2 else 0, rap, r.get('tier', 9) if kind_rank == 2 else 0,
+                          style_rank(r), sure_rank), r))
     rows.sort(key=lambda x: x[0])
     tmp = os.path.join(REC, 'queue.jsonl.tmp')
     with open(tmp, 'w') as f:
@@ -1060,7 +1173,7 @@ def status():
 
 # ---------------------------------------------------------------- main
 
-SOURCES = {'ccmixter': src_ccmixter}
+SOURCES = {'ccmixter': src_ccmixter, 'jamendo': src_jamendo}
 
 
 def take_lock():
