@@ -226,3 +226,26 @@ GUIDE.md or vocals.md, wherever the singer's speed is described:
     The singer is a C program, `bin/sing`, built from `engine/sing.c` by `setup.sh` (and again by itself whenever the source is newer). `tools/neural.py write` hands every call to it and prints who sang; it sings by itself only for `tight=1`, `--align`, a reference-clip voice, or a voice that is not installed yet, which it fetches first. `NEURAL_C=0` keeps everything in Python. The two write the same files byte for byte.
 
 Settings read from the environment: `NEURAL_THREADS` (4), `NEURAL_GPU` (the sound stage on the graphics chip: on in the loaded singer, `0` off, `1` everywhere), `NEURAL_KEEP=0` (do not use or store kept phrases), `NEURAL_LOADED=0` (do not use a loaded singer), `NEURAL_C=0`. Commands of `tools/neural.py`: `write SCORE [--again] [key=value ...]`, `serve [MINUTES]`, `flat [VOICE ...]`, `fetch VOICE`, `voices`.
+
+## Timings at the end, and what stops them going lower
+
+The four-bar hook (9.9 s of file, 7.9 s computed), 4 threads unless said, 12-28 12:27 to 12:33. The machine never went quiet: load 6.7 to 8.7 on 12 cores from other jobs was the lowest of the day, and the same call measured 4.2 to 4.7 s a minute later when a burst came.
+
+| | before (09:40, Python, load 4 to 7) | now | load now |
+| --- | --- | --- | --- |
+| the studio's default then: sung three times (`tight=1`) | 19.0 to 21.3 | not the default any more (`tight=0`) | |
+| sung once, one call, nothing loaded | 7.4 to 15.3 | 5.5 (`bin/sing`), 4.7 (through `neural.py`); 4.3 at 6 threads; Python alone 5.3 to 5.9 | 7 to 9 |
+| sung once, singer loaded | no such thing | 3.0 to 3.2 (the first call after it starts: 4.8 to 5.4) | 7 to 8 |
+| one changed two-bar line in a score of three lines, singer loaded | the whole score again | 1.9 to 2.1 | 7 to 8 |
+| nothing changed | the whole score again | 0.00 (`bin/sing`), 0.02 (through `neural.py`), 0.10 (through steer.py's start-up wrapper) | |
+
+Against the targets: a four-bar hook in 3 s or less on a quiet machine with the models loaded: 3.0 to 3.2 s at load 7 to 8, so reached only at its best and not proven on a quiet machine. An edit to one line heard in 2 s or less: 1.9 to 2.1 s at the same load.
+
+Where the 3 seconds go, loaded singer, load about 5: lengths 0.03, pitch model 0.5, breath and tension model 0.3, voice model 1.7 (20 steps), sound stage 0.3 on the graphics chip (1.4 to 1.5 on the processor), listening for the vowel starts 0.01. What stops it going lower, in order of size:
+- The voice model's 20 steps are more than half of it. Fewer steps is a measured loss of fine detail (stage 1 table), so it stays behind `draft=1`.
+- More threads: 6 is about 15% faster than 4, but the samples are no longer the same to the last bit, and the studio page and the renderer share the processor.
+- The three models that draw random numbers are loaded anew for every phrase so that a phrase is repeatable (0.2 to 0.3 s a phrase).
+- The lines of one job are sung one after another. Singing two lines at once would roughly halve a two-line job on a quiet machine. Not built.
+- What C saved over Python is the start (0.65 s of imports) and the planning arithmetic, not the models: both run the same model files on the same runtime.
+
+A correction to stage 1: "2 and 4 threads give the same samples to the last bit" holds for the hook, not in general. The two-singer score at 4 threads against 2 differs in the last step of the 24-bit file in places (121 dB under the voice). Equal thread counts give equal files; the references of the rated path were made at 2.
