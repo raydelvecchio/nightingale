@@ -1,6 +1,6 @@
 # House vocals for the own model (`tools/corpus.py`, `tools/align.py`)
 
-Status file of the data agent. A fresh agent can continue from this file alone. Last update: 2026-12-28 04:20.
+Status file of the data agent. A fresh agent can continue from this file alone. Last update: 2026-12-28 04:50.
 
 ## Forecast (read this first)
 
@@ -40,7 +40,7 @@ Measured 03:30 to 03:57: **1.4 tracks a minute** (1.2 between 02:47 and 03:20, 1
 - **Handed over so far** (`TEMPORARY/own/data/house/H-*`, 03:58): **796 clips, 113 minutes, 200 singers** (146 from the library, 54 from the web): library 70 min, web 43 min; `wet` 108 min, `dry` 4.9 min (all from web voice-only files; 4.8 with trusted timings). Men 66 min (40 stated by the source, 26 by voiceprint), women 38 min, not clear 9 min; all English. Clips that were listened to or labelled again have new names; the old ones left the folder and are listed in `data-record/corpus-superseded.jsonl` (`python3 tools/corpus.py superseded` counts the own model's analysis files of them; `--delete` drops them and refuses while a training runs).
 - **Speech sets** (`TEMPORARY/own/data/extra/SP-*`, source `spoken`): see "Speech sets" below.
 - **Repeat finder: failed its truth test and is switched off** (01:31). Nothing is cut out of a clip and no clip is graded on repeats. See "Production on the voice".
-- **Next, in order** (side jobs one at a time, see Memory): (1) the speech sets to the end, set the bar from `spoken status`, hand over (`spoken export`); (2) word places by MMS_FA (the model is on disk, the test is written: scratch `t_mms.py`): does holding each word inside a window from it cut the far misses on voices pulled out of a band, which is what keeps the second part of the bar from passing; (3) Spanish: an aligner taught on the two Spanish studio singers (7.9 h with hand timings, their own sound names) with word places by MMS_FA; 26 Spanish clips are staged and waiting, 11 of them dry; (4) the studio's listener taught again with the teacher's lines and with voices as a separator leaves them (`align.py train --more`, written, not run); (5) L2-ARCTIC when its text is on disk, and its hand annotations as the truth for accents; (6) the steering layer's second request (which earlier clip of the same track a line repeats); (7) web voice-only files dropped whole for "sub over -15"; the repeat finder; `truth echo dereverb deecho` -> yes or no on echo models.
+- **Next, in order** (side jobs one at a time, see Memory): (1) the studio's listener taught again with voices as a separator leaves them and the teacher's lines (`align.py bands`, then `align.py train --more --init models/corpus/align-v1-4000.pt`, then `align.py test`; written, never run, some hours on the processor; `adopt` only if the test says both parts pass); (2) the MMS fence once more with the words speech-to-text really hears, and this job's word times against none; (3) Spanish: the same listener taught on the Spanish and Italian studio singers, then `align_es` wired into `label_clip` for `lang: es`; (4) L2-ARCTIC only if the listener says yes; (5) web voice-only files dropped whole for "sub over -15"; the repeat finder; `truth echo dereverb deecho` -> yes or no on echo models.
 
 ## What dry means on real records (the 0%)
 
@@ -188,11 +188,41 @@ The own model's notes ask for the sounds actually said where the accent is the p
 
 **It never brings the labels nearer to what people wrote, so it stays off** (the code is there). The test set is the weak point: twelve Singaporean singers, labels made for singing research, not for accents. The truth that would settle it is L2-ARCTIC's hand annotations (150 sentences a speaker with the sounds as said): asked of the collector, not on disk.
 
-### Other models that know speech (the coordinator's list, 03:25)
+### Other models that know speech (the coordinator's list, 03:25): one test each
 
-- **Charsiu's forced aligner**: in use as the second listener (above). Alone it passes the one-voice part of the bar narrowly (18.4 ms, 97 ms) and is worse than the studio's own on pulled-out voices; together they beat either. The text-free recogniser beside it has not been fetched: the frame recogniser's own guesses did not help against hand labels (above).
-- **MMS_FA** (torchaudio; word and letter places in a thousand languages): model on disk (`models/corpus/mms_fa/model.pt`, 1.26 GB), test written (scratch `t_mms.py`): word windows from it instead of none (truth voices) or instead of speech-to-text's (NUS). Not run yet: it waits for the speech sets to finish. It is also the plan for Spanish word places.
+- **Charsiu's forced aligner**: in use as the second listener (above). Alone it passes the one-voice part of the bar on singing narrowly (18.4 ms, 97 ms), is the better one on speech (14.0 ms, 55 ms: see "Speech sets") and the worse one on pulled-out voices; together they beat either. The text-free recogniser beside it has not been fetched: the frame recogniser's own guesses did not help against hand labels ("Sounds as said").
+- **MMS_FA** (torchaudio; word and letter places in a thousand languages; `models/corpus/mms_fa/model.pt`, 1.26 GB; test 04:20 to 04:28, scratch, log `TEMPORARY/corpus/truth/mms.log`). Its own word starts against hand labels: 52 ms middle error on clean voices with reverb, 62 ms (90% within 316 ms) on pulled-out voices: too coarse to label with. As a fence (each word held inside the place MMS gives it, the two listeners placing the sounds inside):
+
+| | no word places | speech-to-text's word times, 0.5 s either side | MMS places, 0.2 s either side |
+| --- | --- | --- | --- |
+| truth voices pulled out by `kimbl`, 12 voices, true words (bar 40 ms) | 50.4 ms, 90% within 1,046 ms | | **41.0 ms**, 530 ms (0.1 s: 45.4; 0.3 s: 41.3; 0.5 s: 44.4) |
+| new singers, clean, 36 clips, true words | 14.2 ms, 146 ms | 16.3 ms, 323 ms (the collector's times) | 14.0 ms, 97 ms |
+| new singers, pulled out of a band, 24 clips, true words | 16.4 ms, 120 ms | 17.2 ms, 142 ms | 16.0 ms, 99 ms |
+
+  It does not change the middle error; it cuts the far misses by a fifth to a half; it misses the bar for pulled-out voices by 1 ms on 12 voices (in a third of those runs the fence left no way through and was dropped). **Not switched on**: it costs 1.26 GB and a sixth of real time in every listener, the test used the true words (wrong words pull a fence the wrong way: not measured), and 41.0 against 40 on twelve voices is not a pass. Worth one more test with the words speech-to-text really hears before it goes in. A side note from the same table: word times from speech-to-text, as used now (0.5 s either side), measured worse than no word times on clean voices with the collector's times; with this job's own (turbo) times it has not been compared against none.
 - **wav2vec2 phoneme recogniser as frozen features under a head of my own**: not started. It needs every training clip run through a 300 MB network (11 hours of singing at 4 to 6 times real time on the shared processor) and, to learn pulled-out voices, real separations of them on the chip the library needs. After the library's first pass.
+- **None of the candidates beats the two listeners together on the truth tests; they stay.**
+
+### Can a clip's own numbers say which separated clips to trust? No (04:30 to 04:45)
+
+Tried because the bar for pulled-out voices is failed by a few bad clips, not by all. The whole path on 96 truth clips (36 clean new singers, 24 new singers pulled out, 12 truth voices pulled out, the same 24 truth voices as they are, half with reverb or delay). Three kinds of rule, about forty rows in all, on the 60 clips that are not the clean new singers (scratch `t_trust.py`, `t_gap.py`; logs `TEMPORARY/corpus/truth/trust.log`, `trust2.log`, `gap.log`):
+
+| rule | clips it keeps | middle error | 90% within |
+| --- | --- | --- | --- |
+| none | 60 | 15.1 ms | 344 ms |
+| fit of sounds to words 6 or more | 43 | 13.6 ms | 253 ms |
+| the aligner's sureness 0.4 or more | 27 | 13.0 ms | 198 ms |
+| sureness 0.5 or more | 8 | 9.8 ms | 81 ms |
+| vowels placed where no pitch is: at most 20% | 23 | 15.1 ms | 172 ms |
+| singing that the labels call silence: no stretch over 0.25 s | 60 (it never bit) | | |
+| sureness 0.4 or more, on the pulled-out clips alone | 13 (12 of them dry new singers) | 12.7 ms | 64 ms |
+
+  **Nothing is switched on.** The rows inside the bar (20 ms, 100 ms) are 8 to 13 clips of one kind, and the last one looked like the answer until the truth voices that were never separated were added. A rule read off this table would be fitted to these clips. Real library vocals are wet and separated: one such clip here is over 0.4. For scale: library clips labelled by both listeners read 0.24 in the middle (11% at 0.4 or more); web voice-only clips 0.44 (55%).
+  What it does show: the far misses go with the words. Clips where under 70% of the hand-written sounds are found are the ones with 90% figures of 300 ms and more. So the next gain is in the words heard and in a listener taught on separated sound.
+
+### Spanish (04:19; `python3 tools/align.py es`)
+
+Spanish words become sounds by spelling rules (`align.es_sounds`; Latin American: c and z as S, ll as Y; the own model's sound names): 93% of the hand-written sounds of the two Spanish studio singers are in them. There is no listener that has heard Spanish, so the English ones hear each Spanish sound as its nearest English ones (`align.align_es`): 60 clips, 25.0 ms middle error, 63% within 50 ms, 90% within 436 ms. MMS_FA's letter places alone: 61.5 ms. Holding words inside MMS's places: 25.5 ms, 365 ms. **None passes the bar, and `align_es` is not used for any clip yet.** Waiting: 31 Spanish clips (4 min), 9 French, 7 Chinese, 12 Japanese on the web side; 12 Spanish and 3 Arabic on the library side. What would make Spanish labels trusted: the studio's listener taught on the Spanish and Italian studio singers too (on disk with hand timings).
 
 What the aligner cannot do: chopped or re-pitched vocals, vocoders, stacked harmonies, words speech-to-text gets wrong and no lyrics correct, any language but English (Spanish and others are staged with their words and wait: `labels: "waiting: ..."`), an accent's own sounds (it can swap a vowel). Voices far under their band (12 dB) after separation.
 
