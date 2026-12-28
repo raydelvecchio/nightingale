@@ -440,6 +440,11 @@ def understood(x, sr, text):
     h = vocal.heard(x.astype("f4")); return vocal.match(text, h), h
 
 
+def vocal_match(a, b):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import vocal
+    return vocal.match(a, b)
+
+
 def intent(path, sc=None):
     """A locked score has its starts moved so the singer lands right; what was meant is in the score it was locked from. Returns (the score to time against, ms behind the beat
     that was asked for, ms of looseness that was asked for)."""
@@ -498,8 +503,12 @@ def check(path, st=None, only=None, song_path=None, tol=20., cents=30., words=Tr
             d = [min(((r["got"] - g) * 1000 for g in grid), key=abs) for r in rows if r["ok"]]
             if d: print(f"  song    against the 16th steps of {rel(song_path)} as its drums play them (swing {num(G['swing'])}, groove): {np.mean(d):+.0f} ms on average, mean miss {np.mean(np.abs(d)):.0f} ms, worst {max(d, key=abs):+.0f} ms")
         if words:
-            text = " ".join(word(y["word"]) for r in sorted(S[nm]["lines"], key=lambda r: r["syl"][0]["edges"][0]) for y in r["syl"] if y["k"] == 0); r_, h = understood(x, sr, text)
-            print(f"  words   {r_:.0%} understood (heard: {h or 'nothing'})")
+            LN = sorted(S[nm]["lines"], key=lambda r: r["syl"][0]["edges"][0]); text = " ".join(word(y["word"]) for r in LN for y in r["syl"] if y["k"] == 0); r_, h = understood(x, sr, text); apart = ""
+            if r_ < .8 and len(LN) > 1:  # speech-to-text often leaves out a line that repeats the one before: hear each line by itself before believing a low number
+                cut = [0.] + [max(sc.sec(a["syl"][-1]["edges"][-1]) + late, (sc.sec(a["syl"][-1]["edges"][-1]) + sc.sec(b["syl"][0]["edges"][0])) / 2 + late - .1) for a, b in zip(LN, LN[1:])] + [len(x) / sr]
+                hs = [understood(x[int(a * sr):int(b * sr)], sr, text)[1] for a, b in zip(cut, cut[1:])]; r2 = vocal_match(text, " ".join(hs))
+                if r2 > r_: r_, h, apart = r2, " | ".join(k or "nothing" for k in hs), ", each line heard by itself"
+            print(f"  words   {r_:.0%} understood (heard{apart}: {h or 'nothing'})")
             if r_ < .8: warn(f"{nm}: only {r_:.0%} of the words are understood")
         check.last[nm] = dict(timing=t, cents=cs, words=r_ if words else None, heard=h if words else "")
     return bad

@@ -36,7 +36,7 @@ def home():
 
 OUT = os.environ.get("TEACH_OUT") or home() or f"{ROOT}/models/own/data/extra"  # TEACH_OUT: write somewhere else, to try things
 LOG = f"{OUT}/log" if os.environ.get("TEACH_OUT") else f"{os.path.dirname(OUT)}/teacher"; RECORD = f"{OUT}/log/teacher.jsonl" if os.environ.get("TEACH_OUT") else f"{ROOT}/data-record/teacher.jsonl"
-VOICES = ["azure", "leona", "tiger", "canary"]
+VOICES = ["azure", "leona", "tiger", "canary"]; WOMEN = ["azure", "leona"]; MEN = ["tiger", "canary"]
 BLOCK = 5  # clips in a row by one voice, so only one voice's models are in memory
 # colours of each bank that are worth learning, how often, and the technique the own model calls them
 COLOURS = dict(azure=[("CORE", 5, None), ("GLOW", 2, None), ("AURA", 2, "breathy"), ("OPEN", 2, None)], leona=[("Core", 6, None), ("CatNap", 1, None), ("CatNip", 1, None)],
@@ -133,7 +133,7 @@ def clip(P, lead=.5, tail=.35):
     for w in wo:
         if w not in seen: seen[w] = nw; nw += 1
     side = dict(ph=ph, ph_durs=[round(d, 5) for d in du], notes=no, words=[seen[w] for w in wo], source="teacher", tier="dry", bpm=P["bpm"], beat0=round(ld + P.get("beat0", 0.), 4), key=P["key"], lang="en", text=P["text"],
-                teacher=dict(model="DiffSinger", voice=P["spec"], controls=P["ctl"], line=P["line"], kind=P["kind"], n=P["n"], id=ident(P), **{k: P[k] for k in ("runs", "sounds_per_second", "fastest", "cap", "on_sixteenths", "from", "shift", "folded", "given_time", "dropped", "of", "sex", "source_starts", "source_six") if k in P}, vowel_starts=vs_, pitch_hop=hop, pitch_midi=[round(float(v), 2) for v in L["pitch"]]))
+                teacher=dict(model="DiffSinger", voice=P["spec"], controls=P["ctl"], line=P["line"], kind=P["kind"], n=P["n"], id=ident(P), **{k: P[k] for k in ("runs", "sounds_per_second", "fastest", "cap", "on_sixteenths", "from", "pass", "use", "shift", "folded", "given_time", "dropped", "of", "sex", "source_starts", "source_six") if k in P}, vowel_starts=vs_, pitch_hop=hop, pitch_midi=[round(float(v), 2) for v in L["pitch"]]))
     if P["tech"]: side["tech"] = [P["tech"]]
     if P.get("nobpm"): side.pop("bpm"); side.pop("beat0")  # a house line whose tempo was not sure carries none
     return x, side
@@ -381,9 +381,14 @@ def house(r, voices=None, why=None):
         parts = out
     parts = [p for p in parts if len(p) >= 4 and p[-1]["T"] + p[-1]["d"] - p[0]["T"] >= 2.2]
     if not parts: return no("too short")
-    sex = sexes().get(rid); pool = [v for v in (["tiger", "canary"] if sex == "man" else ["azure", "leona"] if sex == "woman" else VOICES) if not voices or v in voices] or list(voices or VOICES); P = []
-    for pi, p in enumerate(parts):
-        v = pool[(hsh + pi) % len(pool)]; lo, hi = neural.span(v) or (48, 72); lo, hi = int(np.ceil(lo + 1)), int(min(hi - 1, TOP.get(v, 99))); ms = [y["m"] for y in p]; mn, mx, md = min(ms), max(ms), float(np.median(ms)); c = (lo + hi) / 2
+    sex = sexes().get(rid); pool = [v for v in (MEN if sex == "man" else WOMEN if sex == "woman" else VOICES) if not voices or v in voices] or list(voices or VOICES); P = []
+    for pi, second in ((pi, second) for pi in range(len(parts)) for second in (0, 1)):  # each part twice: by a voice of the singer's sex where the clip says it, then by one of the other sex in its own octave, so one real line teaches two throats
+        p = parts[pi]; v = pool[(hsh + pi) % len(pool)]
+        if second:
+            other = [x for x in (WOMEN if v in MEN else MEN) if not voices or x in voices]
+            if not other: continue
+            v = other[(hsh + pi) % len(other)]
+        lo, hi = neural.span(v) or (48, 72); lo, hi = int(np.ceil(lo + 1)), int(min(hi - 1, TOP.get(v, 99))); ms = [y["m"] for y in p]; mn, mx, md = min(ms), max(ms), float(np.median(ms)); c = (lo + hi) / 2
         fit = [s_ for s_ in (12 * k + j for k in range(-4, 5) for j in range(-6, 7)) if mn + s_ >= lo and mx + s_ <= hi]  # by octaves if that fits, else octaves and as few semitones as it takes
         sh = min(fit, key=lambda s_: (abs((s_ + 6) % 12 - 6), abs(md + s_ - c))) if fit else min((12 * k for k in range(-4, 5)), key=lambda s_: abs(md + s_ - c)); folded = 0
         for y in p:
@@ -400,29 +405,29 @@ def house(r, voices=None, why=None):
             elif y["k"] == 0: return no("a word cut in two")
         ioi = [b_["t"] - a_["t"] for a_, b_ in zip(p[:-1], p[1:]) if a_["rest"] == 0]; key = r.get("key") or ""; kp = key.split()
         if len(kp) == 2 and kp[0] in NOTE: key = f"{NOTE[(NOTE.index(kp[0]) + sh) % 12]} {kp[1]}"
-        P.append({"n": 0, "id": f"h{rid}{'abcd'[pi] if len(parts) > 1 else ''}", "voice": v, "spec": f"{v}/{col}" if col else v, "bpm": bpm, "key": key, "line": " ".join(toks), "kind": "house", "ctl": dict(tight=0., gender=0., speed=1.), "tech": tech,
-                  "text": " ".join(text), "sylw": sylw, "seconds": round(p[-1]["T"] + p[-1]["d"] - t0, 2), "seed": 100000 + (hsh + pi) % 800000, "from": rid, "shift": int(sh), "folded": folded, "nobpm": not sure,
-                  "beat0": round((float(r["first_bar"]) - t0 + .5) % (240 / bpm) - .5, 4) if sure and r.get("first_bar") is not None else 0., "sex": sex, "syllables": len(p), "of": n0 if pi == 0 else 0, "given_time": stretched if pi == 0 else 0, "dropped": dropped + lost if pi == 0 else 0,
+        P.append({"n": 0, "id": f"h{rid}{'abcd'[pi] if len(parts) > 1 else ''}{'-2' if second else ''}", "pass": second + 1, "use": "a lesson only: never a score, never a listening file", "voice": v, "spec": f"{v}/{col}" if col else v, "bpm": bpm, "key": key, "line": " ".join(toks), "kind": "house", "ctl": dict(tight=0., gender=0., speed=1.), "tech": tech,
+                  "text": " ".join(text), "sylw": sylw, "seconds": round(p[-1]["T"] + p[-1]["d"] - t0, 2), "seed": 100000 + (hsh + pi) % 800000 + second, "from": rid, "shift": int(sh), "folded": folded, "nobpm": not sure,
+                  "beat0": round((float(r["first_bar"]) - t0 + .5) % (240 / bpm) - .5, 4) if sure and r.get("first_bar") is not None else 0., "sex": sex, "syllables": len(p), "of": n0 if pi == 0 and not second else 0, "given_time": stretched if pi == 0 and not second else 0, "dropped": dropped + lost if pi == 0 and not second else 0,
                   "source_starts": [round(y["t"] - p[0]["t"], 3) for y in p], "source_six": round(six, 4)})
     return P
 
 
 def houses(total, voices=None):
-    """Plans for the first `total` usable lines of the library as it is now, the voices taking turns in blocks; and what was left out, and why."""
-    why = {}; P = []; n = 0
+    """Plans for the usable lines of the library as it is now (the first `total` clips): every line once, the voices in blocks, then every line a second time by a voice of the other sex.
+    Also what was left out, and why. The library grows while this runs: it is read again at every call, and a line labelled twice counts as its latest label."""
+    why = {}; L = {}
     if not os.path.exists(LIB): raise ValueError(f"no labelled house lines yet ({os.path.relpath(LIB, ROOT)})")
     for l in open(LIB):
-        try: r = json.loads(l)
-        except ValueError: continue
-        n += 1; P += house(r, voices, why)
-        if len(P) >= total: break
-    P = P[:total]; order = sorted(range(len(P)), key=lambda i: (i // 40, P[i]["voice"]))
-    return [P[i] for i in order], dict(lines_read=n, left_out=why)
+        try: r = json.loads(l); L[r["id"]] = r
+        except (ValueError, KeyError, TypeError): continue
+    P = [q for r in L.values() for q in house(r, voices, why)]; block = lambda Q: [Q[i] for i in sorted(range(len(Q)), key=lambda i: (i // 40, Q[i]["voice"]))]
+    one, two = [q for q in P if q["pass"] == 1], [q for q in P if q["pass"] == 2]
+    return (block(one) + block(two))[:total], dict(lines_read=len(L), first_pass=len(one), second_pass=len(two), lines_not_usable=why)
 
 
-DENS = [float(c) for c, w in (x.split(":") for x in os.environ.get("TEACH_RUNDENS", "14:2,12:1,0:1").split(",")) for _ in range(int(w))]  # the caps the run clips take in turn, "CAP:TIMES,..."
+DENS = [float(c) for c, w in (x.split(":") for x in os.environ.get("TEACH_RUNDENS", "14:2,12:1").split(",")) for _ in range(int(w))]  # the caps the run clips take in turn, "CAP:TIMES,..."
 FLOOR = {k: float(os.environ.get("TEACH_FLOOR", v)) for k, v in dict(runs=.7, house=.7).items()}  # a run clip or a house line of which speech-to-text understood less than this share of the words is no lesson: it is not written
-KEEP = float(os.environ.get("TEACH_RUNKEEP", .5))  # the share of a short note the vowel keeps in run clips (the singer's `keep`): under .5 the consonants take up to their real lengths and the vowel gives way
+KEEP = float(os.environ.get("TEACH_RUNKEEP", .3334))  # the share of a short note the vowel keeps in run clips (the singer's `keep`): under .5 the consonants take up to their real lengths and the vowel gives way
 SPEED = float(os.environ.get("TEACH_RUNSPEED", 1))  # under 1 the consonants of a run clip take more of each note (the singer's `speed`)
 CAP = float(os.environ.get("TEACH_RUNCAP", 0))  # the most sounds a second a run may ask for (0: whatever two sounds a sixteenth come to at the tempo)
 KINDS = dict(general=plan, runs=runs, house=None)
@@ -440,7 +445,7 @@ def make(total, voices, plans=None, kind="general", limit=0, quiet=False, resume
     except OSError: pass
     plan.voices = voices; os.makedirs(LOG, exist_ok=True); os.makedirs(os.path.dirname(RECORD), exist_ok=True); t0 = time.time(); cur = None; new = 0; by = {}; ws = []; bad = 0; kd = {}; wk = []; record = not plans; extra = {}; asked = total
     if kind == "house":
-        plans, extra = houses(total, voices); print(f"house lines: {extra['lines_read']} read, {len(plans)} clips to sing, left out: {extra['left_out']}", flush=True)
+        plans, extra = houses(total, voices); print(f"house lines: {extra['lines_read']} read, {extra['first_pass']} clips and as many again by a voice of the other sex, not usable: {extra['lines_not_usable']}", flush=True)
         if not plans: return 0
     for d in sorted(os.listdir(OUT)) if os.path.isdir(OUT) else []:  # what is already there
         for f in os.listdir(f"{OUT}/{d}") if d.startswith("T-") else []:
@@ -482,7 +487,7 @@ def make(total, voices, plans=None, kind="general", limit=0, quiet=False, resume
             with open(RECORD, "a") as r: r.write(json.dumps(dict(P, singer=f"T-{P['voice']}", clip=ident(P), seed=seed(P), seconds=round(len(x) / SR, 2), words_heard=side["teacher"]["words_heard"], made=time.strftime("%Y-%m-%d %H:%M"), by="tools/teach.py, DiffSinger through tools/neural.py")) + "\n")
         new += 1; c = by.setdefault(f"T-{P['voice']}", [0, 0.]); c[0] += 1; c[1] += len(x) / SR; ws.append(side["teacher"]["words_heard"]); c = kd.setdefault(kind, [0, 0.]); c[0] += 1; c[1] += len(x) / SR; wk.append(side["teacher"]["words_heard"]); note(ident(P))
         if kind != "general" and c[0] == 100 and record and not os.environ.get("TEACH_OUT"):  # whoever trains on them is told when the first hundred are there
-            with open(f"{ROOT}/research/voice/LOG.md", "a") as r: r.write(f"- {time.strftime('%m-%d %H:%M')} [data] teacher clips, kind `{kind}`: the first 100 are written ({c[1] / 60:.0f} minutes, files starting with `{ident(P)[0]}` in the T- folders of the own model's extra data; speech-to-text understood {np.mean([x for x in wk if x is not None]):.0%} of their words). More are being made.\n")
+            with open(f"{ROOT}/research/voice/LOG.md", "a") as r: r.write(f"- {time.strftime('%m-%d %H:%M')} [data] teacher clips, kind `{kind}`: the first 100 are written ({c[1] / 60:.0f} minutes, files starting with `{ident(P)[0]}` in the T- folders of the own model's extra data; speech-to-text understood {np.mean([x for x in wk if x is not None]):.0%} of their words). More are being made.{' House lines sung again are lessons only: never a score, never a listening file.' if kind == 'house' else ''}\n")
         if limit and new >= limit: stop = True
         print(f"{ident(P)} {P['spec']} {P['bpm']:.0f} bpm {P['kind']} {len(x) / SR:.1f} s, words {side['teacher']['words_heard']:.0%} | {new} new in {(time.time() - t0) / 60:.1f} min", flush=True)
     note("done" if not stop else f"{limit} made, the next kind takes its turn")
@@ -493,21 +498,25 @@ def make(total, voices, plans=None, kind="general", limit=0, quiet=False, resume
     return new
 
 
-def mix(turns):
-    """One job for every kind, so only one teacher ever runs: each kind in turn writes up to its step of new clips toward its target, round after round, until none has anything left to write.
-    turns: [(kind, target, step)]. A kind later in the list with step 0 waits until those before it are finished. House lines are read again every round, so lines labelled meanwhile get sung."""
-    made = {k: 0 for k, _, _ in turns}; t0 = time.time()
+def mix(turns, wait=3.):
+    """One job for every kind, so only one teacher ever runs: each kind in turn writes up to its step of new clips toward its target, round after round.
+    turns: [(kind, target, step)]. A kind with step 0 is filler: it writes (20 clips a round) only when the kinds before it had nothing to write. House lines are read again every round, so lines
+    labelled meanwhile get sung. When nothing at all is left it looks again every five minutes, and ends after `wait` hours of finding nothing."""
+    made = {k: 0 for k, _, _ in turns}; t0 = time.time(); idle = None
     while True:
         did = 0; busy = False
         for kind, target, step in turns:
             if not step and busy: continue
-            try: n = make(target, VOICES, kind=kind, limit=step or 40, quiet=True, resume="nohup nice -n 10 .venv/bin/python tools/teach.py mix " + " ".join(f"{k}:{t}:{s_}" for k, t, s_ in turns) + " >> LOGFOLDER/make.log 2>&1 &")
+            try: n = make(target, VOICES, kind=kind, limit=step or 20, quiet=True, resume="nohup nice -n 10 .venv/bin/python tools/teach.py mix " + " ".join(f"{k}:{t}:{s_}" for k, t, s_ in turns) + " >> LOGFOLDER/make.log 2>&1 &")
             except ValueError as e: print(f"  {kind}: {e}", flush=True); n = 0
             made[kind] += n; did += n; busy = busy or n > 0
-        if not did: break
-    print(f"nothing left to write: {made} in {(time.time() - t0) / 3600:.1f} hours"); count()
+        if did: idle = None; continue
+        idle = idle or time.time()
+        if time.time() - idle > wait * 3600: break
+        time.sleep(300)
+    print(f"nothing left to write for {wait:g} hours: {made} in {(time.time() - t0) / 3600:.1f} hours"); count()
     if sum(made.values()) and not os.environ.get("TEACH_OUT"):
-        with open(f"{ROOT}/research/voice/LOG.md", "a") as r: r.write(f"- {time.strftime('%m-%d %H:%M')} [data] teacher clips: the job taking turns between kinds ended, nothing left to write; new clips this run: {', '.join(f'{k} {v}' for k, v in made.items())}. Each clip is recorded in `data-record/teacher.jsonl`.\n")
+        with open(f"{ROOT}/research/voice/LOG.md", "a") as r: r.write(f"- {time.strftime('%m-%d %H:%M')} [data] teacher clips: the job taking turns between kinds ended, nothing left to write; new clips this run: {', '.join(f'{k} {v}' for k, v in made.items())}. Each clip is recorded in `data-record/teacher.jsonl`. House lines sung again are lessons only: never a score, never a listening file.\n")
 
 
 def count():

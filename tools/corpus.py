@@ -17,7 +17,7 @@ Neither is committed. Music on this computer is only ever read where it is: neve
 It is polite to the machine: one process, 3 threads, low priority. Notes: research/voice/notes/data.md."""
 import glob, hashlib, json, math, os, re, subprocess, sys, time, warnings
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); ME = os.path.abspath(__file__)
 C = f"{ROOT}/models/corpus"; PY = f"{C}/.venv/bin/python"
 H = f"{ROOT}/TEMPORARY/corpus"      # working audio: truth mixes, stems, clips. Deleted when training ends
 REC = f"{ROOT}/data-record"         # one line per source file: what it was and what was taken from it. Kept, never committed
@@ -125,7 +125,7 @@ def slim(kind, lock):
     log(f"this job holds {g:.1f} GB (its share is {SHARE[kind]:.1f}): starting itself afresh")
     try: os.remove(f"{REC}/{lock}")
     except OSError: pass
-    sys.stdout.flush(); os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)] + sys.argv[1:])
+    sys.stdout.flush(); os.execv(sys.executable, [sys.executable, ME] + sys.argv[1:])
 
 
 def guard(name="experiment", start=35., floor=30., room=1.8):
@@ -2305,7 +2305,7 @@ def start(n=2):
 def start_one(lock, args, out, env=None):
     env = env or dict(os.environ, CORPUS_ENGINE=os.environ.get("CORPUS_ENGINE", "mlx"), CORPUS_DEVICE=os.environ.get("CORPUS_DEVICE", "mps"), CORPUS_STT=os.environ.get("CORPUS_STT", "mlx"))
     if _alive(lock): log(f"already running: {' '.join(args)}"); return
-    subprocess.Popen([sys.executable, os.path.abspath(__file__), *args], stdout=open(f"{REC}/{out}", "a"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True, env=env, cwd=ROOT); log(f"started: corpus.py {' '.join(args)} (log data-record/{out})")
+    subprocess.Popen([sys.executable, ME, *args], stdout=open(f"{REC}/{out}", "a"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True, env=env, cwd=ROOT); log(f"started: corpus.py {' '.join(args)} (log data-record/{out})")
 
 
 def stop(wait=240):
