@@ -271,7 +271,7 @@ def onsets(L, T, gaps, band=.15):
     for t in range(z - 1, a, -1):
         b = back[t - a, k]
         if b: start[k] = t; k -= b
-    start[k] = a; out = np.full(n, np.nan); sure = np.zeros(n)
+    start[k] = a; out = np.full(n, np.nan); sure = np.zeros(n); onsets.ends = [(start[2 * j + 2] if start[2 * j + 2] > 0 else z) / FPS for j in range(n)]  # where each vowel stops, for whoever wants the pitch inside it
     for j in range(n):
         f = start[2 * j + 1]
         if f < 1 or f > F - 2 or (j and not gaps[j]): continue
@@ -376,9 +376,9 @@ def measure(sc, sound, wav, plan=None, at=0.):
     import numpy as np, soundfile as sf
     ex = expected(sc, sound); x, sr = sf.read(wav, dtype="float32"); L = hear(picture(x, sr)); W = ear(); T = [e["t"] + at + (plan[i] / 1000 if plan is not None else 0) for i, e in enumerate(ex)]
     got, sure = onsets(L, T, [e["gap"] for e in ex] + [{0} | {KIND[c] for c in ex[-1]["co"]}]); rows = []
-    for e, t, g, s in zip(ex, T, got, sure):
+    for e, t, g, s, z in zip(ex, T, got, sure, onsets.ends):
         k = KIND[e["before"]] if e["before"] else 0; ms = (g - t) * 1000 - float(W["bias"][k]) if np.isfinite(g) else float("nan")
-        rows.append(dict(word=e["word"], beat=e["y"]["edges"][0], want=t, got=t + ms / 1000, ms=ms, sure=float(s), ok=bool(np.isfinite(g) and s >= .67 and e["gap"]), soft=e["before"] in ("L", "R", "W", "Y", "HH"), before=e["before"]))
+        rows.append(dict(word=e["word"], beat=e["y"]["edges"][0], want=t, got=t + ms / 1000, ms=ms, sure=float(s), ok=bool(np.isfinite(g) and s >= .67 and e["gap"]), vowel=(float(g) if np.isfinite(g) else t, float(z)), soft=e["before"] in ("L", "R", "W", "Y", "HH"), before=e["before"]))
     return rows
 
 
@@ -395,13 +395,14 @@ def told(t, what="vowels open"):
 
 
 def pitches(x, sr, notes):
-    """How far each written note is sung off, in cents, from the settled middle of the note; and how many whole octaves the take sits from the score."""
+    """How far each written note is sung off, in cents, from the settled part of the note (start, length, midi: give the stretch where its vowel sounds);
+    and how many whole octaves the take sits from the score."""
     import numpy as np, warnings
     from scipy.signal import resample_poly
     warnings.filterwarnings("ignore"); import pyworld
     x = x.mean(1) if x.ndim > 1 else x; g = math.gcd(16000, int(sr)); y = resample_poly(x, 16000 // g, int(sr) // g).astype("f8"); f0, t = pyworld.harvest(y, 16000, f0_floor=60, f0_ceil=1200, frame_period=5); f0 = pyworld.stonemask(y, f0, t, 16000); out = []
     for a, d, m in notes:
-        v = f0[(t > a + .3 * d) & (t < a + .9 * d)]; v = v[v > 0]; out.append(1200 * np.log2(np.median(v) / (440 * 2 ** ((m - 69) / 12))) if len(v) > 2 else np.nan)
+        v = f0[(t > a + .25 * d) & (t < a + .9 * d)]; v = v[v > 0]; out.append(1200 * np.log2(np.median(v) / (440 * 2 ** ((m - 69) / 12))) if len(v) > 2 else np.nan)
     out = np.array(out); oc = int(np.round(np.nanmedian(out) / 1200)) if np.isfinite(out).any() else 0; return out - 1200 * oc, oc
 
 
@@ -432,7 +433,10 @@ def check(path, st=None, only=None, song_path=None, tol=20., cents=30., words=Tr
         f = f"{ROOT}/sounds/{st}/{nm}-v1-1.wav"
         if not os.path.exists(f): warn(f"sounds/{st}/{nm}-v1-1.wav is not there: sing the score first"); continue
         rows = measure(sc, nm, f); x, sr = sf.read(f, dtype="float32"); late = float(S[nm]["takes"][0]["opts"].get("late", 0)) / 1000 if S[nm]["takes"] else 0.
-        notes = [(sc.sec(a) + late, sc.sec(b - a), m) for r in sorted(S[nm]["lines"], key=lambda r: r["syl"][0]["edges"][0]) for y in r["syl"] for m, a, b in zip(y["midi"], y["edges"], y["edges"][1:])]
+        notes = []  # each note where its vowel really sounds: the consonants around it are often already on the next note
+        for r, e in zip(rows, expected(sc, nm)):
+            d = r["got"] - r["want"] if r["ok"] else 0.
+            for m, a, b in zip(e["y"]["midi"], e["y"]["edges"], e["y"]["edges"][1:]): a_ = max(sc.sec(a) + late + d, r["vowel"][0]); b_ = min(sc.sec(b) + late + d, max(r["vowel"][1], r["vowel"][0] + .06)); notes.append((a_, max(b_ - a_, .04), m))
         cs, oc = pitches(x, sr, notes); owner = [word(y["word"]) for r in sorted(S[nm]["lines"], key=lambda r: r["syl"][0]["edges"][0]) for y in r["syl"] for _ in y["midi"]]; t = timing(rows)
         print(f"{st}/{nm} against {rel(path)} ({num(sc.bpm)} BPM, {sc.key}): {len(rows)} syllables, {len(notes)} notes")
         if each or only:

@@ -160,6 +160,10 @@ def make(total, voices, plans=None):
         P = plans[n] if plans else plan(n); f = path(P)
         if os.path.exists(f + ".json") and os.path.exists(f + ".wav"): continue
         while free() < 30: note("paused: under 30% of memory free"); time.sleep(60)
+        if new and new % 25 == 0 and not plans:  # hours of singing must not grow in memory: past 2.5 GB it starts itself again, and carries on where it was
+            try: big = int(subprocess.run(["ps", "-o", "rss=", "-p", str(os.getpid())], capture_output=True, text=True).stdout) > 2.5e6
+            except ValueError: big = False
+            if big: print("  starting again to give memory back", flush=True); os.execv(sys.executable, [sys.executable, *sys.argv])
         if cur != P["voice"]: neural._banks.clear(); gc.collect(); cur = P["voice"]  # one voice's models in memory at a time
         try: x, side = clip(P)
         except Exception as e: bad += 1; print(f"  t{P['n']:05d} {P['spec']} not written: {repr(e)[:200]}", flush=True); continue

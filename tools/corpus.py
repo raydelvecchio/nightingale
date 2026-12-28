@@ -328,6 +328,89 @@ def truth_report():
     return rows
 
 
+# ---------------------------------------------------------------- the checker: is this ONLY a voice? (needs no truth)
+# What it looks at, each calibrated on the truth test (thresholds in GATE, how often it is wrong in notes/data.md):
+#   sub      sound below the sung note while the voice sounds: a voice has nothing under its own pitch, a kick or a bass does
+#   low_gap  sound under 300 Hz between phrases, against the level of the singing
+#   gap      everything between phrases (breaths and reverb tails live here too, so this one is only reported)
+#   leak_gap, leak_voiced   how much of the rest of the track (mix minus stem) shows up in the stem: where the band gets louder, does the stem
+#            get louder with it? Between phrases on everything, under the voice on the sound between the voice's harmonics
+#   second   the stem is separated once more: what the separator still takes out as "not voice"
+#   tail     how long the sound rings after a phrase ends (reverb, delay)
+#   flat, jump   pitch held machine-still, and notes changed without any slide: a vocoder, hard tuning, a synth lead
+FPS = 100; HOPC = SR // FPS
+_rm = {}
+
+
+def pitch_of(x):
+    """Sung pitch in Hz, 100 times a second, 0 where there is none. RMVPE (made for voices inside music) when its weights are here, else pyworld."""
+    import torch
+    n = len(x) // HOPC + 1; ck = f"{ROOT}/models/skin/ckpt/rmvpe.pt"; src = f"{ROOT}/models/skin/seed-vc/modules/rmvpe.py"
+    if os.path.exists(ck) and os.path.exists(src):
+        if "m" not in _rm:
+            import importlib.util
+            sp = importlib.util.spec_from_file_location("rmvpe_mod", src); mod = importlib.util.module_from_spec(sp); sp.loader.exec_module(mod); torch.set_num_threads(int(THREADS))
+            _rm["m"] = mod.RMVPE(ck, is_half=False, device="cpu")
+        import librosa
+        y = librosa.resample(np.asarray(x, "f4"), orig_sr=SR, target_sr=16000); f = np.concatenate([_rm["m"].infer_from_audio(torch.from_numpy(y[a:a + 16000 * 60]), thred=.03) for a in range(0, len(y), 16000 * 60)])
+    else:
+        import pyworld
+        f, _ = pyworld.harvest(np.asarray(x, "f8"), SR, f0_floor=70, f0_ceil=1100, frame_period=10)
+    f = np.pad(np.asarray(f, "f4"), (0, max(0, n - len(f))))[:n]; f[(f < 60) | (f > 1400)] = 0; return f
+
+
+def _runs(mask):
+    e = np.flatnonzero(np.diff(np.concatenate([[0], mask.astype(int), [0]]))); return list(zip(e[::2], e[1::2]))
+
+
+def look(stem, rest=None, f0=None, n=4096):
+    """Measure a stem (mono or stereo) without knowing the truth. `rest` is the track minus the stem when there is a track. Returns a dict of dB values (see above)."""
+    s = stem.mean(1) if stem.ndim > 1 else stem; s = np.asarray(s, "f8"); m = {}
+    if f0 is None: f0 = pitch_of(s)
+    S = np.abs(spec(np.pad(s, (n // 2, n // 2)), n, HOPC)) ** 2; Tn = min(len(S), len(f0)); S = S[:Tn]; f0 = f0[:Tn]; fr = np.arange(S.shape[1]) * SR / n
+    v = f0 > 0; pt = S.sum(1); act = float(pt[v].mean()) if v.sum() > 20 else float(np.percentile(pt, 90)) + 1e-20
+    near = np.convolve(v, np.ones(31), "same") > 0; gap = ~near; m["voiced"] = round(float(v.mean()), 3); m["gap_share"] = round(float(gap.mean()), 3)
+    if v.sum() > 20:
+        lim = np.minimum(.72 * f0, f0 - 30); under = (fr[None, :] < lim[:, None]) & (fr[None, :] > 25); m["sub"] = dB((S * under)[v].sum() / (pt[v].sum() + 1e-20))
+    if gap.sum() > 20:
+        m["gap"] = dB(pt[gap].mean() / act); m["low_gap"] = dB(S[gap][:, (fr > 25) & (fr < 300)].sum(1).mean() / act)
+    # how much of the rest shows up in the stem
+    if rest is not None:
+        r = rest.mean(1) if rest.ndim > 1 else rest; R = np.abs(spec(np.pad(np.asarray(r, "f8"), (n // 2, n // 2)), n, HOPC)) ** 2; R = R[:Tn]
+        e = [3]
+        while e[-1] < S.shape[1]: e.append(min(S.shape[1], max(e[-1] + 6, int(e[-1] * 1.35))))
+        def share(Ps, Pr, rows, ref):
+            tot = 0.
+            for a, b in zip(e[:-1], e[1:]):
+                x = Pr[rows, a:b].sum(1); y = Ps[rows, a:b].sum(1)
+                if len(x) < 30 or x.var() < 1e-24: continue
+                g = max(0., float(np.cov(x, y)[0, 1] / x.var())); tot += min(g, float(y.mean() / (x.mean() + 1e-20))) * float(ref[:, a:b].sum(1).mean())
+            return tot
+        if gap.sum() > 40: m["leak_gap"] = dB(share(S, R, gap, R[gap]) / act)
+        if v.sum() > 40:
+            ph = fr[None, :] / np.maximum(f0, 1)[:, None]; ih = (np.abs(ph - np.round(ph)) > .3) & (fr[None, :] > 25); m["leak_voiced"] = dB(share(S * ih, R * ih, v, (R * ih)[v]) / act)
+            m["rest_level"] = dB(R[v].sum(1).mean() / act)
+    # how the sound rings after a phrase ends
+    lv = 10 * np.log10(pt + 1e-20); tails = []
+    for a, b in _runs(v):
+        if b - a < 15 or b + 45 > Tn or v[b:b + 45].any(): continue
+        tails.append(float(np.mean(lv[b + 15:b + 45]) - np.mean(lv[b - 10:b])))
+    if len(tails) >= 2: m["tail"] = round(float(np.median(tails)), 1); m["tails"] = len(tails)
+    # is the pitch a person's
+    if v.sum() > 50:
+        st = 12 * np.log2(np.maximum(f0, 1) / 440); still = np.zeros(Tn, bool); jumps = 0; notes = 0
+        for a, b in _runs(v):
+            if b - a < 25: continue
+            x = st[a:b]
+            for i in range(0, b - a - 25):
+                w = x[i:i + 25]
+                if w.max() - w.min() < .12: still[a + i:a + i + 25] = True
+            d = np.abs(x[2:] - x[:-2]); big = np.flatnonzero(d > .9); notes += 1 + int((np.abs(np.diff(np.round(x))) > 0).sum() > 0)
+            jumps += len([i for i in big if i >= 5 and i + 7 < len(x) and np.ptp(x[i - 5:i]) < .15 and np.ptp(x[i + 2:i + 7]) < .15])
+        m["flat"] = round(float(still[v].mean()), 3); m["jumps"] = round(jumps / max(1., v.sum() / FPS), 3)
+    return {k: (round(x, 1) if isinstance(x, float) and k not in ("voiced", "gap_share", "flat", "jumps") else x) for k, x in m.items()}
+
+
 # ---------------------------------------------------------------- command line
 def main():
     a = sys.argv[1:]

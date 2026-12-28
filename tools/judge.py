@@ -518,7 +518,7 @@ def endings(K, syl, n):
     for i, (w, on, cod, a, last, e) in enumerate(syl):
         if not (last and cod): continue
         nx = syl[i + 1] if i + 1 < len(syl) else None; st = [1] + [k for _, k in cod] + [0] + ([*nx[1], 1] if nx else []); opt = [False] * len(st); opt[1 + len(cod)] = nx is not None; z = min(n, nx[3] + 1 if nx else e + 100); j = len(cod)
-        seg = None if nx and nx[1] and nx[1][0] == cod[-1][1] else _path(LP[a:z], st, opt)  # the same kind of sound opens the next word: the two cannot be told apart
+        seg = None if nx and nx[1] and nx[1][0] == cod[-1][1] and nx[3] - e < 60 else _path(LP[a:z], st, opt)  # the same kind of sound opens the next word straight away: the two cannot be told apart
         if seg is None: out.append((w, cod[-1][0], cod[-1][1], None, False)); continue
         after = lambda q: next((seg[r] for r in range(q + 1, len(st)) if seg[r] >= 0), z - a)
         out.append((w, cod[-1][0], cod[-1][1], float(5 * K[a + seg[j]:a + after(j), st[j]].sum()), bool(nx is None or (seg[j + 1] >= 0 and after(j + 1) - seg[j + 1] >= 20))))
@@ -603,7 +603,7 @@ def coda_model():
 
 
 # ---------- the scoreboard for the studio's own singing model ----------
-PVER = 3; NOTES = f"{ROOT}/research/voice/notes/judge.md"; HIST = f"{ROOT}/research/voice/notes/judge-progress.json"; SWEEP = f"{HOME}/sweep"
+PVER = 4; PKEEP = 3; TVER = 3; NOTES = f"{ROOT}/research/voice/notes/judge.md"; HIST = f"{ROOT}/research/voice/notes/judge-progress.json"; SWEEP = f"{HOME}/sweep"
 GRID = dict(depth=(0, .3, .7), sharp=(1.5, 2.5), clarity=(1.5, 3), steps=(12, 48), life=(.5, 1.5))  # the own model's render settings, each moved alone away from its default; then the best of each together
 HELP = r"""
 import sys, json, os
@@ -721,7 +721,7 @@ def measure(items):
     import difflib
     os.makedirs(CACHE, exist_ok=True); C = coda_model(); res = {}; todo = []
     for f, w in items:
-        st = os.stat(f); cf = f"{CACHE}/prog-" + hashlib.sha1(f"{f}|{st.st_mtime_ns}|{st.st_size}|{VER}|{PVER}|{C['at'] if C else ''}|{w}".encode()).hexdigest()[:20] + ".json"
+        st = os.stat(f); cf = f"{CACHE}/prog-" + hashlib.sha1(f"{f}|{st.st_mtime_ns}|{st.st_size}|{VER}|{PVER if w else TVER}|{C['at'] if C else ''}|{w}".encode()).hexdigest()[:20] + ".json"
         if os.path.exists(cf): res[f] = json.load(open(cf))
         else: todo.append((f, w, cf))
     lines = {w[:2]: line_of(*w[:2]) for _, w, _ in todo if w}; job = dict(words=sorted({wd for l in lines.values() if l for wd, _ in l[2]}), stt=[f for f, w, _ in todo if w]); H = dict(stt={}, phones={})
@@ -768,8 +768,9 @@ def _notes(mark, txt):
     i = a.index(f"<!-- {mark} -->"); j = a.index(f"<!-- /{mark} -->"); open(NOTES, "w").write(a[:i] + f"<!-- {mark} -->\n" + txt + "\n" + a[j:]); print(f"\n(written into {os.path.relpath(NOTES, ROOT)})")
 
 
-TABLE = ["| take | steps | line | words heard | word endings | pitch | timing | air | low-mid | harmonics over gaps | judge 1-5 | fools 0-100 | person |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
-READ = ("How to read it. words heard: share of the written words a speech recogniser gets back. word endings: of the words that end in a consonant, how many have that consonant in the sound "
+TABLE = ["| take | sung at | steps | line | words heard | word endings | pitch | timing | air | low-mid | harmonics over gaps | judge 1-5 | fools 0-100 | person |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+READ = ("How to read it. Rows are in the order they were sung, line by line. steps is what the render's name says: the own model's two parts (the voice and the performance) count their steps separately, "
+        "so go by the time. words heard: share of the written words a speech recogniser gets back. word endings: of the words that end in a consonant, how many have that consonant in the sound "
         "(a small classifier taught on real singers with hand-timed consonants; kinds of consonant it cannot find reliably in real singing are left out and listed as not judged; "
         "the DiffSinger rows sing the same words and show what a 4-star take scores). pitch: typical distance of a held note from the written one, and notes within 50 cents. "
         "timing: average lateness of vowels against the beat (only where the take's place on the grid is known) and their spread. air: level above 4 kHz against the body below 1 kHz, dB (lower = duller, 'too soft'). "
@@ -791,17 +792,22 @@ def progress(J):
         key = os.path.relpath(f, ROOT) + "@" + hashlib.sha1(open(f, "rb").read()).hexdigest()[:8]; r = _row(J, f, res[f], name, "ref" if f in ref else "own")
         if f in ref: refr.append(r); continue
         new += [r] if key not in H else []; H[key] = r
-    json.dump(H, open(HIST, "w"), indent=1, sort_keys=True); ownr = sorted([r for r in H.values() if r.get("pver") == PVER], key=lambda r: (r["line"], r["t"])); refr.sort(key=lambda r: r["line"])
+    json.dump(H, open(HIST, "w"), indent=1, sort_keys=True); ownr = sorted([r for r in H.values() if r.get("pver", 0) >= PKEEP], key=lambda r: (r["line"], r["t"])); hm = lambda r: time.strftime("%m-%d %H:%M", time.localtime(r["t"])); refr.sort(key=lambda r: r["line"])
     rr = {k: np.percentile([res[f][k] for f in real if res[f].get(k) is not None], [5, 50, 95]) for k in ("air", "mud", "clear")}; head = []; wins = []
+    behind = []
     for ln in sorted({r["line"] for r in ownr if r["line"]}):
         g = [r for r in ownr if r["line"] == ln and better(r, r) is not None]
         if len(g) < 2: continue
-        ok, txt = better(g[-2], g[-1]); head.append(f"- {ln}: {g[-1]['name']} against the render before it ({g[-2]['name']}): {txt}. " + ("**Beats it on all three.**" if ok else "Does not beat it on all three.")); wins += [g[-1]] if ok else []
-    top = ("**A CHECKPOINT BEATS THE LAST ONE on words, word endings and mud: " + "; ".join(f"{r['name']} ({r['line']}, `{r['file']}`)" for r in wins) + ". That is a take for the person to hear.**") if wins else \
+        ok, txt = better(g[-2], g[-1]); rated = [r for r in g[:-1] if r.get("person")]; vr = better(rated[-1], g[-1]) if rated else None
+        head.append(f"- {ln}: {g[-1]['name']} ({hm(g[-1])[-5:]}) against the render before it ({g[-2]['name']}, {hm(g[-2])[-5:]}{', which the person gave %.0f' % g[-2]['person'] if g[-2].get('person') else ''}): {txt}. " + ("**Beats it on all three.**" if ok else "Does not beat it on all three.")
+                    + (f" Against the last one the person rated ({rated[-1]['name']}, {rated[-1]['person']:.0f} stars): {vr[1]}." if rated and rated[-1] is not g[-2] else ""))
+        wins += [g[-1]] if ok and (vr is None or vr[0]) else []; behind += [f"{ln} ({g[-1]['name']} against {rated[-1]['name']}, which the person gave {rated[-1]['person']:.0f})"] if vr and not vr[0] else []
+    top = ("**A RENDER BEATS THE ONE BEFORE IT on words, word endings and mud: " + "; ".join(f"{r['name']} ({r['line']}, sung {hm(r)[-5:]}, `{r['file']}`)" for r in wins) + ". That is a take for the person to hear.**") if wins else \
           "No render of the own model beats the one before it on words, word endings and mud together: nothing new for the person to hear yet."
+    top += (" Still behind a take the person has already rated on: " + "; ".join(behind) + ".") if behind else ""
     out = [f"## The own model, checkpoint by checkpoint (`judge.py progress`, {time.strftime('%Y-%m-%d %H:%M')})", "", top, "", *head, "", *TABLE]
-    for r in ownr + refr: out.append("| " + " | ".join([r["name"], str(r["step"] or ""), r["line"], *_cells(r)]) + " |")
-    out.append(f"| real singers ({len(real)} recordings): 5th to 95th percentile (middle) | | | | | | | " + " | ".join(f"{rr[k][0]:.0f} to {rr[k][2]:.0f} ({rr[k][1]:.0f})" for k in ("air", "mud", "clear")) + " | | | |")
+    for r in ownr + refr: out.append("| " + " | ".join([r["name"], hm(r) if r["cat"] == "own" else "", str(r["step"] or ""), r["line"], *_cells(r)]) + " |")
+    out.append(f"| real singers ({len(real)} recordings): 5th to 95th percentile (middle) | | | | | | | | " + " | ".join(f"{rr[k][0]:.0f} to {rr[k][2]:.0f} ({rr[k][1]:.0f})" for k in ("air", "mud", "clear")) + " | | | |")
     out += ["", READ, "", coda_says(C) if C else "word endings are not measured: the classifier is missing and there is no timed singing to teach it on.", ""]
     for r in ownr + refr:
         d = r["d"]; twin = next((q["d"] for q in refr if q["line"] == r["line"]), None) if r["cat"] == "own" else None
