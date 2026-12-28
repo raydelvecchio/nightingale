@@ -29,6 +29,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NAMES = "C C# D D# E F F# G G# A A# B".split()
 SEM = dict(C=0, D=2, E=4, F=5, G=7, A=9, B=11)
 SHORT = .15  # seconds: a syllable shorter than this is hard to sing as a word
+MATCHBAR = 2.  # the data agent's bar for "these sounds belong to these words" (its `match`): under it a clip is not studied
 WORDTOP = 69  # A4. Lines that held notes above it lost their words on the own model: 7 of 9 takes under 72% (two sopranos, 28 Dec), against 100% on the two takes that stayed under it
 
 
@@ -1402,24 +1403,37 @@ def say(text, who="", song_path=None, bar=None, bpm=None, key=None, bars=2, feel
 def study(path=None, quiet=False):
     """Learn how the listener's own records place sung syllables, as counts only: where in the beat and the bar they start, how far apart, how far from the grid, which scale steps and
     moves between notes they use against each track's key, how phrases run, repeat and answer. No line of any record is kept, and no word: a singer's melody and words are theirs.
-    Every clip counts by how sure it is: half when its labels come from an aligner under its bar; nothing on the grid from a clip whose tempo is unsure; nothing on where in the beat
+    Every clip counts by how sure it is: not at all when its sounds fit its words too loosely (`match` under 2); half when its labels come from an aligner under its bar; half to double
+    by how sure the aligner was of this clip against the middle clip (`sure`); its notes against the key by how sure the key is (`key_sure`); nothing on the grid from a clip whose tempo is unsure; nothing on where in the beat
     syllables start unless the clip's own syllables sit clearly on a 16th grid (a 1 in 20 chance by accident), and then that clip's own lean is taken out first; nothing on bar position
     from a clip whose bar line is unsure. Safe to run again as the file grows; appends one line to research/voice/LOG.md each time."""
     import json, numpy as np, time
     path = path or LABELS
     if not os.path.exists(path) or not os.path.getsize(path): raise ValueError(f"no labels yet in {rel(path)}: the data agent writes one line per separated clip there")
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import phones
-    phones.say("the"); D = phones._d; R = []; nlines = 0; cnt = dict(grid=0, bar=0, notes=0, moves=0, repeats=0)
+    phones.say("the"); D = phones._d; R = []; nlines = 0; cnt = dict(grid=0, bar=0, notes=0, moves=0, repeats=0); loose = 0
     for raw in open(path):
         nlines += bool(raw.strip())
-        try: J = json.loads(raw); good = float(J["bpm"]) > 0 and len(J["syllables"]) >= 2 and all(len(s) >= 4 and float(s[1]) >= float(s[0]) for s in J["syllables"])
+        try: J = json.loads(raw); good = float(J["bpm"]) > 0 and len(J["syllables"]) >= 2 and all(len(s) >= 4 and float(s[1]) >= float(s[0]) for s in J["syllables"]); fit = float(J["match"]) if J.get("match") is not None else None
         except Exception: continue  # a line still being written, or one this study cannot read
-        if good: R.append(J)
+        if good and fit is not None and fit < MATCHBAR: loose += 1  # its sounds fit its words too loosely: the words may be another line's
+        elif good: R.append(J)
     if not R: raise ValueError(f"{rel(path)} holds no clip with a tempo and syllables")
+    sure_ = sorted(float(J["sure"]) for J in R if isinstance(J.get("sure"), (int, float)) and J["sure"] > 0); med = sure_[len(sure_) // 2] if sure_ else None; back = [0, 0]; byid = {J.get("id"): J for J in R if J.get("id")}
+    for J in R:  # a line that comes back later in its track (the data agent names the earlier clip): does it come back on the same notes?
+        A = byid.get(J.get("repeats")) if J.get("repeats") else None
+        if not A: continue
+        a_ = [int(round(s[3])) for s in A["syllables"] if s[3]]; b_ = [int(round(s[3])) for s in J["syllables"] if s[3]]
+        if min(len(a_), len(b_)) < 3: continue
+        Lc = [[0] * (len(b_) + 1) for _ in range(len(a_) + 1)]
+        for i, u_ in enumerate(a_):
+            for j, v_ in enumerate(b_): Lc[i + 1][j + 1] = Lc[i][j] + 1 if u_ == v_ else max(Lc[i][j + 1], Lc[i + 1][j])
+        back[1] += 1; back[0] += 2 * Lc[-1][-1] / (len(a_) + len(b_)) >= .8
     beat4 = np.zeros(4); pos = np.zeros(16); ioi = {}; st4 = dict(strong=np.zeros(4), weak=np.zeros(4)); steps = dict(minor=np.zeros(12), major=np.zeros(12)); leaps = {}; cont = dict(fall=0., rise=0., level=0.); rep = dict(same=0., part=0., new=0.)
     same_notes = [0., 0.]; psyl = []; pbeats = []; secs = 0.; nT = nB = nG = 0; Z = []; cnt.update(space=0); start16 = np.zeros(16); last16 = np.zeros(16); ioi_s = dict(strong={}, weak={}); fill = []; cnt.update(starts=0)
     for J in R:
-        S = J["syllables"]; bpm = float(J["bpm"]); sp = 15 / bpm; t0 = float(J.get("first_bar") or 0); w = 1. if J.get("labels_ok") else .5; T_ = J.get("tempo_sure", "high") == "high"
+        S = J["syllables"]; bpm = float(J["bpm"]); sp = 15 / bpm; t0 = float(J.get("first_bar") or 0); w = (1. if J.get("labels_ok") else .5) * (min(2., max(.5, float(J["sure"]) / med)) if med and isinstance(J.get("sure"), (int, float)) else 1.); T_ = J.get("tempo_sure", "high") == "high"
+        wk = w * (min(1., max(0., float(J["key_sure"]))) if isinstance(J.get("key_sure"), (int, float)) else .7)  # a note against the key also counts by how sure the key is
         secs += float(S[-1][1]) - float(S[0][0]); words = [re.sub(r"[^a-z']", "", str(x).lower()) for x in (J.get("words") or [])]; k, md = tonic(J["key"]) if J.get("key") else (None, None)
         p = np.array([(float(s[0]) - t0) / sp for s in S]); z = np.exp(2j * np.pi * (p - np.round(p))).mean(); G_ = bool(T_ and len(S) * abs(z) ** 2 > 3); lean = float(np.angle(z) / (2 * np.pi)) if G_ else 0.  # does this clip sit on a grid at all?
         B_ = G_ and J.get("bar_sure", "high") == "high"; nT += T_; nG += G_; nB += B_; q = [int(round(x - lean)) for x in p]; wi = [s[4] if len(s) > 4 and s[4] is not None and s[4] < len(words) else None for s in S]; stress = [None] * len(S); i = 0
@@ -1451,22 +1465,22 @@ def study(path=None, quiet=False):
                     if stress[i - 1]: ioi_s[stress[i - 1]][x] = ioi_s[stress[i - 1]].get(x, 0) + w
             if near_ and float(s[0]) - float(S[i - 1][0]) > .03: fill.append(min(1., (float(S[i - 1][1]) - float(S[i - 1][0])) / (float(s[0]) - float(S[i - 1][0]))))
             if B_: pos[q[i] % 16] += w; cnt["bar"] += 1
-            if s[3] and k is not None: steps[md][int(round(s[3] - k)) % 12] += w; cnt["notes"] += 1
+            if s[3] and k is not None: steps[md][int(round(s[3] - k)) % 12] += wk; cnt["notes"] += 1
             if near_ and s[3] and S[i - 1][3]: cnt["moves"] += 1; x = int(max(-12, min(12, round(s[3] - S[i - 1][3])))); leaps[x] = leaps.get(x, 0) + w
         if G_: Z.append(lean * sp * 1000)
     norm = lambda v: [round(float(x), 4) for x in np.asarray(v) / max(1e-9, float(np.sum(v)))]; share = lambda d: {str(k): round(v / max(1e-9, sum(d.values())), 4) for k, v in sorted(d.items())}; feel = None
     ok_ = sum(bool(J.get("labels_ok")) for J in R)
     if len(Z) >= 10:  # how far from the 16th grid the vowels open: each clear clip's own lean, the middle clip and the middle half of the clips
         lo_, mid_, hi_ = np.percentile(Z, [25, 50, 75]); feel = dict(ms=round(float(mid_), 1), lo=round(float(lo_), 1), hi=round(float(hi_), 1), clips=len(Z), sure=bool(hi_ - lo_ < 20 and ok_ >= .5 * len(R)))
-    T = dict(version=3, read=len(R), lines=nlines, counted=cnt, made=time.strftime("%m-%d %H:%M"), minutes=round(secs / 60, 1), used=dict(all=len(R), tempo=int(nT), grid=int(nG), bar=int(nB), labels_ok=ok_), beat4=norm(beat4) if beat4.sum() else [.25] * 4,
+    T = dict(version=3, read=len(R), lines=nlines, counted=cnt, made=time.strftime("%m-%d %H:%M"), minutes=round(secs / 60, 1), used=dict(all=len(R), tempo=int(nT), grid=int(nG), bar=int(nB), labels_ok=ok_, loose=loose, weighed=bool(med)), beat4=norm(beat4) if beat4.sum() else [.25] * 4,
              pos=norm(pos) if pos.sum() else None, ioi=share(ioi) if ioi else {"2": 1.}, stress4={k: norm(v) for k, v in st4.items()} if min(v.sum() for v in st4.values()) >= 50 else None,
              steps={m_: norm(v) if v.sum() else [1 / 12] * 12 for m_, v in steps.items()}, leaps=share(leaps) if leaps else {"0": 1.}, contour={k: round(v / max(1e-9, sum(cont.values())), 3) for k, v in cont.items()},
-             repeat=dict({k: round(v / max(1e-9, sum(rep.values())), 3) for k, v in rep.items()}, same_notes=round(same_notes[0] / same_notes[1], 3) if same_notes[1] else 0., counted=len(psyl), pairs=cnt["repeats"]),
+             repeat=dict({k: round(v / max(1e-9, sum(rep.values())), 3) for k, v in rep.items()}, same_notes=round(same_notes[0] / same_notes[1], 3) if same_notes[1] else 0., counted=len(psyl), pairs=cnt["repeats"], back=dict(pairs=int(back[1]), same_notes=round(back[0] / back[1], 3) if back[1] else 0.)),
              start16=norm(start16) if cnt["starts"] >= 100 else None, last16=norm(last16) if cnt["starts"] >= 100 else None, ioi_stress={k: share(v) for k, v in ioi_s.items()} if min(sum(v.values()) for v in ioi_s.values()) >= 100 else None,
              fill=round(float(np.median(fill)), 2) if fill else None, phrase_syllables=float(np.median(psyl)) if psyl else None, phrase_beats=round(float(np.median(pbeats)), 1) if pbeats else None, feel=feel)
     os.makedirs(os.path.dirname(HABITS), exist_ok=True); json.dump(T, open(HABITS, "w")); u = T["used"]; b4 = T["beat4"]; lp = T["leaps"]; g = lambda *ks: sum(lp.get(str(k), 0) for k in ks); top = lambda v: ", ".join(f"+{i} ({v[i]:.0%})" for i in sorted(range(12), key=lambda i: -v[i])[:5])
-    said = [f"studied {u['all']} clips, about {T['minutes']:.0f} minutes of singing: counts only, kept in {rel(HABITS)}" + (f" ({nlines - len(R)} line{'s' * (nlines - len(R) != 1)} of the file could not be used: no tempo, under 2 syllables, or unreadable)" if nlines > len(R) else ""),
-            f"  rests on  tempo sure in {u['tempo']} of {u['all']} clips (spacing uses those: {cnt['space']:,} pairs of syllables); {u['grid']} of them sit clearly on their own 16th grid ({cnt['grid']:,} syllables: where in the beat uses only those); bar line also sure in {u['bar']} ({cnt['bar']:,} syllables: where in the bar uses only those); notes against the key use all {u['all']} ({cnt['notes']:,} notes, {cnt['moves']:,} moves); labels that passed the aligner's bar: {u['labels_ok']} clips (the others count half)",
+    said = [f"studied {u['all']} clips, about {T['minutes']:.0f} minutes of singing: counts only, kept in {rel(HABITS)}" + (f" ({loose} left out because their sounds fit their words too loosely" + (f", {nlines - len(R) - loose} more could not be used: no tempo, under 2 syllables, or unreadable)" if nlines - len(R) - loose else ")") if loose else f" ({nlines - len(R)} line{'s' * (nlines - len(R) != 1)} of the file could not be used: no tempo, under 2 syllables, or unreadable)" if nlines > len(R) else ""),
+            f"  rests on  tempo sure in {u['tempo']} of {u['all']} clips (spacing uses those: {cnt['space']:,} pairs of syllables); {u['grid']} of them sit clearly on their own 16th grid ({cnt['grid']:,} syllables: where in the beat uses only those); bar line also sure in {u['bar']} ({cnt['bar']:,} syllables: where in the bar uses only those); notes against the key use all {u['all']} ({cnt['notes']:,} notes, {cnt['moves']:,} moves); labels that passed the aligner's bar: {u['labels_ok']} clips (the others count half)" + ("; each clip also counts by how sure the aligner was of it (half to double, against the middle clip), and its notes by how sure its key is" if med else ""),
             f"  starts    on the beat {b4[0]:.0%}, on the 8th between {b4[2]:.0%}, on the 16ths {b4[1] + b4[3]:.0%}" + (f"; stressed syllables on the beat {T['stress4']['strong'][0]:.0%}, weak ones {T['stress4']['weak'][0]:.0%}" if T["stress4"] else "") + (f"; beats 1 to 4 of the bar take {', '.join(f'{sum(T['pos'][4 * i:4 * i + 4]):.0%}' for i in range(4))}" if T["pos"] else ""),
             "  spacing   " + ", ".join(f"{k} 16th{'s' * (k != '1')} {v:.0%}" for k, v in sorted(T["ioi"].items(), key=lambda kv: -kv[1])[:5]) + (f"; the next syllable comes a 16th after a stressed one {T['ioi_stress']['strong'].get('1', 0):.0%} of the time, after a weak one {T['ioi_stress']['weak'].get('1', 0):.0%}" if T["ioi_stress"] else "")
             + (f"; a syllable sounds for {T['fill']:.0%} of the space to the next one in the middle case" if T["fill"] else ""),
@@ -1474,7 +1488,7 @@ def study(path=None, quiet=False):
             f"  notes     semitones above the key note, most used: minor keys {top(T['steps']['minor'])}; major keys {top(T['steps']['major'])}",
             (f"  phrases   {T['phrase_syllables']:.0f} syllables over {T['phrase_beats']} beats in the middle case; they end lower than they start {T['contour']['fall']:.0%}, higher {T['contour']['rise']:.0%}, level {T['contour']['level']:.0%}"
              + (f"; of {cnt['starts']} with a sure bar line, {T['start16'][0]:.0%} start on beat 1, {sum(T['start16'][4::4]):.0%} on beat 2, 3 or 4, {sum(T['start16'][2::4]):.0%} on an 8th between, {sum(T['start16'][1::2]):.0%} on a 16th (by chance 6, 19, 25, 50%)" if T["start16"] else "")) if psyl else "  phrases   none long enough to count",
-            f"  repeats   of {T['repeat']['counted']} phrases: the next one has the same words {T['repeat']['same']:.0%}, half or more of them {T['repeat']['part']:.0%}, new words {T['repeat']['new']:.0%}; a repeated line keeps its notes {T['repeat']['same_notes']:.0%} of the time ({cnt['repeats']} repeated lines" + ("" if cnt["repeats"] >= 30 else ": too few to use") + ")",
+            f"  repeats   of {T['repeat']['counted']} phrases: the next one has the same words {T['repeat']['same']:.0%}, half or more of them {T['repeat']['part']:.0%}, new words {T['repeat']['new']:.0%}; a repeated line keeps its notes {T['repeat']['same_notes']:.0%} of the time ({cnt['repeats']} repeated lines" + ("" if cnt["repeats"] >= 30 else ": too few to use") + ")" + (f"; a line that comes back later in its track comes back on the same notes {T['repeat']['back']['same_notes']:.0%} of the time ({back[1]} such lines)" if back[1] >= 10 else ""),
             (f"  feel      in the {feel['clips']} clips that sit clearly on their grid, vowels open {abs(feel['ms']):.0f} ms {'behind' if feel['ms'] > 0 else 'ahead of'} the 16th in the middle clip, and anywhere from {feel['lo']:+.0f} to {feel['hi']:+.0f} ms in the middle half of them"
              + ("" if feel["sure"] else ": not used. " + ("The clips do not agree on one feel" if feel["hi"] - feel["lo"] >= 20 else "") + ("; and m" if feel["hi"] - feel["lo"] >= 20 and ok_ < .5 * len(R) else "M" if ok_ < .5 * len(R) else "") + ("ost labels come from an aligner that did not pass its own test, which can mark every vowel a little late or early" if ok_ < .5 * len(R) else ""))) if feel else "  feel      too few clips sit clearly on a grid to say"]
     print(said[0] if quiet else "\n".join(said))

@@ -1,6 +1,6 @@
 # Steering sung vocals (`tools/steer.py`)
 
-Running notes. A fresh agent can continue from this file alone. Last update: 2026-12-28 05:10.
+Running notes. A fresh agent can continue from this file alone. Last update: 2026-12-28 05:20.
 
 ## Ask in words, get a sung line (`steer.py say`)
 
@@ -46,6 +46,9 @@ What it does, in order:
 
 How sure a clip is decides what it may shape:
 
+- `match` under 2 (the data agent's number for "these sounds belong to these words", on every line since 03:33): the clip is not studied. At 05:16 that left out 57 of 805.
+- `sure` (how sure the aligner was of this clip): the clip counts half to double, against the middle clip of the file.
+- `key_sure`: a clip's notes against its key count by it (0 to 1).
 - `labels_ok` false (the aligner had not passed its own test): the clip counts half. Tonight that is every clip, so it changes nothing yet; clips labelled again by an aligner that passed will count double by themselves.
 - `tempo_sure` low: nothing that needs the grid.
 - Where in the beat syllables start also needs the clip's own syllables to sit clearly on a 16th grid (so clearly that chance would do it 1 time in 20), and each such clip's own lean is taken out before its syllables are put on the grid. This test is the study's own. By the labels only about a quarter of the clips with a sure tempo pass it; in the others the starts are spread almost evenly between the 16ths, which would only pull the counts toward chance (with every sure-tempo clip counted, 33% of syllables fell on the 16ths; with the clear ones, 20%).
@@ -73,6 +76,10 @@ The run of 03:15 (344 clips, about 39 minutes) says the same with more behind it
 
 The lean from the grid was 6 ms behind in the middle clip, from 10 ms ahead to 20 ms behind in the middle half: still no one feel.
 
+The run of 05:16 (805 lines in the file, 733 clips studied, about 84 minutes; the first with the three weights above). Tempo sure in 520 clips (8,441 pairs for spacing); 139 clearly on a grid (3,415 syllables); bar line also sure in 117 (2,855 syllables); 13,366 notes, 11,563 moves; labels that passed the aligner's test: 0. With surer clips counting more the pattern is clearer: stressed syllables on the beat 55% (49% unweighed at 04:41), weak ones 26% (30%); on the beat 43%, the 8th 35%, the 16ths 22%. Of 215 phrases with a sure bar line 34% start on beat 1, 20% on beat 2, 3 or 4, 35% on an 8th, 11% on a 16th. New, from the data agent's `repeats` (the earlier clip of the same track with the same words): a line that comes back later in its track comes back on the same notes 41% of the time (69 such lines); a line repeated at once keeps its notes 27% of the time (70 lines). Both are printed; the writer reads only the second, and its answer stays a varied repeat. The three lines written for the listener's sentence are note for note the same with this table as with the one before.
+
+The run of 04:41 (652 clips, about 74 minutes; the table the morning's examples were written with): 462 with a sure tempo, 111 clearly on a grid (2,628 syllables), bar line also sure in 101; on the beat 41%, the 8th 35%, the 16ths 24%; stressed on the beat 49%, weak ones 30%.
+
 The run of 04:08 (560 clips, about 64 minutes; it ran by itself inside a `say`). Tempo sure in 403 clips (6,332 pairs of syllables for spacing); 106 sit clearly on a grid (2,524 syllables); bar line also sure in 96 (2,298 syllables); 10,113 notes and 8,727 moves; labels that passed the aligner's test: still 0 clips. The counts hold: on the beat 41%, the 8th 35%, the 16ths 24%; stressed syllables on the beat 49%, weak ones 29%; beats 1 to 4 take 23, 26, 27, 24%; moves same note 28%, a step 48%, a third 15%, wider 9%; minor keys +0 17%, +3 15%, +5 12%, +7 10%, +10 10%. Of 174 phrases with a sure bar line 29% start on beat 1, 26% on beat 2, 3 or 4, 36% on an 8th between, 9% on a 16th (chance: 6, 19, 25, 50): the 8th has grown from 25% with more clips, so "a line starts on the bar or on a beat" is the records' habit only a little over half of the time. 77 repeated lines keep their notes 16% of the time. Lean 7 ms behind in the middle clip, 7 ms ahead to 23 ms behind in the middle half: still no one feel.
 
 Two checks on the labels themselves (numbers only, nothing kept):
@@ -82,7 +89,7 @@ Two checks on the labels themselves (numbers only, nothing kept):
 
 A caveat on the beat table: even in the clear clips the labels blur some starts onto the neighbouring 16th, so the true share of syllables on the 16ths is probably under the 20% counted. The writer uses the table as an order of preference (the beat, then the 8th, then the 16ths; stressed syllables on the beat more than weak ones), not as a mix to reproduce.
 
-### The morning's examples (28 Dec, 04:41 to 05:05; the pin of 04:22: acoustic step 30,000, performance step 30,000, depth 1, guidance 2)
+### The morning's examples (28 Dec, 04:41 to 05:13; the pin of 04:22: acoustic step 30,000, performance step 30,000, depth 1, guidance 2)
 
 Made with `say ... --takes 3 --sing` after `study` was run again (652 clips). Each is the best of three written lines, each sung once, by the stated rule (under 70% of the words left out; then words 50%, notes within 30 cents 30%, timing 20%). No take fell under 70%. Every file is the line and its answer, 4 bars, starting one bar before the line. Nobody has listened: these are measurements, not a judgement of how they sound.
 
@@ -92,11 +99,12 @@ Made with `say ... --takes 3 --sing` after `study` was run again (652 clips). Ea
 | `say_latina_no_accent/line2-v1-1.wav` | the same singer and the same written line, no accent | "a latina woman, no accent": the same sentence | 128 BPM, A minor | words 100%, 18 of 20 notes, vowels 3 ms behind, mean miss 8 ms, 20 of 20 timed |
 | `say_deep_man/line2-v1-1.wav` | the lowest man recorded singing English (usually 168 Hz), written under his usual pitch, sung around 150 Hz | "a deep man": the same sentence | 128 BPM, A minor | words 100%, 14 of 20 notes, vowels 1 ms ahead, mean miss 6 ms, 20 of 20 timed. All three takes kept 100% of the words |
 | `say_high_woman/line-v1-1.wav` | the highest woman recorded singing English (usually 369 Hz), at her usual pitch, brightness held at 0.5 | "a high, bright woman": turn it up and let the night take over | 124 BPM, F minor | words 100%, 17 of 20 notes (one, "night", a tone flat), vowels on the beat on average, mean miss 7 ms, 17 of 20 timed |
-| `say_soft_man/line-v1-1.wav` | the English tenor, soft and breathy | "a soft, breathy man": we don't stop till the morning light | 122 BPM, D minor | words 93%, 9 of 16 notes (the weak one: "till" a minor third flat the second time), vowels 2 ms ahead, mean miss 7 ms, 14 of 16 timed |
+| `say_low_woman/line2-v1-1.wav` | the second English alto (usually 281 Hz; the lowest woman recorded singing English), written under her usual pitch, sung around 232 Hz, with more air and a softer press | "a low, husky woman": we don't stop till the morning light | 122 BPM, D minor | words 100%, 13 of 16 notes, vowels 4 ms behind, mean miss 7 ms, 16 of 16 timed. Husky is approximated: the model has no rasp |
+| `say_soft_man/line-v1-1.wav` (the weakest: an extra) | the English tenor, soft and breathy | "a soft, breathy man": we don't stop till the morning light | 122 BPM, D minor | words 93%, 9 of 16 notes (the weak one: "till" a minor third flat the second time), vowels 2 ms ahead, mean miss 7 ms, 14 of 16 timed |
 
 `sounds/say_click/` holds each of these with a click on every beat, to hear where the grid is. The scores are `songs/say_*.txt`.
 
-What the five show: the description changes the singer (four different real singers), the height of the line (150 Hz to 370 Hz) and the tone; the tempo and key are the ones asked for; vowels open within 6 to 9 ms of the grid on average. What they do not show: an accent learned from people (the Spanish one is made by rule), and steady pitch on the soft tenor (9, 6 and 9 of 16 notes on his three takes; holding notes dead centre with `tune=1` did not change it: 9 of 16).
+What the six show: the description changes the singer (five different real singers), the height of the line (150 Hz to 370 Hz) and the tone; the tempo and key are the ones asked for; the vowels miss the grid by 6 to 9 ms on average. What they do not show: an accent learned from people (the Spanish one is made by rule), and steady pitch on the soft tenor (9, 6 and 9 of 16 notes on his three takes; holding notes dead centre with `tune=1` did not change it: 9 of 16).
 
 ### High voices, and the words number (28 Dec, 03:24 to 03:50)
 
@@ -183,7 +191,7 @@ Found on the way, and built in: with `tension` over 1.5 no word is understood (0
 - No accent is learned from people. "Latina" gives a Spanish singer's voice and, where the model in use can, a Spanish accent made by rule (said as such in the output); with a checkpoint that does not know her the output says `! cannot yet`. Whether the rule sounds like a Latina singer to a person is not known: nobody has listened. Whether a singer recorded in another language, or on vowels only, says English words well on this model is measured only by the `words` number of each take.
 - What is learned rests on little: 49 clips for where in the beat (241 in the file at the time), and every label comes from an aligner that had not passed its own test. Read the `rests on` line of each `study` run before trusting a table.
 - The first candidate is squarer than the records: it takes the most usual place for every syllable (100% on a beat or 8th, against their 80%). The second and third candidates differ; nothing aims at the records' own mix yet.
-- Not learned: timing feel (see above), how a hook comes back later in a track (each track gives one stretch), rests inside a line. Counted but not wired in: where in the bar a phrase starts, how much of its space a syllable fills.
+- Not learned: timing feel (see above), rests inside a line. Counted but not wired in: where in the bar a phrase starts, how much of its space a syllable fills, and whether a line that comes back later in a track keeps its notes (41% of 69 lines).
 - The ranking is a stated score and nobody has listened: it cannot tell which candidate a person prefers.
 - Tunes have no melisma (one note per syllable) and one answer shape.
 - Words the dictionary does not know (Spanish words, slang) stop the command with a request to spell their sounds in braces, one syllable per pair. The rhythm line prints a long word in pieces that do not always match its syllables ("E ve ry body"); the singing uses the dictionary's sounds, not that spelling.
@@ -296,7 +304,7 @@ Listening files saved to Downloads (own model only): "steer test - own model hoo
 
 1. Each time a better aligner has labelled the clips again: run `steer.py study` (or let `say` do it) and read its `rests on` and `feel` lines. When 200 clips or more sit clearly on a grid, sing the ten-line comparison again (`--rules` against the default, two take seeds each) and log it.
 2. Re-run `steer.py prove own --takes 2` at each new own-model checkpoint and update "For the own model".
-3. Wire in where phrases start in the bar (`start16` in the table; 101 phrases at 03:15) as part of the shape score, then sing the comparison again. And aim the first candidate at the records' mix of places instead of the most usual place for every syllable.
+3. Wire in where phrases start in the bar (`start16` in the table; 215 phrases at 05:16: an 8th between beats is as usual a start as beat 1) as part of the shape score, then sing the comparison again. And aim the first candidate at the records' mix of places instead of the most usual place for every syllable.
 4. `from`: fix the bar line on half-time tracks (use the kick and snare pattern, not only chord changes) and test on tracks from outside.
 5. Let `lock` re-sing a single stubborn syllable with another seed instead of moving it again.
 
@@ -306,6 +314,6 @@ The plan was a table of how many ms early or late real singers land, by place in
 
 ## Requests
 
-- Data agent: the labels arrived as asked (thank you). Three more things are asked in the `## Requests` section at the end of `research/voice/notes/data.md` (28 Dec, 02:37): each clip's own aligner sureness and key sureness on its line; the `id` of the earlier clip a clip repeats, once a track gives more than one stretch; and, for its aligner, what the timing ruler measured against the labels (9 ms, spread 27 ms). None of them blocks anything.
+- Data agent: everything asked for has arrived and is in use (thank you): `sure`, `match` and `key_sure` on every label line since 03:33 (the study weighs by them from 05:16) and `repeats` since 04:26 (counted, see the 05:16 run). Nothing open.
 - Own model agent: see "For the own model" (CH late by 17 to 28 ms; DH very short). New on 28 Dec, over 960 sung notes: the first note after a silence is the least accurate (62% within 30 cents, against 73 to 80% for the others), and the same score sung with another take seed moves by 2 notes in 14 on average and up to 6; the built-in `belt` voice gave 0% words on one line. Nothing else needed: `own.timeline` and `own.perform` already give what `prove` uses.
 - Coordinator: decide whether `models/steer/ear.npz` (about 1 MB of weights learned from a non-commercial singing set) may be committed. Until then a fresh checkout needs `steer.py learn` once, which needs that set in `TEMPORARY/`.
