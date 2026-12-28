@@ -1405,6 +1405,7 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
             c = dict(id=cid, src=src, origin=origin, track=key, region=ri, at=round(a + ca, 3), seconds=round(len(y) / SR, 3), tier=tier, why=why, chain=chain_name if kind == "track" else "acapella", engine=ENGINE if kind == "track" else None, checks=m, prod=pr,
                      text=" ".join(q[0] for q in cw), heard=cw, words_sure=round(wp, 3), lang=lang, lang_sure=round(lp_, 2), tuning_cents=round(tune * 100), f0=[int(round(q)) for q in fc], labels="none", made=time.strftime("%Y-%m-%d %H:%M"))
             y = y.copy(); k = int(.008 * SR); y[:k] *= np.linspace(0, 1, k); y[-k:] *= np.linspace(1, 0, k); save(f"{d}/c{n - 1:03d}.wav", y)  # kept whatever the tier, so the bars can be moved without separating again
+            c["room"], c["sung"] = room_of(c, y)
             if tier is not None:
                 label_clip(c, y, ctx); e = voiceprint(y)
                 if e is not None: np.save(f"{d}/c{n - 1:03d}.emb.npy", e)
@@ -1457,23 +1458,58 @@ def steer_lines(src):
     os.replace(f"{out}/{src}.jsonl.tmp", f"{out}/{src}.jsonl"); return n
 
 
-def room_of(c):
+def room_numbers(y, f0):
+    """How a clip rings, measured on the clip as it is handed over (after any cut-out repeats). y: mono 44.1 kHz; f0: its pitch, 100 values a second,
+    0 where nothing is sung. Returns (numbers, sung): tail_db = level 0.15-0.45 s after a phrase ends against the last 0.1 s of the phrase (median over
+    the phrase ends followed by 0.45 s without singing; tail_n of them); decay_s = seconds the sound after a phrase end would take to fall 60 dB at the
+    rate it falls over its first 30 dB (every gap of 0.12 s or more; decay_n of them); floor_db = the quietest twentieth of the clip against the
+    middle level of the singing (a dry voice falls to silence between words, a wet one does not); sung = [[start, end], ...] in seconds."""
+    y = np.asarray(y, "f8"); y = y.mean(1) if y.ndim > 1 else y; lv = frame_db(np.pad(y, (HOPC, HOPC)), HOPC, 2 * HOPC); n = min(len(lv), len(f0)); lv = lv[:n]; v = np.asarray(f0[:n], "f4") > 0
+    if v.sum() < 20: return {}, []
+    top = float(np.percentile(lv[v], 90)); lv = np.maximum(lv, top - 75.); v = v & (lv > top - 45)   # a pitch without sound (a repeat that was cut out) is not singing
+    if v.sum() < 20: return {}, []
+    ref = float(np.median(lv[v])); tails = []; decs = []; R = _runs(v); sung = []
+    for k, (a_, b_) in enumerate(R):
+        if sung and a_ / FPS - sung[-1][1] < .04: sung[-1][1] = round(b_ / FPS, 2)
+        else: sung.append([round(a_ / FPS, 2), round(b_ / FPS, 2)])
+        nxt = R[k + 1][0] if k + 1 < len(R) else n; g = nxt - b_
+        if b_ - a_ < 15 or g < 12: continue
+        if g >= 45: tails.append(float(np.mean(lv[b_ + 15:b_ + 45]) - np.mean(lv[b_ - 10:b_])))
+        q = lv[b_ + 1:min(b_ + 45, nxt)] - float(np.mean(lv[b_ - 10:b_])); low = np.flatnonzero(q < -30)
+        if len(low) and low[0] < 4: decs.append(-30. / ((low[0] + 1) / FPS))   # gone within 40 ms: the fall itself is the answer
+        else:
+            q = q[:low[0] + 1] if len(low) else q
+            if len(q) >= 4: decs.append(float(np.polyfit(np.arange(len(q)) / FPS, q, 1)[0]))
+    m = dict(floor_db=round(float(np.percentile(lv[3:-3], 5)) - ref, 1) if n > 20 else None, tail_db=round(float(np.median(tails)), 1) if tails else None, tail_n=len(tails), decay_n=len(decs))
+    sl = float(np.median(decs)) if decs else None; m["decay_s"] = None if sl is None else 9.9 if sl > -6.06 else round(60. / -sl, 2)
+    return m, sung
+
+
+def room_of(c, y=None):
     """What the own model needs to learn tone from a voice that is not dry, as numbers per clip: (room, sung).
-    room: tail_db (level 0.15-0.45 s after a phrase ends against the last 0.1 s of the phrase: how far under the voice its ring is; None when the clip has
-    no phrase end followed by 0.45 s without singing), decay_s (seconds to fall 60 dB at the rate the sound falls after a phrase; decay_from says whether
-    it was fitted or worked out from tail_db), band_db (band left under the voice while it sings, dB under the voice: the checker's estimate, which reads
-    about 14 dB lower than the truth on the truth test; None for a recording that came as voice only), band_gap_db (the same between phrases),
-    band_level_db (how loud the rest of the track was against the voice there), echo (None, or delay_s, drop_db per repeat, into_words: repeats run
-    under the next words, always: a delay that is on all the time, cut_s: seconds of free-standing repeats already cut out of the clip),
-    double: None (a doubled take or chorus is not measured yet). sung: [[start, end], ...] seconds of the clip with a sung pitch; all else is gap."""
-    m = c.get("checks") or {}; p = c.get("prod") or {}; f = np.asarray(c.get("f0") or [], "f4") > 0; tail = m.get("tail"); al = p.get("echo_always")
-    dec = m.get("decay_s") or (round(min(9.9, 18. / abs(tail)), 2) if tail is not None and tail < -1.8 else None); echo = None
+    room: tail_db, tail_n, decay_s, decay_n, floor_db (see room_numbers: measured on the clip itself; None where the clip gives nothing to measure),
+    band_db (band left under the voice while it sings, dB under the voice: the checker's estimate, which reads about 14 dB lower than the truth on the
+    truth test and too high when the voice carries reverb; None for a recording that came as voice only), band_gap_db (the same between phrases),
+    band_level_db (how loud the rest of the track was against the voice there), echo (None when no repeat was found, else delay_s, drop_db per repeat,
+    into_words: repeats run under the next words and are still in the clip, always: the delay never stops, cut_s: seconds of free-standing repeats
+    already cut out of the clip), double: None (a doubled take or a chorus effect is not measured yet).
+    sung: [[start, end], ...] seconds of the clip with a sung pitch; everything else is gap, consonant or breath."""
+    m = c.get("checks") or {}; p = c.get("prod") or {}; al = p.get("echo_always"); echo = None
+    r, sung = room_numbers(y, c.get("f0") or []) if y is not None else ({}, [])
     if p.get("echo_s") or p.get("echo_next") or al: echo = dict(delay_s=p.get("echo_lag") or (al[0] if al else None), drop_db=p.get("echo_drop"), into_words=bool(p.get("echo_next")), always=bool(al), cut_s=p.get("echo_s", 0.))
-    runs = []
-    for a, b in _runs(f):
-        if runs and a / FPS - runs[-1][1] < .04: runs[-1][1] = round(b / FPS, 2)
-        else: runs.append([round(a / FPS, 2), round(b / FPS, 2)])
-    return dict(tail_db=tail, decay_s=dec, decay_from="fit" if m.get("decay_s") else "tail" if dec else None, band_db=m.get("leak"), band_gap_db=m.get("leak_gap"), band_level_db=m.get("rest_level"), echo=echo, double=None), runs
+    return dict(tail_db=r.get("tail_db"), tail_n=r.get("tail_n", 0), decay_s=r.get("decay_s"), decay_n=r.get("decay_n", 0), floor_db=r.get("floor_db"), band_db=m.get("leak"), band_gap_db=m.get("leak_gap"), band_level_db=m.get("rest_level"), echo=echo, double=None), sung
+
+
+def room_fill(src="library"):
+    """corpus.py room [SRC]: the room numbers for every staged clip that lacks them, and for its copy in the own model's folder."""
+    n = 0; dst = f"{ROOT}/TEMPORARY/own/data/house"
+    for js in sorted(glob.glob(f"{H}/{src}/*/c[0-9]*.json")):
+        c = jload(js); wav = js[:-5] + ".wav"
+        if not c or not c.get("tier") or (c.get("room") or {}).get("decay_n") is not None or not os.path.exists(wav): continue
+        c["room"], c["sung"] = room_of(c, read(wav)); jsave(js, c); n += 1
+        o = f"{dst}/{c.get('exported')}/{c['id']}.json"
+        if c.get("exported") and os.path.exists(o): j = jload(o); j["room"], j["sung"] = c["room"], c["sung"]; jsave(o, j)
+    log(f"room numbers written for {n} staged clips of {src}"); return n
 
 
 def _singer_id(c, d, S, bar):
@@ -1508,7 +1544,7 @@ def export(src="library", confirmed=None):
             if c.get(k) is not None: j[k] = c[k]
         if c.get("sex") in ("f", "m"): j["sex"] = "woman" if c["sex"] == "f" else "man"; j["sex_from"] = c.get("sex_from", "voiceprint")   # the source's word, or the voiceprint when it is clear (97% right on known voices)
         if c.get("accent") not in (None, "unknown", "not stated"): j["accent"] = c["accent"]   # only what a source states
-        j["room"], j["sung"] = room_of(c)
+        j["room"], j["sung"] = (c["room"], c["sung"]) if (c.get("room") or {}).get("decay_n") is not None else room_of(c, read(wav))
         subprocess.run(["cp", wav, o + ".wav"], check=True); jsave(o + ".json", j); c["exported"] = sg; jsave(js, c); n += 1
     jsave(f"{REC}/singers.json", S); return n
 
@@ -1789,6 +1825,7 @@ def main():
     elif a[0] == "mlxworker": mlx_worker(a[1], a[2])
     elif a[0] == "check": check_file(a[1], a[a.index("--mix") + 1] if "--mix" in a else None)
     elif a[0] == "scan": scan()
+    elif a[0] == "room": room_fill(a[1] if len(a) > 1 else "library")
     elif a[0] == "run" and "--rank" in a: look_ahead()
     elif a[0] == "run" and "--listen" in a: listen(a[a.index("--listen") + 1])
     elif a[0] == "run": run(once="--once" in a, limit=int(a[a.index("--limit") + 1]) if "--limit" in a else None)

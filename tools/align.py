@@ -324,10 +324,16 @@ def test(hold=None, n=250):
         import torch
         hold_s = torch.load(path, map_location="cpu").get("hold")
     else: hold_s = hold
-    C_ = [(f, s) for i, (f, s) in enumerate(clips()) if (hold_s and s == hold_s) or (not hold_s and i % 25 == 0 and not s.startswith("T-"))]; rng.shuffle(C_); E = []; EW = []; sure = []
-    for f, s in C_[:n]:
-        z = np.load(f); mel = z["mel"].astype("f4"); seq = z["seq"]; d = z["dur"].astype("f8"); st = np.concatenate([[0], np.cumsum(d)])[:-1]
-        import torch
+    import torch
+    A = list(enumerate(clips())); groups = [(f"a singer it never heard ({hold_s})", [(f, s) for i, (f, s) in A if s == hold_s])] if hold_s else [
+        ("held-out clips of singers it knows", [(f, s) for i, (f, s) in A if i % 25 == 0 and s.startswith("EN-")]),
+        ("twelve singers it never heard (NUS-48E, sounds timed by hand)", [(f, s) for i, (f, s) in A if s.startswith("NUS-")])]
+    for who, C_ in groups:
+      rng.shuffle(C_); E = []; sure = []
+      for f, s in C_[:n]:
+        z = np.load(f); mel = (z["mel"] if "mel" in z.files else np.load(f[:-4] + ".mel.npy") if os.path.exists(f[:-4] + ".mel.npy") else None); seq = z["seq"]; d = z["dur"].astype("f8"); st = np.concatenate([[0], np.cumsum(d)])[:-1]
+        if mel is None or seq.max() >= len(PH): continue
+        mel = mel.astype("f4")
         with torch.no_grad(): lp = torch.log_softmax(listener(path)(torch.from_numpy(norm(mel))[None])[0], -1).numpy()
         # the true order of sounds is given, as it is when words are known; gaps (SP, AP) are optional states
         sq = []; op = []; idx = []
@@ -340,8 +346,7 @@ def test(hold=None, n=250):
         if len(lp) < len(sq): continue
         al, sc = viterbi(lp, sq, op); pred = [(PH[seq[j]], al[k][0] / FPS) for k, j in enumerate(idx) if j >= 0]; true = [(PH[seq[j]], st[j]) for j in idx if j >= 0]
         E += _errs(pred, true); sure.append(np.exp(sc))
-    who = f"a singer it never heard ({hold_s})" if hold_s else "held-out clips of singers it knows"
-    R["clean"] = _report(f"clean studio singing, {who}:", E)
+      if E: R["clean" if not R else who] = _report(f"clean studio singing, {who}:", E)
     # after a real separation: the truth test's voices are GTSinger clips, mixed into a band and pulled out again
     T = f"{ROOT}/TEMPORARY/corpus/truth"; S = json.load(open(f"{T}/set.json")) if os.path.exists(f"{T}/set.json") else []
     import soundfile as sf

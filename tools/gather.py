@@ -2178,6 +2178,35 @@ MILESTONES = [
 ]
 
 
+def steady_rate(src):
+    """(bytes a second, how it is known). A run that has gone ten minutes is measured from its own
+    byte count; a younger run uses the last such measurement (kept in data-record/rates.json),
+    so a restart does not swing the forecast; a source that never ran uses an assumed rate."""
+    path = os.path.join(REC, 'rates.json')
+    try:
+        with open(path) as f:
+            kept = json.load(f)
+    except (OSError, ValueError):
+        kept = {}
+    try:
+        with open(os.path.join(REC, 'progress-%s.json' % src)) as f:
+            d = json.load(f)
+        t0, t1 = [time.mktime(time.strptime(d[k], '%Y-%m-%dT%H:%M:%S')) for k in ('started', 'updated')]
+        if t1 - t0 >= 600 and d.get('bytes_this_run', 0) > 20e6 and (time.time() - t1 < 120 or 'finished' in (d.get('note') or '') or 'stop' in (d.get('note') or '')):
+            kept[src] = [d['bytes_this_run'] / (t1 - t0), time.strftime('%m-%d %H:%M', time.localtime(t1))]
+            with open(path + '.tmp', 'w') as f:
+                json.dump(kept, f)
+            os.replace(path + '.tmp', path)
+    except (OSError, ValueError, KeyError):
+        pass
+    if src in kept:
+        return kept[src][0], '%.2f MB/s (measured %s)' % (kept[src][0] / 1e6, kept[src][1][-5:])
+    rate = recent_rate(src)
+    if rate:
+        return rate, '%.2f MB/s' % (rate / 1e6)
+    return ASSUMED_RATE.get(src, 0.2e6), '%.2f MB/s assumed' % (ASSUMED_RATE.get(src, 0.2e6) / 1e6)
+
+
 def forecast_lines():
     """What is left per lane and when it ends at the measured rate. Nothing is fetched."""
     class A:
@@ -2205,18 +2234,7 @@ def forecast_lines():
                 except (SourceDown, Permanent, OSError) as e:
                     out.append('| %s | %s | could not be listed: %s | | | | |' % (lane, src, str(e)[:60]))
                 listed[src] = parts
-            rate = recent_rate(src)
-            if not rate:
-                try:
-                    with open(os.path.join(REC, 'progress-%s.json' % src)) as f:
-                        d = json.load(f)
-                    age = [time.mktime(time.strptime(d[k], '%Y-%m-%dT%H:%M:%S')) for k in ('started', 'updated')]
-                    if time.time() - age[1] < 90 and age[1] - age[0] > 90 and d.get('bytes_this_run', 0) > 5e6:
-                        rate = d['bytes_this_run'] / (age[1] - age[0])
-                except (OSError, ValueError, KeyError):
-                    pass
-            how = '%.2f MB/s' % (rate / 1e6) if rate else '%.2f MB/s assumed' % (ASSUMED_RATE.get(src, 0.2e6) / 1e6)
-            rate = rate or ASSUMED_RATE.get(src, 0.2e6)
+            rate, how = steady_rate(src)
             for part, (files, size) in listed[src].items():
                 if (src, part) in shown or (only and only not in part):
                     continue
@@ -2231,8 +2249,8 @@ def forecast_lines():
                 out.append('| %s (%d) | %s | %s | %d | %.2f | %s | %s |' % (lane, conns, src, part, files, size / 1e9, how, when))
         last = max(last, t)
     out.append('| all lanes | | | | %.1f | | %s |' % (grand / 1e9, time.strftime('%m-%d %H:%M', time.localtime(last))))
-    head = ['Made %s by `python3 tools/gather.py forecast`; the job rewrites it every 15 minutes. Rate: the current run of each source, '
-            'from the times in the record; "assumed" where a source has not run yet. Times are this computer\'s clock.' % time.strftime('%m-%d %H:%M'), '',
+    head = ['Made %s by `python3 tools/gather.py forecast`; the job rewrites it every 15 minutes. Rate: bytes over time of a run '
+            'that has gone at least ten minutes; "assumed" where a source has not run yet. Times are this computer\'s clock.' % time.strftime('%m-%d %H:%M'), '',
             '| What is complete | When |', '| --- | --- |']
     for label, keys in MILESTONES:
         ts = [t for (src, part), t in done_by.items() if any(src == a and b in part for a, b in keys)]
