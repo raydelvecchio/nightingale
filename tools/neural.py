@@ -755,7 +755,7 @@ def serve(idle=20.):
 def fetch(name):
     """Bring a known voice to this computer from where its maker publishes it (KNOWN): one line says what is downloaded and how big it is, the download is checked against the size and SHA-256
     it was published with, and it is unpacked into models/svs/voices/NAME. `write` calls this for a known voice that is not here yet."""
-    import hashlib, shutil, subprocess, tarfile, time, zipfile
+    import glob, hashlib, shutil, subprocess, tarfile, time, zipfile
     if name not in KNOWN: raise ValueError(f"no known source for a voice called '{name}'. Known: {', '.join(KNOWN)}. Any other OpenUtau DiffSinger voice sings once it is unpacked into models/svs/voices/NAME/")
     who, url, size, sha, inner, page = KNOWN[name]; t0 = time.time(); todo = []
     if name not in banks(): todo.append((f"voices/{name}", url, size, sha, inner, page, f"the voice {name} ({who})"))
@@ -775,13 +775,21 @@ def fetch(name):
         with open(arc, "rb") as f:
             for part in iter(lambda: f.read(1 << 22), b""): h.update(part)
         if h.hexdigest() != sha: os.remove(arc); raise ValueError(f"{what}: the download is not the file that was published (its checksum differs), so it was thrown away. {hand}")
-        shutil.rmtree(tmp, ignore_errors=True); os.makedirs(tmp); safe = lambda n: not n.startswith(("/", "\\")) and ".." not in n.replace("\\", "/").split("/")
-        if zipfile.is_zipfile(arc):
-            with zipfile.ZipFile(arc) as z: z.extractall(tmp, [m for m in z.namelist() if safe(m) and (not inner or m.startswith(inner + "/"))])
-        else:
-            with tarfile.open(arc) as t: t.extractall(tmp, [m for m in t.getmembers() if safe(m.name) and (m.isfile() or m.isdir()) and (not inner or m.name.lstrip("./").startswith(inner + "/"))], filter="data")
+        safe = lambda n: not n.startswith(("/", "\\")) and ".." not in n.replace("\\", "/").split("/")
+        def unpack(a, d):
+            shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
+            if zipfile.is_zipfile(a):
+                with zipfile.ZipFile(a) as z: z.extractall(d, [m for m in z.namelist() if safe(m) and (not inner or m.startswith(inner + "/"))])
+            else:
+                with tarfile.open(a) as t: t.extractall(d, [m for m in t.getmembers() if safe(m.name) and (m.isfile() or m.isdir()) and (not inner or m.name.lstrip("./").startswith(inner + "/"))], filter="data")
+            return d
+        unpack(arc, tmp); got = os.path.join(tmp, inner) if inner else tmp; holds = lambda d: any(f in ("dsconfig.yaml", "vocoder.yaml") for _, _, fs in os.walk(d) for f in fs)
+        if not holds(got):  # a pack: the voice is one more archive inside it, beside plugins for other programs
+            inner = ""; got = next((d for d in (unpack(z, f"{tmp}.in") for z in sorted(glob.glob(f"{tmp}/**/*.zip", recursive=True))) if holds(d)), got)
+            for f in glob.glob(f"{tmp}/**/*", recursive=True) if got != tmp else []:  # the pack's own terms and credits stay with the voice
+                if os.path.isfile(f) and re.search(r"(?i)(terms|licen[sc]e|readme|credit).*\.(pdf|txt|md)$", os.path.basename(f)) and not os.path.exists(f"{got}/{os.path.basename(f)}"): shutil.copy(f, got)
         if os.path.isdir(to): os.rmdir(to)
-        os.replace(os.path.join(tmp, inner) if inner else tmp, to); shutil.rmtree(tmp, ignore_errors=True); os.remove(arc)
+        os.replace(got, to); shutil.rmtree(tmp, ignore_errors=True); shutil.rmtree(f"{tmp}.in", ignore_errors=True); os.remove(arc)
         if to.endswith(f"voices/{name}") and name in MEASURED and not os.path.exists(f"{to}/range.json"): json.dump(dict(low=MEASURED[name][0], high=MEASURED[name][1]), open(f"{to}/range.json", "w"))
     if name not in banks(): raise ValueError(f"{name} was unpacked into models/svs/voices/{name} but no voice was found in it")
     if todo: flat([name]); print(f"{name} is here ({time.time() - t0:.0f} s)", flush=True)

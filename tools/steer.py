@@ -1664,7 +1664,7 @@ def study(path=None, quiet=False):
 # A song holds a sung line as one statement:  sing NAME voice=VOICE [as=SINGER] [controls] | @BEAT word:NOTE:BEATS ... @BEAT ...
 # NAME is played like a recording, by a vox track through a pattern. Beat 0 is the step where the pattern puts NAME; beats are plain musical beats, and the song's swing and groove are
 # applied when the line is sung. Before a render, `sung` makes build/SONG/vox/NAME.wav for each statement and sings again only what changed.
-SUNGV = "1"  # raise it when the same statement would come out sounding different, and raise SUNG in the `nightingale` command file with it: that file decides, without starting Python, whether a render has anything to sing
+SUNGV = "2"  # raise it when the same statement would come out sounding different, and raise SUNG in the `nightingale` command file with it: that file decides, without starting Python, whether a render has anything to sing
 BARLEAD = 4  # beats of the sung file before beat 0: room for the breath and the consonants that open the line (the renderer plays them early)
 NVOICES = dict(azure=("woman", 50, 83, 64, 67), leona=("woman", 54, 71, 64, 67), tiger=("man", 46, 65, 57, 62), triton=("man", 46, 67, 57, 62), canary=("man", 45, 65, 55, 62), apollo=("man", 46, 63, 52, 59))
 # sex, lowest and highest comfortable note, the note a line sits best around, and the top of a hook unless high is asked for. From `neural.py range` (the same line sung at every height, then
@@ -1677,6 +1677,14 @@ NTONE = [("soft gentle quiet tender sweet", dict(tension=-.4, breath=2), ""), ("
          ("bright sharp young girlish boyish", dict(gender=-.3), "a smaller, brighter throat"), ("warm dark mellow smooth", dict(gender=.3), "a larger, darker throat"),
          ("vibrato operatic", dict(vib=1.5), ""), ("straight deadpan flat", dict(vib=.3, life=.5), ""), ("lively energetic excited hype", dict(life=1.3), ""), ("calm lazy relaxed chill", dict(life=.7), "")]  # air and press as tools/neural.py sets them for its airy and belted characters; no installed voice has a loudness control
 REVOICE = dict(f1="a woman", f3="a woman", m1="a man", m3="a man")  # real singers a line can be re-recorded as (as=NAME): trained singers of VocalSet, from the sung clip in singers/NAME.wav. The person rated the re-recording 5 with f1 and m1, 4 with f3 and m3
+EXPR = .3  # how much of the singer's own pitch style a line in a track keeps unless the line says expr=. At 1 (the singer's default) the tuning control centres each note's window, not its
+# vowel: on his sentence 5 of 20 vowels sat more than 50 cents from the written note (up to two semitones) and 28% of all vowel time, which is heard as the wrong key over a bass.
+# At 0.3: none beyond 50 cents, 3% of vowel time (research/voice/notes/revoice.md)
+CHAIN = "lead tone=auto,air:6"  # the vocal chain every sung line goes through unless it says dry=1 or chain=NAME: the booth's `lead` (rumble out, de-ess, level, tone toward a finished lead, a little
+# warmth, a plate and a quarter-note delay under the voice: the chain of the chanted hook he rated 4 in the house drop) with 6 dB of air from 10 kHz, because the singer's own top measures
+# 12 dB under a released lead's (-31 dB of the voice above 8 kHz, against -17 to -19)
+CHAINV = "1"  # raise it when tools/booth.py would make the same chain sound different: everything kept in build/chained is then made again
+LOWAS = 0  # the lowest note a line may have and still be re-recorded with as= (0: no limit known)
 RV = ["seed-big", 30, .7, 0]  # the re-recording exactly as rated: Seed-VC through its own sound stage, 30 steps, guidance 0.7, seed 0 (tools/skin.py)
 
 
@@ -1732,9 +1740,11 @@ def sunglines(song_path):
             if not bar_ or not w: raise ValueError("write it as: sing NAME voice=VOICE | @0 word:NOTE:BEATS ...")
             if not re.fullmatch(r"[A-Za-z]\w{0,23}", w[0]): raise ValueError(f"bad name '{w[0]}': a letter, then letters, numbers or _ (24 at most)")
             if any(a.count("=") != 1 for a in w[1:]): raise ValueError("settings are written key=value, before the |")
-            o = dict(a.split("=") for a in w[1:]); voice = o.pop("voice", ""); as_ = o.pop("as", None); seed = int(o.pop("seed", 1))
+            o = dict(a.split("=") for a in w[1:]); voice = o.pop("voice", ""); as_ = o.pop("as", None); seed = int(o.pop("seed", 1)); dry = o.pop("dry", "0"); chain = o.pop("chain", None)
+            if dry not in ("0", "1"): raise ValueError("dry=1 plays the line as it was sung, without the vocal chain; leave it out otherwise")
+            if chain is not None and not re.fullmatch(r"[a-z][a-z0-9-]*", chain): raise ValueError("chain= names one of the vocal booth's chains (lead, dry, hook-wide, double, harmony, adlib, radio, whisper, stadium, choir)")
             if voice.partition("/")[0] not in NVOICES and not os.path.isdir(f"{ROOT}/models/svs/voices/{voice.partition('/')[0] or '-'}"): raise ValueError(f"voice= is one of the neural singer's voices: {', '.join(NVOICES)}")
-            if set(o) - set(NCTL): raise ValueError(f"unknown setting {', '.join(sorted(set(o) - set(NCTL)))}. A sung line has: voice, as, seed, {', '.join(NCTL)}")
+            if set(o) - set(NCTL): raise ValueError(f"unknown setting {', '.join(sorted(set(o) - set(NCTL)))}. A sung line has: voice, as, seed, dry, chain, {', '.join(NCTL)}")
             for k, v in o.items(): k == "pitch" or float(v)
             if as_ and not os.path.exists(f"{ROOT}/singers/{as_}.wav"): raise ValueError(f"as={as_}: no such singer. A line can be re-recorded as {', '.join(REVOICE)}")
             cut = body.split("@"); ph = [("@" + p).split() for p in cut[1:]]
@@ -1742,15 +1752,61 @@ def sunglines(song_path):
             syl = [Score.read(float(p[0][1:]), p[1:]) for p in ph]
         except (ValueError, IndexError) as e: raise ValueError(f"{rel(song_path)} line {no}: {e}")
         if w[0] in {x["name"] for x in out}: raise ValueError(f"{rel(song_path)} line {no}: there are two sung lines called '{w[0]}'")
-        out.append(dict(name=w[0], voice=voice, as_=as_, seed=seed, ctl=o, phrases=[" ".join(p) for p in ph], syl=syl, no=no))
+        out.append(dict(name=w[0], voice=voice, as_=as_, seed=seed, ctl=o, phrases=[" ".join(p) for p in ph], syl=syl, no=no, dry=dry == "1", chain=chain, kind="sung"))
     return out
+
+
+def balance(path):
+    """A voice file's own balance while it sounds: how much of it lies above 8 kHz and at 2 to 8 kHz, in dB of the whole voice (measured as the reference leads were: research/voice/notes/revoice.md)."""
+    import numpy as np, soundfile as sf
+    from scipy.signal import welch
+    x, sr = sf.read(path, dtype="float32"); m = x.mean(1) if x.ndim > 1 else x; n = int(.05 * sr); k = len(m) // n; e = np.sqrt((m[:k * n].reshape(k, n) ** 2).mean(1) + 1e-20)
+    on = np.repeat(20 * np.log10(e) > 20 * np.log10(np.percentile(e, 99) + 1e-12) - 30, n); f, P = welch(m[:k * n][on], sr, nperseg=4096); tot = P[f > 70].sum() + 1e-20
+    return 10 * math.log10(P[f >= 8000].sum() / tot + 1e-20), 10 * math.log10(P[(f >= 2000) & (f < 8000)].sum() / tot + 1e-20)
+
+
+def chained(src, spec, bpm):
+    """A line through the vocal booth (tools/booth.py). The result is kept under build/chained/ by the sound that went in, the chain and the tempo, so an unchanged line never goes
+    through it twice. Returns (file, seconds it took, True when it was taken from what was kept)."""
+    import hashlib, json, time
+    key = hashlib.sha1(json.dumps([hashlib.sha1(open(src, "rb").read()).hexdigest(), spec, round(float(bpm), 3), CHAINV]).encode()).hexdigest(); keep = f"{ROOT}/build/chained/{key}.wav"
+    if os.path.exists(keep): return keep, 0., True
+    t0 = time.time(); sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import booth
+    try: y = booth.run(booth.load(src), spec, float(bpm))
+    except ValueError as e: raise ValueError(f"the vocal chain '{spec}': {e}")
+    os.makedirs(os.path.dirname(keep), exist_ok=True); booth.save(keep[:-4] + ".part.wav", y); os.replace(keep[:-4] + ".part.wav", keep); return keep, time.time() - t0, False
+
+
+GATE = f"{ROOT}/tools/ear.py"  # `ear.py gate FILE.wav [--song SONG.song --line NAME] [--kind sung|spoken] [--json]`: one `!` line per failed check in a listener's words, exit 1 when a proven check fails
+
+
+def gate(wav, song_path=None, name=None, kind="sung"):
+    """What the gate says about one file: [(check name, the `!` line's words)] for every proven check that failed ([] when it passes), or None when the gate is not there or could not
+    run (the line then goes on unchecked, quietly). The gate keeps its own results by the file's checksum, so asking again costs a process start and nothing else."""
+    import json, subprocess
+    if not hasattr(gate, "there"): gate.there = os.path.exists(GATE) and bool(re.search(r"""["']gate["']""", open(GATE).read())); gate.took = 0.
+    if not gate.there: return None
+    import time
+    t0 = time.time(); r = subprocess.run([sys.executable, GATE, "gate", wav] + (["--song", song_path, "--line", name] if song_path and name else []) + ["--kind", kind, "--json"], capture_output=True, text=True, cwd=ROOT); gate.took += time.time() - t0
+    if r.returncode not in (0, 1): return None
+    out = []
+    try:
+        d = json.loads(r.stdout); rows = d.get("fails", d.get("failed", d.get("checks", []))) if isinstance(d, dict) else d
+        for q in rows:
+            if isinstance(q, dict) and not q.get("ok", q.get("passed", False)) and q.get("proven", True): out.append((str(q.get("check") or q.get("name") or q.get("id") or "check"), str(q.get("says") or q.get("line") or q.get("text") or q.get("message") or "").lstrip("! ")))
+    except (ValueError, AttributeError, TypeError):
+        out = [("check", l[1:].strip()) for l in r.stdout.splitlines() if l.startswith("!")] if r.returncode == 1 else []
+    return out if r.returncode == 1 or out else []
 
 
 def sung(song_path, outdir, draft=False):
     """Before a render: OUTDIR/NAME.wav for every `sing` statement of the song. A line whose words, notes, settings, tempo, swing or groove changed since it was last sung is sung again
     (all such lines in one call of the neural singer); the others are left as they are. as=SINGER re-records the sung take in a real singer's voice; that result is kept under
-    build/revoiced/ by the sung sound, the singer and the settings, so it is never made twice. draft: a line still waiting for its re-recording plays as sung, and a line `draft NAME`
-    is printed, so the person hears something at once. Prints the seconds each step took."""
+    build/revoiced/ by the sung sound, the singer and the settings, so it is never made twice. Then the vocal chain (kept under build/chained/ the same way; dry=1 leaves it out).
+    Every step that makes sound is followed by the gate (tools/ear.py gate) when it is there; a line that fails it is tried again another way (another performance, the singer's own
+    voice in place of a re-recording, the chain without its room), twice at most, and what still fails is printed with `!` and a line `held NAME`, so nothing failing is played
+    unannounced. Every line's notes are read against the song under it and a clash is printed with `!` (see sour). draft: a line still waiting for its re-recording plays as sung, and a
+    line `draft NAME` is printed, so the person hears something at once. Prints the seconds each step took."""
     import hashlib, json, shutil, subprocess, time
     L = sunglines(song_path)
     if not L: return []
@@ -1759,21 +1815,21 @@ def sung(song_path, outdir, draft=False):
     warp = lambda x: (steptime(4 * x, bpm, sw, gr) - steptime(0, bpm, sw, gr)) / b
     sha = lambda *a: hashlib.sha1(json.dumps(a).encode()).hexdigest(); was = lambda f: open(f).read() if os.path.exists(f) else ""
     text = [" ".join(re.sub(r"(^|\s)#.*", "", l).split()) for l in open(song_path)]; last_ = lambda k: next((l for l in reversed(text) if l.startswith(k + " ")), "")
-    made = lambda no: "\n".join([SUNGV, text[no - 1], last_("bpm"), last_("swing"), last_("groove")])  # what NAME.txt holds beside a finished NAME.wav: the statement and the song's tempo, swing and groove, as text the command file can compare
-    for ln in L: ln["stamp"] = sha(SUNGV, ln["voice"], sorted(ln["ctl"].items()), ln["seed"], ln["phrases"], bpm, sw, gr)
-    stale = [ln for ln in L if not os.path.exists(f"{outdir}/{ln['name']}.sung.wav") or was(f"{outdir}/{ln['name']}.sung.txt") != ln["stamp"]]
-    if stale:
-        st = "sung_" + re.sub(r"[^A-Za-z0-9]+", "_", os.path.basename(os.path.dirname(os.path.abspath(outdir))) or setname(song_path)); sc = f"{outdir}/{st}.txt"  # named after the song's build folder, so an older version of a song being rendered for comparison sings into the same place
+    under_ = [l for l in text if l.startswith(("key ", "pattern ", "section "))]  # what a line is read against: a change here has its notes checked again, though nothing is sung again
+    made = lambda no: "\n".join([SUNGV, text[no - 1], last_("bpm"), last_("swing"), last_("groove")] + under_)  # what NAME.txt holds beside a finished NAME.wav, as text the command file can compare
+    st = "sung_" + re.sub(r"[^A-Za-z0-9]+", "_", os.path.basename(os.path.dirname(os.path.abspath(outdir))) or setname(song_path)); sc = f"{outdir}/{st}.txt"  # named after the song's build folder, so an older version of a song being rendered for comparison sings into the same place
+
+    def perform(todo, seeds=None):  # the lines of todo sung in one call of the singer: NAME.sung.wav for each
         rows = [f"# made by tools/steer.py from {rel(song_path)}: the sung lines that changed, as the singer reads them (one bar of lead, the song's swing and groove). Edit the song, not this file", f"bpm {num(bpm)}", f"key {G['key']}"]
-        for ln in stale:
+        for ln in todo:
             if (BARLEAD + warp(min(s[0]["edges"][0] for s in ln["syl"]))) * b < .7: raise ValueError(f"{rel(song_path)} line {ln['no']}: '{ln['name']}' starts too long before its bar for the singer to breathe in: start it later, or put it a bar earlier and add 4 to its beats")
-            c = dict(dict(tight=0), **ln["ctl"]); rows += [f"# neural b_{ln['name']} = {ln['voice']} gender=0 breath=0 tension=0", f"sound {ln['name']}", f"take body=b_{ln['name']} seed={ln['seed']}"]
+            c = dict(dict(tight=0, expr=EXPR), **ln["ctl"]); rows += [f"# neural b_{ln['name']} = {ln['voice']} gender=0 breath=0 tension=0", f"sound {ln['name']}", f"take body=b_{ln['name']} seed={(seeds or {}).get(ln['name'], ln['seed'])}"]
             for s in ln["syl"]:
                 s = copy.deepcopy(s)
                 for y in s: y["edges"] = [BARLEAD + warp(e) for e in y["edges"]]
                 rows.append(Score.text(dict(syl=s, note="")) + "  # " + " ".join(f"{k}={v}" for k, v in c.items()))
         open(sc, "w").write("\n".join(rows) + "\n"); t0 = time.time(); said = sing("neural", sc)
-        for ln in stale:
+        for ln in todo:
             x, sr = sf.read(f"{ROOT}/sounds/{st}/{ln['name']}-v1-1.wav", dtype="float32"); x = x.mean(1) if x.ndim > 1 else x
             sf.write(f"{outdir}/{ln['name']}.sung.wav", x, sr, subtype="PCM_24"); open(f"{outdir}/{ln['name']}.sung.txt", "w").write(ln["stamp"])
         shutil.rmtree(f"{ROOT}/sounds/{st}", ignore_errors=True)
@@ -1781,10 +1837,28 @@ def sung(song_path, outdir, draft=False):
             m = re.match(rf"{st}/(\w+): .*?([\d.]+) s to sing ([\d.]+) s; (.*)", l)
             if m: print(f"sung    {m[1]}: {m[3]} s of singing in {m[2]} s; {m[4]}")
             elif l.startswith("!"): print(l.replace(f"{st}/", ""))
-        print(f"sung    {len(stale)} line{'s' * (len(stale) != 1)} ({', '.join(ln['name'] for ln in stale)}) in {time.time() - t0:.1f} s, singer loaded once; {len(L) - len(stale)} played from what was already sung")
+        return time.time() - t0
+
+    def passes(ln, wav, what):  # the gate on one file; prints what fails, returns the failed checks ([] when it passes or when there is no gate)
+        f = gate(wav, song_path, ln["name"], ln["kind"])
+        for chk, says in f or []: print(f"! {ln['name']} ({what}): {says or chk}")
+        return f or []
+
+    for ln in L: ln["stamp"] = sha(SUNGV, ln["voice"], sorted(ln["ctl"].items()), ln["seed"], ln["phrases"], bpm, sw, gr)
+    stale = [ln for ln in L if not os.path.exists(f"{outdir}/{ln['name']}.sung.wav") or was(f"{outdir}/{ln['name']}.sung.txt") != ln["stamp"]]
+    if stale:
+        dt = perform(stale); print(f"sung    {len(stale)} line{'s' * (len(stale) != 1)} ({', '.join(ln['name'] for ln in stale)}) in {dt:.1f} s, singer loaded once; {len(L) - len(stale)} played from what was already sung")
+    held = []
     for ln in L:
         nm = ln["name"]; wav = f"{outdir}/{nm}.wav"; src = f"{outdir}/{nm}.sung.wav"; tag = made(ln["no"])
+        if ln["voice"].partition("/")[0] not in RATED and ln in stale: print(f"! {nm}: the person has not rated the voice {ln['voice'].partition('/')[0]} 4 or more: put a take on the auditions page before it goes in a track")
         if os.path.exists(wav) and was(f"{outdir}/{nm}.txt") == tag: continue
+        fresh = ln in stale or not os.path.exists(wav) or was(f"{outdir}/{nm}.txt").split("\n")[:5] != tag.split("\n")[:5]  # the sound has to be made again (and not only its notes read again)
+        if not fresh: open(f"{outdir}/{nm}.txt", "w").write(tag); continue
+        bad = passes(ln, src, "as sung") if ln in stale else []
+        for k in (1, 2):  # another performance of the same line, twice at most
+            if not bad: break
+            dt = perform([ln], {nm: ln["seed"] + 100 * k}); print(f"sung    {nm} again, as another performance of the same notes (seed {ln['seed'] + 100 * k}), in {dt:.1f} s"); bad = passes(ln, src, f"sung again, try {k}")
         if ln["as_"]:
             ref = f"{ROOT}/singers/{ln['as_']}.wav"; key = sha(hashlib.sha1(open(src, "rb").read()).hexdigest(), ln["as_"], os.path.getsize(ref), RV); keep = f"{ROOT}/build/revoiced/{key}.wav"
             if ln["as_"] not in REVOICE: print(f"! {nm}: the person has not rated a line re-recorded as {ln['as_']} yet: put it on the auditions page before it goes in a track")
@@ -1795,10 +1869,33 @@ def sung(song_path, outdir, draft=False):
                 if r.returncode or not os.path.exists(tmp): raise ValueError(f"'{nm}' could not be re-recorded as {ln['as_']}: {((r.stderr or r.stdout).strip().splitlines() or ['no message'])[-1]}")
                 os.replace(tmp, keep); print(f"voiced  {nm} as {ln['as_']} ({REVOICE.get(ln['as_'], 'a real singer')}, from a sung clip): {sf.info(src).duration:.1f} s of singing in {time.time() - t0:.1f} s; kept, so this line is not re-recorded again until it changes")
             else: print(f"voiced  {nm} as {ln['as_']}: taken from what was kept (0 s)")
-            if os.path.exists(keep): src = keep
-        x, sr = sf.read(src, dtype="float32"); x = x.mean(1) if x.ndim > 1 else x; n0 = len(sf.read(f"{outdir}/{nm}.sung.wav")[0]); x = np.pad(x, (0, max(0, n0 - len(x))))[:n0]
-        sf.write(wav, x, sr, subtype="PCM_16"); open(f"{outdir}/{nm}.lead", "w").write(str(int(round(BARLEAD * b * sr)))); open(f"{outdir}/{nm}.txt", "w").write("draft" if nm in pending else tag)
+            if os.path.exists(keep):
+                x, sr = sf.read(keep, dtype="float32"); x = x.mean(1) if x.ndim > 1 else x; n0 = sf.info(src).frames; rv = f"{outdir}/{nm}.as.wav"; sf.write(rv, np.pad(x, (0, max(0, n0 - len(x))))[:n0], sr, subtype="PCM_24"); low = lowfor(ln)
+                if low: print(f"! {nm}: {low}. It plays in the singer's own voice")
+                elif passes(ln, rv, f"re-recorded as {ln['as_']}"): print(f"! {nm}: the re-recording as {ln['as_']} failed the check above, so the line plays in the singer's own voice. Leave as= out, or try another singer")
+                else: src = rv
+        if not ln["dry"]:
+            spec = ln["chain"] or CHAIN; top0, pres0 = balance(src)
+            for k, sp in enumerate([spec, spec + " space=off"]):  # the chain; if the gate fails what it made, once more without its room
+                out, dt, kept = chained(src, sp, bpm); top1, pres1 = balance(out)
+                print(f"chain   {nm}: through the vocal chain ({'lead, with air' if sp == CHAIN else sp}) in {dt:.1f} s" + (", taken from what was kept" if kept else "") + f"; above 8 kHz {top0:+.0f} -> {top1:+.0f} dB of the voice (released leads: -17 to -19), 2-8 kHz {pres0:+.0f} -> {pres1:+.0f} (-9 to -11)")
+                f = passes(ln, out, "after the vocal chain" + (" without its room" if k else ""))
+                if not f: src = out; break
+                if k: print(f"! {nm}: the vocal chain's result failed the check above twice, so the line plays without the chain (as dry=1)"); bad = bad or []
+        if bad: held.append(nm)
+        x, sr = sf.read(src, dtype="float32", always_2d=True); n0 = sf.info(f"{outdir}/{nm}.sung.wav").frames; x = np.pad(x, ((0, max(0, n0 - len(x))), (0, 0)))
+        sf.write(wav, x if x.shape[1] > 1 and np.abs(x[:, 0] - x[:, 1]).max() > 1e-7 else x[:, 0], sr, subtype="PCM_24"); open(f"{outdir}/{nm}.lead", "w").write(str(int(round(BARLEAD * b * sr)))); open(f"{outdir}/{nm}.txt", "w").write("draft" if nm in pending else tag)
+    F = clashes(song_path)
+    for f in F: print(f"! {f['line']}: '{f['word']}' {f['says']}" + (f". {' or '.join(f['better'])} agrees there" if f["better"] else ""))
+    if F: print(f"! {len(F)} sung note{'s' * (len(F) != 1)} do{'es' * (len(F) == 1)} not agree with the track (the key): change them in the song, or let the tool do it: tools/steer.py check {rel(song_path)} --fix")
+    if getattr(gate, "took", 0): print(f"gate    every new sound checked in {gate.took:.1f} s")
+    for nm in held: print(f"held    {nm}: it still fails the check above after two more performances. Not ready for the person: say so before it is played")
     return pending
+
+
+def lowfor(ln):
+    """Why a line should not be re-recorded as the singer it names, or "": the re-recording reads the pitch of what it is given, and breaks on a man's line whose notes go under LOWAS."""
+    lo = min(m for s in ln["syl"] for y in s for m in y["midi"]); return f"the re-recording as {ln['as_']} is not used: the line goes down to {note(lo)}, and under {note(LOWAS)} the re-recording's pitch reading breaks (heard as cracking)" if lo < LOWAS else ""
 
 
 def placed(G, name):
