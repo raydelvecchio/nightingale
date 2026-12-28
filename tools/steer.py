@@ -1596,7 +1596,7 @@ def sung(song_path, outdir, draft=False):
     for ln in L: ln["stamp"] = sha(SUNGV, ln["voice"], sorted(ln["ctl"].items()), ln["seed"], ln["phrases"], bpm, sw, gr)
     stale = [ln for ln in L if not os.path.exists(f"{outdir}/{ln['name']}.sung.wav") or was(f"{outdir}/{ln['name']}.sung.txt") != ln["stamp"]]
     if stale:
-        st = "sung_" + re.sub(r"[^A-Za-z0-9]+", "_", setname(song_path)); sc = f"{outdir}/{st}.txt"
+        st = "sung_" + re.sub(r"[^A-Za-z0-9]+", "_", os.path.basename(os.path.dirname(os.path.abspath(outdir))) or setname(song_path)); sc = f"{outdir}/{st}.txt"  # named after the song's build folder, so an older version of a song being rendered for comparison sings into the same place
         rows = [f"# made by tools/steer.py from {rel(song_path)}: the sung lines that changed, as the singer reads them (one bar of lead, the song's swing and groove). Edit the song, not this file", f"bpm {num(bpm)}", f"key {G['key']}"]
         for ln in stale:
             if (BARLEAD + warp(min(s[0]["edges"][0] for s in ln["syl"]))) * b < .7: raise ValueError(f"{rel(song_path)} line {ln['no']}: '{ln['name']}' starts too long before its bar for the singer to breathe in: start it later, or put it a bar earlier and add 4 to its beats")

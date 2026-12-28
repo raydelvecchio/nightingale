@@ -56,7 +56,7 @@ if __name__ == "__main__" and sys.argv[1:2] == ["write"] and os.environ.get("NEU
 THREADS = int(os.environ.get("NEURAL_THREADS", 0))  # processor threads for every model; 0: each model's own number (EACH)
 EACH = dict(pitch=4, variance=4, acoustic=4, model=4)  # threads per model when NEURAL_THREADS does not say: with 4 a phrase takes half the time it takes with 2 and the samples are the same to the last bit; 6 gains 15% more and 8 nothing (research/voice/notes/fast.md)
 GPU = os.environ.get("NEURAL_GPU", "")  # the sound stage (vocoder) on the graphics chip through CoreML: "1" always, "0" never, unset: only in a singer that stays loaded (setting it up costs 2 s once, then it is 4 to 8 times faster; the samples differ 64 dB under the voice)
-WHO = "tools/neural.py"; NOGPU = set()
+WHO = "tools/neural.py"; NOGPU = set(); NOISY = {}
 for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "NUMBA_NUM_THREADS"): os.environ.setdefault(k, str(THREADS or 2))
 try:
     import onnxruntime as ort, yaml, numba  # noqa: F401
@@ -138,7 +138,7 @@ class Bank:
                 ort.set_seed(int(self.seed or 0) + 1)
                 for old in [x for x in self.sess if x[0] == p]: del self.sess[old]  # one copy of each model in memory
             o = ort.SessionOptions(); o.log_severity_level = 3; o.intra_op_num_threads = THREADS or EACH.get(key, 2); o.inter_op_num_threads = 1
-            gpu = key == "model" and GPU == "1" and p not in NOGPU and "CoreMLExecutionProvider" in ort.get_available_providers()
+            gpu = key == "model" and GPU == "1" and p not in NOGPU and not noisy(p) and "CoreMLExecutionProvider" in ort.get_available_providers()
             try: self.sess[k] = ort.InferenceSession(p, o, providers=[*([("CoreMLExecutionProvider", dict(ModelFormat="MLProgram", MLComputeUnits="ALL"))] if gpu else []), "CPUExecutionProvider"])
             except Exception:
                 if not gpu: raise
@@ -210,6 +210,22 @@ def cast(body, own=None):
 
 # ---------------------------------------------------------------- one phrase
 def frames(t, hop): return int(round(t / hop))
+
+
+def noisy(p):
+    """Does this model draw random numbers itself (the hiss inside some sound stages)? Then it must be loaded anew for every phrase, or the same phrase would not come out the same twice."""
+    import mmap
+    if p not in NOISY:
+        with open(p, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m: NOISY[p] = m.find(b"RandomNormal") >= 0 or m.find(b"RandomUniform") >= 0
+    return NOISY[p]
+
+
+def fresh(spec):
+    """Forget the random-number generators a voice's models carry from earlier phrases, so this phrase is sung exactly as a newly started singer would sing it. That is what lets a phrase be kept
+    under its stamp: the same words, notes, controls and seed give the same samples whatever was sung before, in this process or a loaded one."""
+    if reference(spec): return
+    b, _ = voice(spec); vd = next((d for d in (os.path.join(b.cfg["_dir"], str(b.cfg.get("vocoder", "dsvocoder"))), b.cfg["_dir"] + "/dsvocoder", f"{SVS}/vocoders/{b.cfg.get('vocoder')}") if os.path.exists(d + "/vocoder.yaml")), "-")
+    for k in [k for k in b.sess if k[1] is not None or (k[0].startswith(vd + "/") and noisy(k[0]))]: del b.sess[k]
 
 
 def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
@@ -482,6 +498,7 @@ def timed(syl, spec, seed, **c):
     """perform(), then listen: where did each vowel really start? With tight above 0 the phrase is sung again with what was heard taken out (twice at most), and the closest take is kept.
     Returns audio, lead and the ms each vowel is from where the score (plus push) put it."""
     n = len(syl); push = float(c.get("push", 0)) / 1000; tight = float(c.get("tight", CTL["tight"])); off = np.full(n, push); goal = [(y["t"] + push, y["d"], y["on"]) for y in syl]
+    fresh(spec)
     def take(o):
         x, lead = perform(moved(syl, o) if np.any(o) else syl, spec, seed, **c); e = starts(x, [(t + lead, d, on) for t, d, on in goal]); e[np.abs(e) > .07] = np.nan; return x, lead, e, getattr(perform, "last", None)
     def size(e): return np.sqrt(np.nanmean(e ** 2)) if np.isfinite(e).any() else 0.
