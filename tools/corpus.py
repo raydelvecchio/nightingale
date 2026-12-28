@@ -105,7 +105,8 @@ def mem(quiet=False):
     return tot
 
 
-SHARE = dict(main=1.5, rank=1.3, listen=2.0)   # GB each kind of job may hold before it starts itself afresh. With the two helpers (about 2 GB each) and two listeners: 10.8
+SHARE = dict(main=1.6, rank=2.0, listen=3.0)   # GB each kind of job may hold before it starts itself afresh. Measured 12-28 03:20, fresh: main 0.4 rising to 1.8 with the tracks it
+                                               # reads, first look 1.6, a listener 1.9 to 2.5 (the checker's spectrograms and the pitch model), separator helper 2.0 to 2.9, speech-to-text helper 1.8
 BORN = time.time(); _slim_n = [0]
 
 
@@ -134,15 +135,17 @@ def _guard(name, start, floor, room):
     f = open(f"{REC}/corpus-experiment.lock", "w")
     try: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError: log(f"{name}: another experiment is running; waiting for it to end"); fcntl.flock(f, fcntl.LOCK_EX)
-    # the second listener makes room for the experiment and comes back when it ends (the library needs one listener; the second works on web files)
+    # when the experiment does not fit beside the library run, the first-look job makes room and comes back when it ends: it is an hour ahead
+    # of the separator, so nothing waits on it meanwhile (it is not asked when fewer than 40 tracks are waiting)
     import atexit
-    if _alive("corpus-listen-2.lock"):
-        open(f"{REC}/STOP-listen-2", "w").close(); t = time.time(); log(f"{name}: the second listener is asked to step aside while this runs")
-        while _alive("corpus-listen-2.lock") and time.time() - t < 240: time.sleep(3)
+    waiting = sum(1 for r in records("library").values() if r.get("status") == "ranked" and not r.get("regions_done"))
+    if sum(held(pid) for pid, _ in mine()) + room > BUDGET and _alive("corpus-rank.lock") and waiting >= 40:
+        open(f"{REC}/STOP-rank", "w").close(); t = time.time(); log(f"{name}: the first-look job is asked to step aside while this runs ({waiting} tracks are waiting, so nothing is held up)")
+        while _alive("corpus-rank.lock") and time.time() - t < 240: time.sleep(3)
         def back():
-            try: os.remove(f"{REC}/STOP-listen-2")
+            try: os.remove(f"{REC}/STOP-rank")
             except OSError: pass
-            if _alive("corpus.lock") and not os.path.exists(STOP): start_one(f"corpus-listen-2.lock", ["run", "--listen", "2"], "corpus-listen-2.out")
+            if _alive("corpus.lock") and not os.path.exists(STOP): start_one("corpus-rank.lock", ["run", "--rank"], "corpus-rank.out")
         atexit.register(back)
     while free_memory() < start or sum(held(pid) for pid, _ in mine()) + room > BUDGET:
         log(f"{name}: waiting, {free_memory():.0f}% of memory is free ({start:.0f}% is wanted) and this job's processes hold {sum(held(pid) for pid, _ in mine()):.1f} GB of {BUDGET:.0f}"); time.sleep(30)
@@ -1808,7 +1811,7 @@ def look_ahead():
     main job the graphics chip, so together they go faster than one after the other. Works from the end of the list; the main job from the start."""
     if _locked("corpus-rank.lock"): log("! a first-look job is already running (data-record/corpus-rank.lock)"); return
     n = 0; sec = 0.; t0 = time.time()
-    while not os.path.exists(STOP):
+    while not os.path.exists(STOP) and not os.path.exists(f"{REC}/STOP-rank"):
         slim("rank", "corpus-rank.lock")
         new = sorted([r for r in records("library").values() if r["status"] == "new"], key=lambda r: r["key"], reverse=True)
         if not new: break
@@ -2064,7 +2067,7 @@ def start(n=2):
         t = time.time()
         while not os.path.exists(align.SOCK) and time.time() - t < 90: time.sleep(1)
         log("the shared speech-to-text helper is up (log data-record/corpus-hear.out)" if os.path.exists(align.SOCK) else "! the shared speech-to-text helper did not come up in 90 s (data-record/corpus-hear.out): each listener will start its own")
-    for f in glob.glob(f"{REC}/STOP-listen-*"): os.remove(f)
+    for f in glob.glob(f"{REC}/STOP-listen-*") + glob.glob(f"{REC}/STOP-rank"): os.remove(f)
     for lock, args, out in [("corpus.lock", ["run"], "corpus.out"), ("corpus-rank.lock", ["run", "--rank"], "corpus-rank.out")] + [(f"corpus-listen-{i}.lock", ["run", "--listen", str(i)], f"corpus-listen-{i}.out") for i in range(1, int(n) + 1)]:
         start_one(lock, args, out, env); time.sleep(1.5)
     mem(quiet=True)

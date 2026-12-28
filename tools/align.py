@@ -438,28 +438,78 @@ def heldout():
     return sig
 
 
-def train(hold=None, steps=4000, B=24, Tn=384, lr=2e-3):
+BANDS = f"{ROOT}/TEMPORARY/corpus/align-bands.npy"
+
+
+def bands(per=3, sec=20.):
+    """align.py bands: music without its voice, for teaching the aligner what a separator leaves behind. From the 50 MUSDB18-HQ test songs (the mix
+    minus the true voice), three stretches of 20 s each, as mel pictures. None of it is in the truth test."""
+    import soundfile as sf
+    rng = np.random.default_rng(3); out = []
+    for f in sorted(glob.glob(f"{ROOT}/TEMPORARY/web/stems/musdb18hq/test/*/mixture.wav")):
+        v = f.replace("mixture.wav", "vocals.wav")
+        if not os.path.exists(v): continue
+        info = sf.info(f); n = int(sec * info.samplerate)
+        for a in rng.integers(0, max(1, info.frames - n), per):
+            x, sr = sf.read(f, start=int(a), frames=n, dtype="float32", always_2d=True); y, _ = sf.read(v, start=int(a), frames=n, dtype="float32", always_2d=True); z = (x - y).mean(1)
+            if sr != SR or np.sqrt(np.mean(z ** 2)) < 3e-3: continue
+            out.append(melspec(z).astype("f2"))
+    if not out: log("! no band material found (TEMPORARY/web/stems/musdb18hq/test)"); return 0
+    np.save(BANDS, np.concatenate(out)); log(f"band material for the aligner: {len(out)} stretches, {sum(len(o) for o in out) / FPS / 60:.0f} minutes ({os.path.relpath(BANDS, ROOT)})"); return len(out)
+
+
+def _as_separated(x, band, rng):
+    """What a separator hands back, imitated on the mel picture. x: the voice (ln amplitude, frames x mel); band: music of the same shape. The voice
+    gets a delay or not, the band is put under it at some level, and a mask made from blurred, biased guesses of the two is laid over the sum: band
+    comes through where the voice is strong, the voice is thinned where the band is."""
+    from scipy.ndimage import uniform_filter
+    V = np.exp(2 * x.astype("f8")); act = V.sum(1) > .1 * np.median(V.sum(1)[V.sum(1) > np.median(V.sum(1))]) if len(V) else None
+    if rng.random() < .35:   # a delay: the line again, an eighth or a quarter later, twice
+        k = int(rng.integers(13, 46)); g = 10 ** (-rng.uniform(6, 14) / 10); E = np.zeros_like(V); E[k:] += g * V[:-k]
+        if 2 * k < len(V): E[2 * k:] += g * g * V[:-2 * k]
+        V = V + E
+    Bp = np.exp(2 * band.astype("f8")); r = rng.uniform(-12, 9); Bp = Bp * (V[act].mean() / (Bp.mean() + 1e-12)) / 10 ** (r / 10)   # the voice r dB over the band
+    a = rng.uniform(.7, 1.6); c = np.exp(rng.uniform(-.5, 1.2)); Vh = uniform_filter(V, (3, 3)) * np.exp(rng.normal(0, .3, V.shape)); Bh = uniform_filter(Bp, (5, 3))
+    M = Vh ** a / (Vh ** a + (c * Bh) ** a + 1e-20); S = M * (V + Bp)
+    return (.5 * np.log(S + 1e-10)).astype("f4")
+
+
+def train(hold=None, steps=4000, B=24, Tn=384, lr=2e-3, init=None, more=False):
+    """more: also the teacher's lines (exact timings, sixteenth notes) and, on half of the examples, the voice as a separator would hand it back
+    (`_as_separated`, band material from `align.py bands`). init: start from a saved aligner instead of from nothing.
+    NUS-48E is never used here: its twelve singers are the test."""
     import torch, torch.nn.functional as F
-    torch.set_num_threads(int(THREADS)); torch.manual_seed(1); rng = np.random.default_rng(1); sig = heldout(); X = []; Y = []; kept = 0; out = 0
+    torch.set_num_threads(int(THREADS)); torch.manual_seed(1); rng = np.random.default_rng(1); sig = heldout(); X = []; Y = []; kept = 0; out = 0; BD = None
+    if more:
+        if not os.path.exists(BANDS): bands()
+        BD = np.load(BANDS, mmap_mode="r") if os.path.exists(BANDS) else None
     for i, (f, s) in enumerate(clips()):
         if hold and s == hold: out += 1; continue
-        try: z = np.load(f); mel = z["mel"]; ph = z["ph"]; d = z["dur"]
+        if not (s.startswith("EN-") or (more and s.startswith("T-"))): continue
+        try: z = np.load(f); ph = z["ph"]; d = z["dur"]; mf = f[:-4] + ".mel.npy"; mel = np.load(mf, mmap_mode="r") if os.path.exists(mf) else z["mel"]
         except Exception: continue
-        if i % 25 == 0 or any(tuple(round(float(d[j + k]), 2) for k in range(4)) in sig for j in range(1, max(1, len(d) - 4))): out += 1; continue
+        if s.startswith("EN-") and (i % 25 == 0 or any(tuple(round(float(d[j + k]), 2) for k in range(4)) in sig for j in range(1, max(1, len(d) - 4)))): out += 1; continue
         if len(mel) < 60 or ph.max() >= len(PH): continue
-        X.append(norm(mel.astype("f4")).astype("f2")); Y.append(ph.astype("i8")); kept += 1
-    hrs = sum(len(x) for x in X) / FPS / 3600; log(f"teaching the aligner on {kept} clips, {hrs:.1f} hours ({out} held out{', singer ' + hold + ' not used at all' if hold else ''})")
-    dev = torch.device(os.environ.get("CORPUS_DEVICE", "cpu")); m = net().to(dev); opt = torch.optim.AdamW(m.parameters(), lr=lr, weight_decay=1e-2); sched = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=steps, pct_start=.05)
-    lens = np.array([len(x) for x in X]); p = lens / lens.sum(); t0 = time.time(); run = 0.; acc = 0.
+        q = np.asarray(mel[::4], "f4"); e = q.mean(1); m0 = q[e >= np.median(e)].mean(0, keepdims=True).astype("f4")   # the clip's level per band, from every fourth frame (what norm() takes out)
+        X.append((mel, m0)); Y.append(ph.astype("i8")); kept += 1   # the pictures stay on disk and are read where needed: the job holds little
+    hrs = sum(len(x) for x, _ in X) / FPS / 3600; log(f"teaching the aligner on {kept} clips, {hrs:.1f} hours ({out} held out{', singer ' + hold + ' not used at all' if hold else ''}{'; teacher lines in; half of the examples as a separator would hand them back' if more and BD is not None else ''})")
+    dev = torch.device(os.environ.get("CORPUS_DEVICE", "cpu")); m = net().to(dev); st0 = 0
+    if init: ck0 = torch.load(init, map_location="cpu"); m.load_state_dict(ck0["net"]); st0 = int(ck0.get("steps") or 0); log(f"starting from {os.path.relpath(init, ROOT)} ({st0} steps)")
+    opt = torch.optim.AdamW(m.parameters(), lr=lr, weight_decay=1e-2); sched = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=steps, pct_start=.05)
+    lens = np.array([len(x) for x, _ in X]); p = lens / lens.sum(); t0 = time.time(); run = 0.; acc = 0.
+    def crop(i, n=None):
+        mel, m0 = X[i]; a = int(rng.integers(0, max(1, len(mel) - Tn))); return np.asarray(mel[a:a + Tn], "f4") - m0, a
     for step in range(1, steps + 1):
         xb = np.zeros((B, Tn, NMEL), "f4"); yb = np.full((B, Tn), -100, "i8")
         for b in range(B):
-            i = int(rng.choice(len(X), p=p)); a = int(rng.integers(0, max(1, len(X[i]) - Tn))); x = X[i][a:a + Tn].astype("f4") * 2.; y = Y[i][a:a + Tn]; n = len(x)
+            i = int(rng.choice(len(X), p=p)); x, a = crop(i); y = Y[i][a:a + Tn]; n = len(x)
+            if BD is not None and rng.random() < .5 and n > 40:
+                k0 = int(rng.integers(0, len(BD) - n)); x = _as_separated(x, np.asarray(BD[k0:k0 + n], "f4") - X[i][1], rng)
             # what a voice from a record brings and a studio take does not: another tone, a floor of noise, a band left underneath, a room
             k = int(rng.integers(-4, 5)); x = np.roll(x, k, 1) if k else x
             x = x + rng.uniform(-1.2, 1.2) * (np.arange(NMEL) / NMEL - .5)[None, :]
             if rng.random() < .6:
-                j = int(rng.choice(len(X), p=p)); o = X[j].astype("f4") * 2.; o = np.roll(o, int(rng.integers(0, len(o))), 0); o = np.resize(o, (n, NMEL)) if len(o) < n else o[:n]
+                j = int(rng.choice(len(X), p=p)); o, _ = crop(j); o = np.roll(o, int(rng.integers(0, len(o))), 0); o = np.resize(o, (n, NMEL)) if len(o) < n else o[:n]
                 x = .5 * np.logaddexp(2 * x, 2 * o - rng.uniform(3.5, 8))
             if rng.random() < .5:
                 from scipy.signal import lfilter
@@ -471,8 +521,8 @@ def train(hold=None, steps=4000, B=24, Tn=384, lr=2e-3):
         opt.zero_grad(); loss.backward(); torch.nn.utils.clip_grad_norm_(m.parameters(), 1.); opt.step(); sched.step()
         ok = yt >= 0; a_ = float((out_.argmax(-1)[ok] == yt[ok]).float().mean()); run = float(loss) if step == 1 else .98 * run + .02 * float(loss); acc = a_ if step == 1 else .98 * acc + .02 * a_
         if step % 100 == 0: log(f"  step {step}/{steps}  loss {run:.3f}  frames right {acc:.0%}  {(time.time() - t0) / step:.2f} s/step")
-        if step % 1000 == 0 or step == steps:
-            path = CK.replace(".pt", "-hold.pt") if hold else CK.replace(".pt", "-new.pt"); torch.save(dict(net={k: v.detach().cpu() for k, v in m.state_dict().items()}, hold=hold, steps=step, hours=hrs), path + ".tmp"); os.replace(path + ".tmp", path)
+        if step % 500 == 0 or step == steps:
+            path = CK.replace(".pt", "-hold.pt") if hold else CK.replace(".pt", "-new.pt"); torch.save(dict(net={k: v.detach().cpu() for k, v in m.state_dict().items()}, hold=hold, steps=st0 + step, hours=hrs, more=bool(more and BD is not None)), path + ".tmp"); os.replace(path + ".tmp", path)
     log(f"aligner saved: {os.path.relpath(path, ROOT)}")
 
 
@@ -590,10 +640,11 @@ def main():
     elif a[0] == "mlxserve": mlx_hear_server(a[1] if len(a) > 1 else TURBO)
     elif a[0] in ("train", "test"):
         import corpus
-        corpus.guard(f"aligner {a[0]}")   # experiments run one at a time, in the second listener's place, and end themselves when memory is short
-        if a[0] == "train": train(hold=opt("--hold"), steps=int(opt("--steps", 4000)))
+        corpus.guard(f"aligner {a[0]}", room=1.8 if a[0] == "test" else 1.3)   # experiments run one at a time, make room for themselves, and end themselves when memory is short
+        if a[0] == "train": train(hold=opt("--hold"), steps=int(opt("--steps", 4000)), B=int(opt("--batch", 24)), lr=float(opt("--lr", 2e-3)), init=opt("--init"), more="--more" in a)
         else: test(hold=opt("--hold") if "--hold" in a else None)
     elif a[0] == "adopt": adopt()
+    elif a[0] == "bands": bands()
     else:
         import soundfile as sf
         y, sr = sf.read(a[0], dtype="float32", always_2d=True); y = y.mean(1)

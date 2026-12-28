@@ -1,6 +1,6 @@
 # The studio's own singing model (`tools/own.py`, `models/own/`)
 
-Status file for the "own model" approach. A fresh agent can continue from this file alone. Last update: 2026-12-28 02:52. Every data and training action is also one line in `research/voice/LOG.md` (training itself appends there); where the data came from is in `research/voice/DATA.md` and `data-record/`.
+Status file for the "own model" approach. A fresh agent can continue from this file alone. Last update: 2026-12-28 03:16. Every data and training action is also one line in `research/voice/LOG.md` (training itself appends there); where the data came from is in `research/voice/DATA.md` and `data-record/`.
 
 ## What it is and why
 
@@ -272,6 +272,32 @@ With the newest version 3 save (`OWN_ACOUSTIC=acoustic OWN_PITCH=pitch` in front
 - **`own.py voices`** lists every real singer the model in use has learned with sex, range and usual pitch, and who they are (`  NUS-KENN: man, sings C3 to B3, usually around 181 Hz (F#3); a man: NUS-48E singer KENN`): this is what casting reads (`voicecard()`; cards are made on first asking for any analysed singer). NUS-48E does not say who is a woman and who a man: a table in `tools/own.py` (`SEXES`) names its six women (ADIZ, MCUR, MPOL, MPUR, NJAT, PMAR) and six men (JLEE, JTAN, KENN, SAMF, VKOW, ZHIY), from pitch and the speaker model together, because two of the men sing high enough to be taken for women by pitch alone. With the pinned pair (version 2) the list is the three English singers.
 - **A house singer**: `ref=` with a clip of theirs (the embedding alone; words 90% on eight of them, likeness weak), or, in the main run since 02:48, by id (`--voice H-...`, the slot learned on the tone shelf; not measured yet).
 
+### Why the voices were alike: the smooth picture is the middle voice (measured 12-28 03:13)
+
+The listener's complaint ("converging on the same set of female voices") and the numbers behind it (cast voices 0.67 alike where the real singers are 0.47; 4 of 13 taken for their own singer; house singers from their embedding first taken for the Russian alto) had one cause, proposed by the coordinator and confirmed without training (`models/own/src/depth_test.py`, the main run's save at 25,000, ten cast voices, two lines; `models/own/logs/depth-25k.log`):
+
+| `depth` | words | like its own singer | like the cast's other singers | taken for its own singer |
+| --- | --- | --- | --- | --- |
+| 0 (the smooth picture alone) | 84% | 0.50 | 0.31 | 2 of 10 |
+| 0.3 (the default until now) | 81% | 0.53 | 0.32 | 3 of 10 |
+| 0.5 | 78% | 0.56 | 0.34 | 6 of 10 |
+| 0.7 | 86% | 0.60 | 0.36 | 6 of 10 |
+| 1 (all from the flow) | 81% | 0.62 | 0.38 | 7 of 10 |
+
+(The same singer on two real recordings is 0.65.) The first, smooth picture answers every uncertainty with the average, and the average over singers is one middle voice; every render started from it and took only 30% from the flow decoder. Likeness climbs with every step of depth, and **at this stage of version 3 depth no longer costs words** (at 7,000 to 15,000 steps it did: 0.5 gave 74 to 80%, 0.7 gave 36 to 43%). `sharp` (guidance against "no instructions at all") does little for it (1.5 at depth 0.3: 0.54, 4 of 10).
+
+The voice input itself is not the problem: a learned singer's vector is as long as a phoneme's (14.6 against 14.4), singers' vectors are unalike (cosine 0.00), and the smooth picture of the same line at the same pitch differs 5.8 dB between singers on vowels. One weakness: the part that comes from the speaker embedding is 3.5 long against 14.6 for a learned slot, so a voice given by embedding alone (a house singer, `ref=`) is told four times more quietly.
+
+"How alike the cast's takes are" does not move with depth (0.61 to 0.62 against 0.44 for the real singers' averages), but that figure includes ten voices singing the same words and melody, which the real singers' figure does not; own against others is the cleaner reading (0.24 apart at depth 1; real singers 0.21).
+
+**What is done about it:**
+
+1. **Deeper renders** for version 3 saves. The pinned pair carries its own render defaults (`own.py use acoustic=NAME pitch=NAME depth=.7`; a checkpoint named outright with `OWN_ACOUSTIC` sings with the plain defaults). The value is chosen from the queued three-seed measurements (words, shake).
+2. **The voice in every block of the flow decoder** (`film` in the model's shape; a scale and a shift per block from the voice vector, starting at "no change"): in the main run since 27,000.
+3. **The `likeness` dial** (1 = off). On 12% of training lines the voice alone is left out (`vdrop`); a render can then be pushed from the no-voice answer toward the voiced one, in the flow and in the smooth picture it starts from. In voice models that copy a speaker from an embedding this is the strongest dial for likeness, and it is one the listener could turn. In training since 27,000; it means nothing before a few thousand steps and is not measured yet.
+4. **The flow's practice** spread over more of its path (`OWN_FLOWT=.4`, was 0.7 of lines on the last half only), from the 28,000 save, because renders at depth 0.7 to 1 start where it had practised least.
+5. Not done: a term that punishes the average in the smooth picture (adversarial or feature matching). If depth 1 holds up, the smooth picture matters less.
+
 ### The cast (for the retest: the same lines in clearly different real singers)
 
 `CAST` in `tools/own.py`; `own.py cast [--seeds N] [--downloads]` sings the two hook lines in each voice the model has learned, each in its singer's own octave, and measures: words heard; whether the speaker model takes the take for its own singer (first guess among all real singers analysed); how alike the cast's voices are to each other beside how alike the real singers behind them are. One line goes to the log. Files: `models/own/renders/cast-STEP/SINGER (who).wav`; `--downloads` writes `own model - cast - ...` and is for the coordinator's retest only.
@@ -379,7 +405,7 @@ Proof once house data is in: the same hook neutral and house (`style=house`, `ho
 
 `--steps` is "this many more". Both runs resume from `models/own/ckpt/{acoustic,pitch}.pt`, rewritten every 1000 steps; numbered copies and a snapshot (first lines + `scores/grid.txt` into `sounds/grid-own`, measured into `models/own/logs/renders.log` and one line of `research/voice/LOG.md`) every 5000; snapshots are named after both models (`stepN-perfM`: acoustic step N, performance model step M). `--as NAME` trains into another checkpoint, `--from NAME` starts from one, `--only house` restricts the data, `--grow` moves a checkpoint to the newest shape. Logs: `models/own/logs/train-*.log` (loss: smooth picture, flow), `run-*.out`, `prep.log`, `renders.log`, `verify.log`. Speed: v2 0.14 s/step alone at batch 16 (30k frames/s), 0.25 to 0.4 at batch 24 with the performance model and prep running.
 
-Machine rules (from the coordinator): the machine serves the data work first. Every process `tools/own.py` starts keeps to two processor threads (`OWN_THREADS`, set at the top of the file); prep at 2 workers, downloads at 4 connections or fewer, test renders one at a time with `nice -n 10`, check `memory_pressure | tail -1` before anything large. The graphics chip is shared with the aligner's training, the separation and every test render: the acoustic run goes from 0.3 s a step alone to over 2 s when four jobs share it. Both runs can be stopped after any save and continued (see "Versions"). Scripts live in `models/own/src/` (`patch/` holds the patches that turned v2's code into v3's; `test_next.py` re-checks prep, the training set, batches and growing).
+Machine rules (from the coordinator, tightened 12-28 03:06 after my tests slowed the main run from 0.6 to 1.65 s a step): everything of mine stays within 13 GB, the two training runs first; **tests run one at a time**, on the processor where they can (`OWN_DEVICE=cpu`), none started while free memory is under 30% (`memory_pressure | tail -1`); queue them with a script that waits for the one before (`models/own/src/queue_*.sh`). The performance run waits while the acoustic run needs the chip. A training step must keep the same tensor shapes every step (the tone shelf's second pass did not: 6.4 GB instead of 3.9). The machine serves the data work first. Every process `tools/own.py` starts keeps to two processor threads (`OWN_THREADS`, set at the top of the file); prep at 2 workers, downloads at 4 connections or fewer, test renders one at a time with `nice -n 10`, check `memory_pressure | tail -1` before anything large. The graphics chip is shared with the aligner's training, the separation and every test render: the acoustic run goes from 0.3 s a step alone to over 2 s when four jobs share it. Both runs can be stopped after any save and continued (see "Versions"). Scripts live in `models/own/src/` (`patch/` holds the patches that turned v2's code into v3's; `test_next.py` re-checks prep, the training set, batches and growing).
 
 ## Render settings (for sweeps and for the evaluation agent)
 
@@ -387,7 +413,8 @@ Every key can be set for a whole render without touching the score: `python tool
 
 | key | range (default) | what it does |
 | --- | --- | --- |
-| `depth` | 0..1 (.3) | how much the flow decoder re-imagines of the smooth first guess: 0 = smooth and plain, 1 = everything from noise. Depth costs words early in training (step 7,000, three seeds: 0 gives 90 to 93%, .5 gives 74 to 80%, .7 gives 36 to 43%); at step 15,000: 0 gives 84% and 3.3 of 6 word endings, .3 gives 84% and 4 of 6, .5 gives 79% and 4. Default lowered from .5 to .3 on that; pick it per checkpoint by the sweep |
+| `likeness` | 1..3 (1) | version 3 from 27,000: pushes the voice away from "no voice named" toward the singer asked for (see "Why the voices were alike"); costs 2x time; not measured yet |
+| `depth` | 0..1 (.3; deeper for version 3, see "Why the voices were alike") | how much the flow decoder re-imagines of the smooth first guess: 0 = smooth and plain, 1 = everything from noise. Depth costs words early in training (step 7,000, three seeds: 0 gives 90 to 93%, .5 gives 74 to 80%, .7 gives 36 to 43%); at step 15,000: 0 gives 84% and 3.3 of 6 word endings, .3 gives 84% and 4 of 6, .5 gives 79% and 4. Default lowered from .5 to .3 on that; pick it per checkpoint by the sweep |
 | `temp` | 0..1 (.6) | how large the chance is that the flow decoder starts from. 1 = as trained; lower = steadier loudness inside held notes with the decoder's detail and the word endings kept. At .6 the flutter equals a real alto's (see "Shake") |
 | `sharp` | 1..3 (1) | guidance: pushes the sound away from the average; costs 2x time |
 | `steps` | 8..64 (24) | solver steps |

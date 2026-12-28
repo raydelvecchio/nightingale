@@ -1,26 +1,107 @@
 # Steering sung vocals (`tools/steer.py`)
 
-Running notes. A fresh agent can continue from this file alone. Last update: 2026-12-28 01:50.
+Running notes. A fresh agent can continue from this file alone. Last update: 2026-12-28 03:20.
 
 ## Ask in words, get a sung line (`steer.py say`)
 
     nice -n 10 .venv/bin/python tools/steer.py say "my booty shake from the left to the right" --who "a latina woman" --bpm 128 --key "A minor" --sing
-    steer.py say "WORDS" [--who "a low husky man"] [--song SONG [--bar N] | --bpm N --key "A minor"] [--bars 2] [--feel chant|sung] [--seed N] [--takes 3] [--once] [--sing] [--out NAME]
+    steer.py say "WORDS" [--who "a low husky man"] [--song SONG [--bar N] | --bpm N --key "A minor"] [--bars 2] [--feel chant|sung] [--seed N] [--takes 3] [--once] [--rules] [--sing] [--out NAME]
     steer.py cast "a woman belting, bright"      only the casting
-    steer.py study                               learn the listener's records' habits from TEMPORARY/steer/labels/library.jsonl (numbers only)
+    steer.py study                               count the habits of the listener's records again (numbers only); `say` does this by itself when the labels have grown
 
 What it does, in order:
 
 1. **Casting.** It asks the own model, as a command, which singers the checkpoint in use has learned, with each one's sex, range and usual pitch (remembered in `models/steer/cast.json` until the checkpoints change). Words of the description are turned into a singer and settings: woman or man picks among the real singers of that sex; low or high picks the lowest or highest of them and writes the notes low or high; soft, breathy, belting, husky, bright, warm, falsetto, vibrato, straight, lively, calm, young become `breath`, `tension`, `energy`, `tech`, `vibrato`, `life`, `size`; Spanish or Latina (and Italian, German, French ...) picks a real singer of that language when the checkpoint has one; London, American, Caribbean ... ask for an accent. It prints three lists: honoured, approximated (and by what), and `! cannot yet`. Nothing is swapped silently: with today's checkpoint (step 17,000: two English altos and one English tenor with known ranges) "latina" prints `! cannot yet ... Nothing Spanish is in this voice`, and every accent prints that accents come with version 3. When a checkpoint that knows the Spanish soprano is in use, the same words pick her and say that her English has no Spanish accent yet.
-2. **The line writer.** Words become syllables with stress (`tools/phones.py` and the dictionary's stress marks; words like the, to, my count as weak). 700 rhythms are drawn on the 16th grid by rule (weak syllables one or two 16ths apart, stressed ones longer, up to two beats of pick-up before the bar, the last syllable held, two 16ths left to breathe), every one that would make a syllable shorter than its sounds can be sung is thrown out (consonant lengths and the late CH come from `steer.py prove`), and the rest are ranked by a stated score out of 100: 35% stress (stressed syllables on a beat, or pushed a 16th or 8th ahead of one and held across it; weak ones between the beats and short), 25% singable (every syllable long enough for its own end sounds and the next one's start), 15% shape (held end, breath, first stress on the bar, words kept together), 25% tune. A chant sits on one note and lifts stressed syllables a third or more; a sung line moves by step and leans on the home chord; with `--song` long notes are pulled to the chord the song plays there. The line sits in the middle of the singer's range, on the key note or, when that sits badly, the fifth. The answer is the same line with its ending brought home (and its peak moved, for a sung line). `--feel` is chosen from how many syllables a bar holds when not given.
+2. **The line writer.** Words become syllables with stress (`tools/phones.py` and the dictionary's stress marks; words like the, to, my count as weak). 700 rhythms are drawn on the 16th grid (up to two beats of pick-up before the bar, the last syllable held, two 16ths left to breathe). Three rules protect the words and are never traded:
+   - a rhythm is thrown out when a syllable would be shorter than its sounds can be sung (consonant lengths and the late CH come from `steer.py prove`);
+   - a stressed syllable is never a lone 16th (at 128 BPM that is 117 ms, too short to land its note): it gets an 8th or more;
+   - a weak syllable that is only a 16th long repeats the note before it.
+
+   The rest are ranked by a stated score out of 100: 35% stress (stressed syllables on a beat, or pushed ahead of one and held across it; weak ones between the beats and short), 25% singable (every syllable long enough for its own end sounds and the next one's start), 15% shape (held end, breath, first stress on the bar, words kept together), 25% tune.
+
+   Tunes come in five shapes. The candidates `line`, `line2`, `line3` each have a different one, and a different rhythm when one scores within 6 points of the best:
+   - **chant**: one note, stressed syllables lifted a third or more;
+   - **step**: moves by step and leans on the home chord;
+   - **fall**: starts high and comes down under the home note; its answer comes home;
+   - **arch**: rises to a peak past the middle and comes back;
+   - **walk** (only once the records are studied): every move from one note to the next is drawn from the records' own counts of how far their singers move, and stressed syllables are pulled to the scale steps the records use most. Counts only: no line of any record is in it.
+
+   A tune that is meant to move and stays within two semitones is thrown out. With `--song`, long notes are pulled to the chord the song plays there. The line sits in the middle of the singer's range, on the key note or, when that sits badly, the fifth. The answer is the same line with its ending brought home. `--feel` is chosen from how many syllables a bar holds when not given.
+
+   **What the listener's records change** (when `models/steer/lines.json` exists; `--rules` switches it off): half of the stress part becomes how often the singers on those records start a stressed or a weak syllable on that part of the beat; spacings of an 8th or more are drawn the way they space syllables; tunes are also rated on the scale steps and the moves between notes they use; and the walk shape exists. What the records may not do: shorten a syllable (their 16th spacings are not taken, and no rhythm less singable than the best one by rule is kept) or break the three rules above.
 3. **The score** goes to `songs/NAME.txt` (not committed; `--out` names another place) with a `voice who ...` line and one sound per candidate (`line`, `line2`, `line3`). With `--song` the song's swing and groove are applied.
-4. **`--sing`** has the own model sing every candidate, runs `check` (vowel starts against the beat, notes in cents, words heard), prints one `result` line per take and ends with `could not honour: ...`.
+4. **`--sing`** has the own model sing every candidate, runs `check` (vowel starts against the beat, notes in cents, words heard), prints one `result` line per take and ends with `could not honour: ...`. A vowel more than 20 ms off or a note more than 30 cents off gets a `!` line; `steer.py lock songs/NAME.txt` then moves the late syllables.
 
-Once `steer.py study` has run on the labels, 15% of the score is how close the rhythm is to the records' own habits (where in the bar syllables start, how far apart). Only counts are kept; no line of a record is ever stored or written into a score.
+### What the listener's records taught the writer (`steer.py study`)
 
-### Proof without ears (28 Dec, 01:30 to 01:46; own model at acoustic step 17,000)
+`study` reads the data agent's labels of the sung parts of the listener's own tracks (`TEMPORARY/steer/labels/library.jsonl`), from the first line every time, so it is safe to run again as the file grows. It prints what it counted and how many clips each count rests on, writes the counts to `models/steer/lines.json` (numbers only: no word, no line and no melody of a record leaves `TEMPORARY/`) and appends one `[steering]` line to the log. `say` reads the table at every call and runs the study again by itself once the label file has grown by a tenth (or 20 clips), so the newest table is always in use: at 03:08 it did so in the middle of a `say`, going from 241 to 344 clips. If the study cannot read a changed file, `say` prints a `!` line and uses the last table.
 
-Ten new house lines by three descriptions, one take each, each sung twice (line and answer): 160 syllables. The same numbers are in `research/voice/LOG.md`.
+How sure a clip is decides what it may shape:
+
+- `labels_ok` false (the aligner had not passed its own test): the clip counts half. Tonight that is every clip, so it changes nothing yet; clips labelled again by an aligner that passed will count double by themselves.
+- `tempo_sure` low: nothing that needs the grid.
+- Where in the beat syllables start also needs the clip's own syllables to sit clearly on a 16th grid (so clearly that chance would do it 1 time in 20), and each such clip's own lean is taken out before its syllables are put on the grid. This test is the study's own. By the labels only about a quarter of the clips with a sure tempo pass it; in the others the starts are spread almost evenly between the 16ths, which would only pull the counts toward chance (with every sure-tempo clip counted, 33% of syllables fell on the 16ths; with the clear ones, 20%).
+- `bar_sure` low: nothing on where in the bar.
+
+The run of 02:33 (241 clips, about 27 minutes of singing). The label file grows all night and every run prints its own numbers:
+
+| what is counted | which clips | rests on | what it says | used by the writer |
+| --- | --- | --- | --- | --- |
+| where in the beat a syllable starts | sure tempo and clearly on a grid | 49 clips, 1,125 syllables | on the beat 42%, on the 8th between 38%, on the 16ths 20% (chance: 25, 25, 50); stressed syllables on the beat 51%, weak ones 31% | yes: half of the stress score |
+| where in the bar | those, with a sure bar line | 45 clips, 1,054 syllables | beats 1 to 4 take 22, 24, 29, 26%: no beat is favoured | no: there is nothing to take |
+| where in the bar a phrase starts | the same | 81 phrases | printed from 100 phrases on | no |
+| spacing from one syllable to the next | sure tempo | 182 clips, 2,791 pairs | an 8th 35%, a 16th 28%, three 16ths 14%, a beat 13%; a 16th follows stressed and weak syllables alike (28%) | from an 8th up: half of how spacings are drawn. Their 16ths are not taken |
+| how long a syllable sounds | all | 241 clips | 71% of the space to the next one, in the middle case | no: the own model holds a syllable until the next |
+| moves from note to note | all | 3,639 moves | same note 30%, a semitone or a tone 47%, a third 15%, wider 8% | yes: tune rating and the walk shape |
+| scale steps against each track's key | all, with the key the data agent found | 4,221 notes | minor keys, semitones above the key note: +0 17%, +3 14%, +5 12%, +10 12%, +7 11%; major keys: +0 13%, +2 13%, +4 12%, +7 12%, +5 11% | yes: tune rating, and where the walk shape puts stressed syllables |
+| phrases | all | 420 phrases | 7 syllables over 5 beats in the middle case; they end lower than they start 36%, higher 32%, level 32% | no: it agrees with offering several shapes, none is the rule |
+| repeats and answers | all | 28 repeated lines | the next phrase has the same words 4%, half of them 11%, new words 85%; a repeated line keeps its notes 21% of the time | from 30 repeated lines on: whether the answer repeats the notes exactly or varies them. Each track gives one stretch so far, so a hook coming back later cannot be seen |
+| how far from the grid vowels open | clearly on a grid | 49 clips | 12 ms behind the 16th in the middle clip; 1 to 23 ms behind in the middle half of the clips | no: see below |
+
+The run of 03:15 (344 clips, about 39 minutes) says the same with more behind it: 62 clips sit clearly on a grid (1,445 syllables): on the beat 42%, the 8th 35%, the 16ths 23%; stressed syllables on the beat 48%, weak ones 33%. Two counts crossed their thresholds:
+
+- Where in the bar a phrase starts (101 phrases with a sure bar line): on beat 1 35%, on beat 2, 3 or 4 35%, on an 8th between 25%, on a 16th 6% (chance: 6, 19, 25, 50). That agrees with the writer's rule that a line starts on the bar or on a beat. It is printed, not wired in yet.
+- Repeats (50 repeated lines): a repeated line keeps its notes 18% of the time. The writer reads this count: the answer stays a varied repeat, and would become an exact repeat if the records kept their notes more than half of the time.
+
+The lean from the grid was 6 ms behind in the middle clip, from 10 ms ahead to 20 ms behind in the middle half: still no one feel.
+
+Two checks on the labels themselves (numbers only, nothing kept):
+
+- The timing ruler of this file, which passed its test on hand-marked singers, was run over 29 clips with a sure tempo (343 of 559 syllables clear enough to time). It hears a vowel 9 ms before the label on average, with a spread of 27 ms; 64% within 20 ms. Against the 16th grid ruler and labels agree: vowels lean 8 ms (ruler) or 11 ms (labels) late with a spread of about 30 ms, where knowing nothing would give 34 ms.
+- So no timing feel is taken from the records. The lean is smaller than the labels' own error, the clips do not agree on it, and it is no bigger than the own model's mean miss of 10 ms. `lock --feel learned` refuses and says why; `lock --feel late=10` remains for a feel chosen by hand. It switches on by itself when most labels have passed the aligner's test and the middle half of the clips agree within 20 ms.
+
+A caveat on the beat table: even in the clear clips the labels blur some starts onto the neighbouring 16th, so the true share of syllables on the 16ths is probably under the 20% counted. The writer uses the table as an order of preference (the beat, then the 8th, then the 16ths; stressed syllables on the beat more than weak ones), not as a mix to reproduce.
+
+### Rules against learned, without ears (28 Dec, 02:36 to 03:08; own model at acoustic step 17,000)
+
+The same ten lines and three descriptions as the first proof. Each side writes its best line; the line and its answer are sung twice, with two take seeds: 320 syllables a side. Records table from 241 clips. The same numbers are in `research/voice/LOG.md`.
+
+| | by rule (`--rules`) | with the records | the records themselves |
+| --- | --- | --- | --- |
+| words heard | 80% (11 of 20 takes at 80% or more) | 91% (16 of 20) | |
+| notes within 30 cents | 235 of 320 (73%) | 246 of 320 (77%) | |
+| vowel starts | +1 ms from the beat, mean miss 11 ms, 279 of 320 timed | +2 ms, mean miss 10 ms, 283 of 320 timed | |
+| syllables on a beat or the 8th between | 59% | 100% | 80% |
+| stressed syllables on a beat | 66% | 95% | 51% |
+| syllables a 16th long | none | none | 28% of spacings |
+| tune of the first candidate | chant 3, step 7 | chant 3, walk 4, step 2, arch 1 | |
+
+By description, words per line and notes within 30 cents. Soft breathy woman (4 lines): by rule 75, 58, 83, 83% and 105 of 140; with the records 100, 100, 100, 83% and 104 of 140. Low husky man (3 lines): 88, 100, 94% and 57 of 88; 62, 100, 100% and 61 of 88. Belting bright woman (3 lines, on the house starter): 67, 50, 100% and 73 of 92; 63, 100, 100% and 81 of 92. By tune shape on the records' side: walk 93 of 116 notes within 30 cents, chant 93 of 120, step 41 of 56, arch 19 of 28.
+
+How far to trust it: two takes of the same score differ by 2 notes within 30 cents on average (up to 6 of 14) and by 12 to 25% of the words (one take lost every word). Line by line the records' side has more notes within 30 cents on 6 lines and fewer on 1, more words on 5 and fewer on 2. So nothing got worse, the gain in words is likely, and the gain in notes is not proven. What is certain is the rhythm: every syllable of the first candidate now starts on a beat or the 8th between.
+
+The person's own sentence through the command as the morning's examples will run it (`--who "a latina woman" --bpm 128 --key "A minor" --takes 4 --sing`, records table of 344 clips), four tunes on one rhythm (my 1&, BOO 2, ty 2&, SHAKE 3, from 4, the 4&, LEFT 1, to 2, the 2&, RIGHT 3): chant words 100%, 18 of 20 notes within 30 cents, vowels 0 ms with a mean miss of 8 ms; fall 89% ("pretty" for "booty"), 18 of 20, mean miss 7 ms; walk 100%, 14 of 20, mean miss 9 ms; arch 100%, 15 of 20, mean miss 7 ms. In all four the second "boo" opens 23 to 27 ms late: `steer.py lock` is for that.
+
+How it got here. The first wiring failed the test, and what survived was kept:
+
+- First wiring (02:23; table of 171 clips with every sure-tempo clip counted; the records as 15% of the score and their spacing mixed in with its 16ths; one take a side): words 80% against 87% by rule, 105 against 122 of 160 notes within 30 cents, 2 syllables a 16th long, 3 tunes flat on one note. One take a side cannot tell two sides apart (the same score sung four times gave 7 to 13 of 14 notes within 30 cents), but the shorter syllables and the flat tunes were real.
+- Kept from the rules: the three rules above, the floor on singable, no 16th spacings.
+- Taken from the records: where stressed and weak syllables start in the beat. The rules had made a weak syllable on a beat almost forbidden and counted a stressed one pushed a 16th ahead of the beat nearly as good as on it; the records put weak syllables on a beat 31% of the time and stressed ones on a 16th only 15% of the time. Also taken: spacing from an 8th up, and scale steps and moves for the tunes.
+- What a note's accuracy depends on, per syllable over all 960 notes of both comparisons: not on length between an 8th and a beat (71, 69, 72% within 30 cents; 87% from a beat and a half up); not on moving (a repeated note 73%, a step 80%, a third or fourth 76%); not on where in the beat it starts (70 to 78%). The weakest is the first note after a silence (62%, 22 cents off in the middle case): one for the own-model agent. Only 4 syllables a 16th long were sung (2 within 30 cents), so "a weak 16th on a repeated note lands" is not proven: the writer simply no longer writes 16ths unless nothing else fits.
+
+### First proof (28 Dec, 01:30 to 01:46; the first writer, by rule, with 16ths; own model at acoustic step 17,000)
+
+Ten new house lines by three descriptions, one take each, each sung twice (line and answer): 160 syllables.
 
 | description | singer chosen | words heard per line | notes (cents off, middle case) | vowel starts | sung at |
 | --- | --- | --- | --- | --- | --- |
@@ -28,20 +109,21 @@ Ten new house lines by three descriptions, one take each, each sung twice (line 
 | a low husky man (3 lines, 126 BPM F minor) | English tenor | 77, 100, 100% | 9 to 21; 30 of 44 within 30 | mean miss 4 to 9 ms; 35 of 44 timed | 295 to 309 Hz, under his usual 328 |
 | a woman belting, bright (3 lines, on the house starter, 130 BPM, swing 53) | first English alto | 67, 100, 100% | 8 to 12; 36 of 46 within 30 | mean miss 8 to 21 ms; 40 of 46 timed | 336 to 362 Hz |
 
-All together: words 83% on average (5 of 10 lines at 80% or more), 116 of 160 notes within 30 cents, vowels -1 ms from the beat on average with a mean miss of 10 ms, 138 of 160 timed, every line written inside its singer's range, sex as asked every time. The person's own sentence with a plain voice ("a latina woman", 128 BPM, A minor): words 100%, vowels 0 ms on average, mean miss 9 ms, 20 of 20 timed, 15 of 20 notes within 30 cents.
+All together: words 83% on average (5 of 10 lines at 80% or more), 116 of 160 notes within 30 cents, vowels -1 ms from the beat on average with a mean miss of 10 ms, 138 of 160 timed, every line written inside its singer's range, sex as asked every time.
 
-What the proof does and does not show: that the chosen singer is the sex asked for comes from that real singer's own recordings (their card), and the take's pitch only shows the line was written where that singer sings. Nobody has heard these takes.
+What the proofs do and do not show: that the chosen singer is the sex asked for comes from that real singer's own recordings (their card), and the take's pitch only shows the line was written where that singer sings. Nobody has heard these takes.
 
-Found on the way, and now built in: with `tension` over 1.5 no word is understood (0, 0 and 31% on three lines, against 67, 100, 100% at 1.5), so tension and energy are held at 1.5 and the output says so. The model's built-in `belt` voice (second English alto, same settings) gave 0% on the one line tried: for the own-model agent. Soft and breathy cost words (67 to 80% against 100% plain).
+Found on the way, and built in: with `tension` over 1.5 no word is understood (0, 0 and 31% on three lines, against 67, 100, 100% at 1.5), so tension and energy are held at 1.5 and the output says so. The model's built-in `belt` voice (second English alto, same settings) gave 0% on the one line tried: for the own-model agent. Soft and breathy cost words.
 
 ### Not done, or weak
 
 - Latina, Spanish and every accent cannot be honoured with the checkpoint in use: it has no Spanish singer and no accents. The output says so in a `! cannot yet` line. "Low" for a man is only the notes written low (one man with a known range).
-- Nothing is learned from the listener's records yet: `TEMPORARY/steer/labels/library.jsonl` was still empty at 01:46. `steer.py study` was tried on made-up lines only (then removed). When real labels exist: run it, append a `[steering]` line to the log with its counts, and re-run a few lines. Today only where syllables start and how far apart they are feed the score; the distance from the grid, scale steps, leaps and repeats are counted and printed but not yet used by the writer or by `lock --feel`.
-- The ranking is by rule and nobody has listened: the three candidates differ mostly in rhythm (pushed against square), and the score cannot tell which a person prefers.
-- Tunes are simple on purpose (a chant on one note with a lift; a sung line by step). No melisma, no rests inside a line, one answer shape.
-- Words the dictionary does not know (Spanish words, slang) stop the command with a request to spell their sounds in braces, one syllable per pair.
-- Short weak syllables (a 16th at 128 BPM is 117 ms) are often off pitch (up to 359 cents on "to") though the words are understood.
+- What is learned rests on little: 49 clips for where in the beat (241 in the file at the time), and every label comes from an aligner that had not passed its own test. Read the `rests on` line of each `study` run before trusting a table.
+- The first candidate is squarer than the records: it takes the most usual place for every syllable (100% on a beat or 8th, against their 80%). The second and third candidates differ; nothing aims at the records' own mix yet.
+- Not learned: timing feel (see above), how a hook comes back later in a track (each track gives one stretch), rests inside a line. Counted but not wired in: where in the bar a phrase starts, how much of its space a syllable fills.
+- The ranking is a stated score and nobody has listened: it cannot tell which candidate a person prefers.
+- Tunes have no melisma (one note per syllable) and one answer shape.
+- Words the dictionary does not know (Spanish words, slang) stop the command with a request to spell their sounds in braces, one syllable per pair. The rhythm line prints a long word in pieces that do not always match its syllables ("E ve ry body"); the singing uses the dictionary's sounds, not that spelling.
 - Scores go to `songs/`, not `scores/`, because `scores/` is committed to the public repo and a person's sentence should not be; `--out scores/NAME.txt` puts one there.
 
 ## What this is for
@@ -61,7 +143,7 @@ The person asked for vocals that are steerable and sit in a track: on the song's
     fit SCORE --bpm N --key "X minor" [--swing N]
     from AUDIO [--dry]                         tempo, beats, bar lines, key, loud parts of any track -> songs/NAME.track.json + songs/NAME_vocal.txt
     check SCORE [SET] [SOUND] [--song SONG] [--tol 20] [--fast] [--each]        vowel starts vs beat (ms), notes (cents), words heard
-    lock SCORE [--engine own|neural] [--tol 10] [--feel late=12|early=8|human=15] [--sound S] [--voice V] [--rounds 4]
+    lock SCORE [--engine own|neural] [--tol 10] [--feel late=12|early=8|human=15|learned] [--sound S] [--voice V] [--rounds 4]
     harmony SCORE SOUND third|fifth|octave|low [--song SONG] [--bar N]
     double SCORE SOUND [--wide]
     adlibs SCORE [SOUND] [--write]
@@ -144,27 +226,23 @@ Listening files saved to Downloads (own model only): "steer test - own model hoo
 - In a song, only the lead is timed (backing voices share one stem). The voice is measured on its stem, not in the full mix.
 - `harmony` follows the key and the chords it reads from the song's patterns; whether a harmony sounds right has not been heard by anyone.
 - `bin/tt` uses one thread per track for the second or so it renders; `steer.py` cannot cap that. Short sections only.
-- The feel table from real acapellas is not built (no labels yet).
+- No timing feel is taken from the listener's records, and `lock --feel learned` refuses: see "What the listener's records taught the writer" at the top.
 - `models/steer/ear.npz` is not committed; a fresh checkout needs `steer.py learn` (one minute, needs the singing set in `TEMPORARY/`).
 
 ## Next steps
 
-1. When the labelled house acapellas arrive: build `models/steer/feel-house.json` (below) and `lock --feel learned`.
+1. Each time a better aligner has labelled the clips again: run `steer.py study` (or let `say` do it) and read its `rests on` and `feel` lines. When 200 clips or more sit clearly on a grid, sing the ten-line comparison again (`--rules` against the default, two take seeds each) and log it.
 2. Re-run `steer.py prove own --takes 2` at each new own-model checkpoint and update "For the own model".
-3. `from`: fix the bar line on half-time tracks (use the kick and snare pattern, not only chord changes) and test on tracks from outside.
-4. Let `lock` re-sing a single stubborn syllable with another seed instead of moving it again.
+3. Wire in where phrases start in the bar (`start16` in the table; 101 phrases at 03:15) as part of the shape score, then sing the comparison again. And aim the first candidate at the records' mix of places instead of the most usual place for every syllable.
+4. `from`: fix the bar line on half-time tracks (use the kick and snare pattern, not only chord changes) and test on tracks from outside.
+5. Let `lock` re-sing a single stubborn syllable with another seed instead of moving it again.
 
-## Plan: timing feel learned from real house acapellas
+## Timing feel from the listener's records: measured, not used
 
-When the data agent has labelled the house acapellas, `steer.py` should learn a small table, `models/steer/feel-house.json`, instead of using rules:
-
-- by position in the bar (16 steps) and by the kind of sound before the vowel: how many ms early or late real singers land, and the spread;
-- phrase lengths in beats, where phrases start in the bar, how long the gaps are and where breaths go, how often a line repeats.
-
-`lock --feel learned` would aim each syllable at the table's offset instead of 0, and `fit` and `adlibs` would use the phrase numbers to warn when a line is longer than singers go without a breath or starts where toplines rarely start. The table is numbers only, so it can stay in `models/steer/`.
+The plan was a table of how many ms early or late real singers land, by place in the bar and by the sound before the vowel, for `lock --feel learned`. Measured on 28 Dec (see the top of this file): by labels and by the timing ruler alike, vowels lean about 10 ms late with a spread of 30 ms, each clip leans its own way, and the labels are themselves 27 ms loose against the ruler. That is too little to copy. `study` keeps counting it (`feel` in `models/steer/lines.json`) and `lock --feel learned` uses it as soon as most labels have passed the aligner's test and the clips agree within 20 ms.
 
 ## Requests
 
-- Data agent: for each acapella, one JSON line per file under `TEMPORARY/steer/labels/`, with `bpm`, `first_bar` (seconds of the first bar line), and `syllables`: a list of `[vowel_start_seconds, end_seconds, "sound before the vowel" or "", midi or null]`. Vowel starts can come from `steer.measure` if words and rough times are known; tell me if you want me to run the ruler over your alignments instead. No track or artist names in the file names.
-- Own model agent: see "For the own model" (CH late by 17 to 28 ms; DH very short). Nothing else needed: `own.timeline` and `own.perform` already give what `prove` uses.
+- Data agent: the labels arrived as asked (thank you). Three more things are asked in the `## Requests` section at the end of `research/voice/notes/data.md` (28 Dec, 02:37): each clip's own aligner sureness and key sureness on its line; the `id` of the earlier clip a clip repeats, once a track gives more than one stretch; and, for its aligner, what the timing ruler measured against the labels (9 ms, spread 27 ms). None of them blocks anything.
+- Own model agent: see "For the own model" (CH late by 17 to 28 ms; DH very short). New on 28 Dec, over 960 sung notes: the first note after a silence is the least accurate (62% within 30 cents, against 73 to 80% for the others), and the same score sung with another take seed moves by 2 notes in 14 on average and up to 6; the built-in `belt` voice gave 0% words on one line. Nothing else needed: `own.timeline` and `own.perform` already give what `prove` uses.
 - Coordinator: decide whether `models/steer/ear.npz` (about 1 MB of weights learned from a non-commercial singing set) may be committed. Until then a fresh checkout needs `steer.py learn` once, which needs that set in `TEMPORARY/`.

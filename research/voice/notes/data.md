@@ -1,24 +1,25 @@
 # House vocals for the own model (`tools/corpus.py`, `tools/align.py`)
 
-Status file of the data agent. A fresh agent can continue from this file alone. Last update: 2026-12-28 02:35.
+Status file of the data agent. A fresh agent can continue from this file alone. Last update: 2026-12-28 03:20.
 
 ## Forecast (read this first)
 
-`python3 tools/corpus.py status` prints this fresh at any time, by the clock, from the tracks finished in the last 25 minutes.
+`python3 tools/corpus.py status` prints this fresh at any time, by the clock, from the voices pulled out in the last 25 minutes (tracks that are only listened to again do not count). `python3 tools/corpus.py mem` prints what every process of this job holds.
 
-Measured 01:11 to 01:28, with the own model's training sharing the graphics chip and two listeners: **1.6 tracks a minute** (it was 0.8 before the split into jobs). Pulling the voice out takes about 30 s per track on the shared chip (1.1 times real time; 2.4 to 3.4 times when the chip is free) and is the limit; listening takes about 30 s per track in each listener, of which speech-to-text is 25 s.
+Measured 02:47 to 03:20: **1.2 tracks a minute** (it was 1.6 to 1.8 before 02:00). Pulling the voice out takes 33 to 46 s per track now (about once real time) and is the limit: the chip is shared with two training runs and with speech-to-text; the processor's load average was 20 to 40 on 12 cores all night.
 
 | What | When | How much | What it rests on |
 | --- | --- | --- | --- |
-| **First pass of their library** (the clearest 30 s or so of singing from each of the 580 tracks, so every singer is in; low voices first) | **about Mon 28 Dec 06:30** if training keeps sharing the chip; about 03:45 if the chip were free | about 4 hours of clips | 52 tracks: 60% of the singing taken is kept, 0.44 minutes a track |
-| **Their whole library** (about 15 hours of singing in 43 hours of music) | **about Mon 28 Dec 19:30** | about 9 hours of clips | same shares |
-| **Web, voice-only files** (279 ccMixter acapellas 12 h, 150 MUSDB18-HQ voices 9.8 h, sample-pack vocals of 3 s or more 0.5 h) | their clearest minute each: taken by the listeners between library tracks from now on, **done by about 06:30** with the library's first pass; the rest of each file about 12 hours of listener time after that | first visit about 5 hours of singing | no separation needed; untested at scale until the first files come through |
-| **Web, full tracks** (428 Jamendo tracks, 28 h) | clearest stretch of each right after the library's first pass: **about 4.5 hours, to about 11:00**; the rest after the library's second pass | about 3 hours of clips from the first visit | library pace |
-| Tier `dry` (voice only and dry) | | **0% so far, expected under 2%** | see "What dry means on real records" |
+| **First pass of their library** (the clearest 30 to 45 s of singing from each of the 580 tracks, so every singer is in; low voices first) | **about Mon 28 Dec 09:00** at this pace (144 visited at 03:20, about 420 to go); about 06:00 if the chip were free | about 4 hours of clips | 144 tracks: 47 to 51% of the singing taken is kept, 0.35 minutes a track |
+| **Their whole library** (about 15 hours of singing in 43 hours of music) | **Mon 28 Dec, evening** | about 8 hours of clips | same shares |
+| **Web, voice-only files** (279 ccMixter acapellas 12 h, 150 MUSDB18-HQ voices 9.8 h, sample-pack vocals of 3 s or more 0.5 h) | their clearest minute each, by the one listener between library tracks: about one file a minute, so **about 7 hours for the first visit of all** (it was two files a minute with two listeners: the memory budget allows one); 53 visited at 03:20 | first visit about 5 hours of singing, 60% kept | 53 files: 28 minutes kept, 4 of them dry |
+| **Web, full tracks** (Jamendo, 28 h and growing) | clearest stretch of each right after the library's first pass | about 3 hours of clips from the first visit | library pace |
+| Tier `dry` (voice only and dry) | | **library 0%; web voice-only files 14% of what is kept** | see "What dry means on real records" |
 
 - The line "first pass of the library finished" is written to `research/voice/LOG.md` when it is.
-- These dates are good to within a third. What moves them: the chip (training paused: separation 2 to 3 times faster, then listening is the limit at about 3 tracks a minute with three listeners), and the processor (load average was 18 to 30 on 12 cores; every job of every agent slows the listeners).
-- Speech-to-text can move to the chip (`CORPUS_STT=mlx`, Whisper large-v3-turbo through MLX, model on disk in `models/corpus/whisper-turbo-mlx/`, helper written in `align.py`, not yet tried): it would cut listening from 30 s to about 10 s a track and hear words better, but takes chip time from training and separation. Off until the coordinator says the chip can carry it.
+- These dates are good to within a third. What moves them: the chip (a free chip pulls voices out 2 to 3 times faster), the processor, and the memory budget below.
+
+**Memory** (the coordinator's budget for this job since 03:05: 11 GB in all; `corpus.py mem`). Measured 03:20 with `footprint` (it counts the chip's memory, `ps` does not): separator helper 2.0 to 2.9 GB, speech-to-text helper 1.8, a listener 1.9 to 2.5 (peaks to 3.5: the checker's spectrograms and the pitch model), first-look job 1.6, main job 0.4 rising to 1.8 with the tracks it reads: **9.1 GB running** (one listener). So: one listener, not two; experiments one at a time through `corpus.guard()` (waits for 35% free memory and for room in the budget, asks the first-look job to step aside when it does not fit and at least 40 tracks are waiting, ends itself under 30% free); each job starts itself afresh when it passes its share (`SHARE`). Both MLX helpers cap what MLX keeps for reuse at 512 MB and print what they hold to their logs. A second listener would cost about 2.5 GB and double the web voice-only files.
 
 ## Where it stands
 
@@ -200,7 +201,7 @@ Not kept, of 36 minutes of singing taken (01:28): 7.3 min between phrases or phr
 
 ## Limits on this machine
 
-One process uses the chip for separation (the MLX helper, about 1 GB); listeners and the first look are processor jobs of 3 threads each at low priority; `wait_for_memory` holds a separation while free memory is under 30%. The first-look job can be paused (`kill -STOP`, `kill -CONT`) when the processor is short; it was, from 01:35, to let the aligner train.
+See "Memory" under the forecast: 11 GB for everything, one separation process on the chip (the MLX helper), one shared speech-to-text helper on the chip for voices pulled out of tracks, the small speech-to-text model on the processor for files that came as voice only, one listener and the first-look job on the processor at 3 threads each and low priority. `wait_for_memory` holds a separation while free memory is under 30%. Experiments (tests, comparisons, training the aligner) go through `corpus.guard()` and queue behind each other.
 
 ## Files
 
