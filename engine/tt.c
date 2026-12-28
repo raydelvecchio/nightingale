@@ -54,6 +54,7 @@ static double *mixL, *mixR, *leadL, *leadR; static int nlead, backing; // lead t
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static float *heldL[MAXT], *heldR[MAXT]; static int held[MAXT], inmix; static char *evb[MAXT]; static size_t evn[MAXT]; // finished tracks, and their lines of events.tsv, wait here to go out in track order
 static float peaks[MAXT][1000]; static float loudest[MAXT], rmsdb[MAXT];
+static float *lfe[MAXT], frontdb[MAXT]; // each track in front: its own energy in twentieths of a second, and how it sits against the band while it sounds (dB; 99: not measured)
 
 static void die(const char *f, ...) {
     va_list a; va_start(a, f);
@@ -554,7 +555,8 @@ static void *render(void *arg) {
     if (stems) { char fn[1200]; snprintf(fn, sizeof fn, "%s/stems/%s.wav", outdir, t->name); for (int i = 0; i < N; i++) { b.L[i] *= .5f; b.R[i] *= .5f; } wav(fn, b.L, b.R, N); for (int i = 0; i < N; i++) { b.L[i] *= 2; b.R[i] *= 2; } }
     pthread_mutex_lock(&mu); heldL[ti] = b.L; heldR[ti] = b.R; held[ti] = 1; // into the mix in track order, whichever finishes first, so the sum is the same on every run
     for (; inmix < nT && held[inmix]; inmix++) { const Track *q = &T[inmix]; float *l = heldL[inmix], *r = heldR[inmix];
-        if ((!*solo || listed(solo, q->name)) && !listed(mute, q->name)) { for (int i = 0; i < N; i++) { mixL[i] += l[i]; mixR[i] += r[i]; } if (num(&q->o, "lead", 0) > 0) { nlead++; for (int i = 0; i < N; i++) { leadL[i] += l[i]; leadR[i] += r[i]; } } }
+        if ((!*solo || listed(solo, q->name)) && !listed(mute, q->name)) { for (int i = 0; i < N; i++) { mixL[i] += l[i]; mixR[i] += r[i]; } if (num(&q->o, "lead", 0) > 0) { nlead++; for (int i = 0; i < N; i++) { leadL[i] += l[i]; leadR[i] += r[i]; }
+                int W = SR / 20, nw = N / W; lfe[inmix] = malloc(4 * (size_t)(nw + 1)); for (int k = 0; k < nw; k++) { double e = 0; for (int i = k * W; i < (k + 1) * W; i++) e += (double)l[i] * l[i] + (double)r[i] * r[i]; lfe[inmix][k] = (float)e; } } }
         free(l); free(r); }
     pthread_mutex_unlock(&mu);
     for (int k = 0; k < 6; k++) free(*au[k]); free(ev); return 0;
@@ -748,7 +750,7 @@ int main(int c, char **v) {
     if (stems) { char fn[1200]; snprintf(fn, sizeof fn, "%s/events.tsv", outdir); FILE *f = fopen(fn, "w"); if (f) { for (int i = 0; i < nT; i++) fwrite(evb[i], 1, evn[i], f); fclose(f); } }
     // a track in front (lead=1, usually the voice) against the band while it sounds: how loud it is next to everything else, and how much it has of 2-8 kHz and of the top
     // next to the band's. Measured before the master, which treats both alike. Printed after every render, with a `!` when the voice is quieter or duller than released records keep it
-    float lb[3] = {0, 0, 0}; int lbon = 0;
+    float lb[3] = {0, 0, 0}; int lbon = 0; for (int t = 0; t < MAXT; t++) frontdb[t] = 99;
     if (nlead) {
         int W = SR / 20, nw = N / W; float *en = malloc(4 * (size_t)(nw + 1)), top = 0; double P[2][3] = {{0}}, z[2][2][2][4] = {{{{0}}}}, c[2][5];
         for (int k = 0; k < nw; k++) { double q = 0; for (int i = k * W; i < (k + 1) * W; i++) q += leadL[i] * leadL[i] + leadR[i] * leadR[i]; en[k] = (float)q; if (en[k] > top) top = en[k]; }
@@ -761,6 +763,12 @@ int main(int c, char **v) {
             }
         }
         for (int k = 0; k < 3; k++) lb[k] = P[1][k] > 1e-12 && P[0][k] > 1e-12 ? (float)(10 * log10(P[0][k] / P[1][k])) : 0; if (P[1][0] <= 1e-9) lbon = 0; free(en);
+        // each track in front by itself, against the band (everything that is not in front) in the twentieths of a second where that track sounds: what `./nightingale sing` sets a new line's level by
+        float *be = malloc(4 * (size_t)(nw + 1)); for (int k = 0; k < nw; k++) { double q = 0; for (int i = k * W; i < (k + 1) * W; i++) { double x = mixL[i] - leadL[i], y = mixR[i] - leadR[i]; q += x * x + y * y; } be[k] = (float)q; }
+        for (int t = 0; t < nT; t++) { if (!lfe[t]) continue; float mx = 0; double sa = 0, sb = 0; for (int k = 0; k < nw; k++) mx = fmaxf(mx, lfe[t][k]);
+            for (int k = 0; k < nw; k++) if (mx > 0 && lfe[t][k] > mx * 1e-3f) { sa += lfe[t][k]; sb += be[k]; }
+            if (sa > 1e-12 && sb > 1e-12) frontdb[t] = (float)(10 * log10(sa / sb)); free(lfe[t]); lfe[t] = 0; }
+        free(be);
     }
     float *a = malloc(4 * (size_t)N), *b = malloc(4 * (size_t)N), *L = malloc(4 * (size_t)N), *R = malloc(4 * (size_t)N), eq[6] = {0}, got6[6] = {0}; for (int k = 0; k < 6; k++) wk[k] = malloc(4 * (size_t)N);
     kept = malloc(sizeof(Tone) * (size_t)(npiece + 1)); hush = calloc(3, (size_t)npiece); same[0] = hush + npiece; same[1] = same[0] + npiece; if (nlead) each(silent, 0, npiece);
@@ -780,7 +788,7 @@ int main(int c, char **v) {
     fprintf(f, "{\"title\":"); jstr(f, title); fprintf(f, ",\"key\":"); jstr(f, key); fprintf(f, ",\"bpm\":%g,\"bars\":%d,\"seconds\":%.2f,\"lufs\":%.1f,\"true_peak\":%.2f,\"gain\":%.6g,\"drive\":%g,\"eq\":[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f],\"balance\":[%.1f,%.1f,%.1f,%.1f,%.1f,%.1f],\"lead\":[%.1f,%.1f,%.1f,%.1f],\"sections\":[", bpm, bars, (double)N / SR, m, 20 * log10(tpk + 1e-9), g, mdrive, eq[0], eq[1], eq[2], eq[3], eq[4], eq[5], got6[0], got6[1], got6[2], got6[3], got6[4], got6[5], lb[0], lb[1], lb[2], (double)lbon / SR);
     for (int i = 0; i < nS; i++) { fprintf(f, "%s{\"name\":", i ? "," : ""); jstr(f, S[i].name); fprintf(f, ",\"bar\":%d,\"bars\":%d,\"story\":", S[i].bar, S[i].bars); jstr(f, S[i].story ? S[i].story : ""); fputc('}', f); }
     fprintf(f, "],\"mix\":["); for (int k = 0; k < 1000; k++) { float x = 0; for (int i = (int)((int64_t)k * N / 1000); i < (int)((int64_t)(k + 1) * N / 1000); i++) x = fmaxf(x, fabsf(L[i])); fprintf(f, "%s%.2f", k ? "," : "", x); }
-    fprintf(f, "],\"tracks\":["); for (int i = 0; i < nT; i++) { fprintf(f, "%s{\"name\":", i ? "," : ""); jstr(f, T[i].name); fprintf(f, ",\"kind\":\"%s\",\"gain\":%g,\"rms\":%.1f,\"level\":%.1f,\"peaks\":[", T[i].kind, num(&T[i].o, "gain", 0), rmsdb[i], loudest[i]); for (int k = 0; k < 1000; k++) fprintf(f, "%s%.3g", k ? "," : "", peaks[i][k]); fprintf(f, "]}"); }
+    fprintf(f, "],\"tracks\":["); for (int i = 0; i < nT; i++) { fprintf(f, "%s{\"name\":", i ? "," : ""); jstr(f, T[i].name); fprintf(f, ",\"kind\":\"%s\",\"gain\":%g,\"rms\":%.1f,\"level\":%.1f", T[i].kind, num(&T[i].o, "gain", 0), rmsdb[i], loudest[i]); if (frontdb[i] < 98) fprintf(f, ",\"front\":%.1f", frontdb[i]); fprintf(f, ",\"peaks\":["); for (int k = 0; k < 1000; k++) fprintf(f, "%s%.3g", k ? "," : "", peaks[i][k]); fprintf(f, "]}"); }
     fprintf(f, "]}\n"); fclose(f); printf("%s: %d bars, %d:%02d, %.1f LUFS\n", title, bars, N / SR / 60, N / SR % 60, m);
     // say what is off, so nobody has to go looking for it
     static const char *bn[6] = {"sub (20-60 Hz)", "bass body (60-120 Hz)", "low mids (120-500 Hz)", "mids (0.5-2 kHz)", "highs (2-8 kHz)", "fizz (8-16 kHz)"};
