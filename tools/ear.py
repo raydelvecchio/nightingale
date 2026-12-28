@@ -98,7 +98,7 @@ def line_of(song, name):
         if w[0] in ("bpm", "swing") and len(w) > 1: S[w[0]] = float(w[1])
         elif w[0] == "key": S["key"] = " ".join(w[1:])
         elif w[0] == "groove": S["groove"] = ([float(x) for x in w[1:] if x != "|"] + [0.] * 16)[:16]
-        elif w[0] in ("sing", "voice", "say") and len(w) > 1 and w[1] == name:
+        elif w[0] in ("sing", "chant", "voice") and len(w) > 1 and w[1] == name:
             head, _, body = l.partition("|"); S["text"] = l; S["set"] = dict(a.split("=", 1) for a in head.split()[2:] if "=" in a); beat = 0.; first = True
             for tok in body.split() if w[0] == "sing" else []:
                 if tok.startswith("@"): beat = float(tok[1:]); first = True; continue
@@ -209,9 +209,9 @@ def gate(argv, listen=False):
     if sung and C is None: ask = subprocess.Popen([sys.executable, f"{ROOT}/tools/steer.py", "check", song, "--line", o["line"]], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, cwd=ROOT)  # the notes against the track, while this listens
     if N is None: N = numbers_of(wav, sc); K["audio"] = {akey: N}
     if o.get("words") and wkey and W is None: t1 = time.time(); W = dict(zip(("share", "heard"), heard_words(wav, sc["words"]))); W["seconds"] = round(time.time() - t1, 1); W["new"] = True; K["words"] = {wkey: dict(W, new=False)}
-    N = dict(N, **reach(sc))
+    N = dict(N, **reach(sc)); notes = []
     if W: N["words"] = W["share"]
-    notes = []
+    if sc and sc["set"].get("feel") == "robot" and N.pop("still", None) is not None: notes.append("autotuned or pitch too flat: not checked, the line asks for a flat pitch by name (feel=robot)")
     if ask:
         out = ask.communicate()[0]
         if ask.returncode in (0, 1): C = list(dict.fromkeys(re.sub(rf"^!\s*{re.escape(o['line'])}:\s*", "", l) for l in out.splitlines() if l.startswith("!"))); K["clash"] = {skey: C}

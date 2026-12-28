@@ -1941,7 +1941,10 @@ def gate(wav, song_path=None, name=None, kind="sung"):
     import json, subprocess, time
     if not hasattr(gate, "there"): gate.there = os.path.exists(GATE) and bool(re.search(r"""["']gate["']""", open(GATE).read())); gate.took = 0.
     if not gate.there: return None
-    t0 = time.time(); r = subprocess.run([sys.executable, GATE, "gate", wav] + (["--song", song_path, "--line", name] if song_path and name else []) + ["--kind", kind, "--json"], capture_output=True, text=True, cwd=ROOT); gate.took += time.time() - t0
+    ask = lambda more: subprocess.run([sys.executable, GATE, "gate", wav] + more + ["--kind", kind, "--json"], capture_output=True, text=True, cwd=ROOT)
+    t0 = time.time(); r = ask(["--song", song_path, "--line", name] if song_path and name else [])
+    if r.returncode not in (0, 1) and kind == "spoken": r = ask([])  # a gate that does not know the chant statement yet still listens to the file (the notes are read by the clash check here either way)
+    gate.took += time.time() - t0
     if r.returncode not in (0, 1): return None
     try: d = json.loads(r.stdout[r.stdout.index("{"):]); return [dict(check=str(q.get("check") or q.get("name") or "check"), says=str(q.get("says") or q.get("name") or "").lstrip("! "), proven=bool(q.get("proven", True))) for q in d.get("fails", []) if not q.get("ok", False)]
     except (ValueError, AttributeError, TypeError): return [dict(check="check", says=l[1:].strip(), proven=True) for l in r.stdout.splitlines() if l.startswith("!")] if r.returncode == 1 else []
@@ -1999,7 +2002,7 @@ def sung(song_path, outdir, draft=False):
             if not quiet and r["check"] != "key" and k not in told: told[k] = 1; print(f"! {ln['name']} ({what}): {r['says'] or r['check']}" + ("" if r["proven"] else " (a warning: this check is not proven on rated takes yet)"))
         return rows
     again = lambda rows: [r for r in rows if r["proven"] and r["check"] not in ("key", "robotic")]  # what another performance could cure: not the notes, and not who sings
-    new = lambda rows, before: [r for r in rows if r["proven"] and (r["check"], r["says"]) not in {(q["check"], q["says"]) for q in before}]  # what a later step added to the faults
+    new = lambda rows, before: [r for r in rows if r["proven"] and r["check"] not in {q["check"] for q in before}]  # the checks a later step fails that the sound before it passed
 
     def off(ln, f=None):  # how far each sung note of a line sits from its written note, in cents, from the settled part of its sound: dict(cents, strong: which are stressed, held or end a phrase, words, far: [(word, cents)] the strong ones more than OFFCENTS off, mean)
         x, sr = sf.read(f or f"{outdir}/{ln['name']}.sung.wav", dtype="float32"); rows = []

@@ -2,9 +2,9 @@
 
 **STRICT RULE: no voice may sound like AI.** A voice in a track is a recording of a real person, at the pitch and pace they performed it, or a line sung by an engine the person rated 4 or more on the auditions page. A recording is never tuned, stretched or shifted, and a render stops if a song asks for that. Do not add another voice generator, and do not work around this. People hear a fake voice in half a second and it ruins everything around it.
 
-Best to worst: **their own voice**, **a real reader** from the people library, **a sung line** from `./nightingale sing` (a guide vocal: something to lay over the track, edit and judge the idea by), then nothing at all. No voice beats a doubtful voice.
+Best to worst: **their own voice**, **a real reader** from the people library, **a sung line** from `./nightingale sing` (a guide vocal: something to lay over the track, edit and judge the idea by), **a chanted line** from `./nightingale sing --spoken` (a spoken hook, rated 4 once: also a guide), then nothing at all. No voice beats a doubtful voice.
 
-What made earlier voices sound fake, so nobody repeats it: text-to-speech of any kind, tuning onto exact notes, moving a hook around in pitch, echo throws on every word, stretching a line to fit a bar, and flat sentences read by someone who was not performing.
+What made earlier voices sound fake, so nobody repeats it: text-to-speech of any kind (one recipe is the exception, the chanted line below, and only as it was rated), tuning onto exact notes, moving a hook around in pitch, echo throws on every word, stretching a line to fit a bar, and flat sentences read by someone who was not performing.
 
 ## A voice in front of a track
 
@@ -27,14 +27,14 @@ When they give you words to hear in the track, one command does all of it on the
 
     ./nightingale sing "my booty shake from the left to the right" --who "a woman" --name hook
 
-1. It writes the words as a line: a rhythm on the song's grid and notes in its key, answered by a varied repeat. `--once` leaves the repeat out, `--bars 2` is the length of one pass, `--feel chant` or `sung` chooses between one note with lifted stresses and a tune.
-2. It picks the singer from `--who`: a woman (azure) or a man (tiger), `low` or `high`, and for the woman also `soft`, `breathy`, `belting`, `bright`, `warm`. It prints what it honoured, what it only approximated and what it could not do. Tell the person the last two.
+1. It writes the words as a line: a rhythm on the song's grid, and notes chosen against the song where the line plays. Stressed and held syllables take a note of the chord the bass implies, every note is one of the key's five main notes or a note the track plays there, and no note sits a semitone or a tritone from the bass or a chord. The line moves like a hook (three or more notes, none more than twice in a row, a rise or a fall onto a stressed word) and is answered by a repeat that ends somewhere else. `--once` leaves the repeat out, `--bars 2` is the length of one pass, `--feel chant` asks for one or two notes on purpose.
+2. It picks the singer from `--who`, among the voices the person rated 4: a woman (azure, or leona), a man (tiger, or triton), a deep man or a baritone (apollo); `low` or `high`, and for azure also `soft`, `breathy`, `belting`, `bright`, `warm`. `--voice NAME` names one. It prints which voice it picked, what it honoured, what it only approximated and what it could not do. Tell the person the last two.
 3. It puts the line in front (its own track, `lead=1`, at `--level -9`) at the first drop, or `--at SECTION`, or `--bar N`.
-4. It sings, renders and plays from that bar, and prints the seconds of each step. A four-bar line takes about 10 seconds to sing; the rest of the wait is the render of the song.
+4. It sings in the singer's own pitch style, checks the result, sends it through the vocal chain, renders and plays from that bar, and prints the seconds of each step. A four-bar line takes a few seconds to sing (three times that when a stressed syllable comes out off its note and the tuning is searched); the rest of the wait is the render of the song. If a check still fails it prints `! not played` and does not start playback: fix it, or tell the person what is wrong first.
 
 The line is now text in the song (the **sing** paragraph of GUIDE.md has every setting):
 
-    sing hook voice=azure | @0.5 my:A4:0.5 boo/ty:A4/F4:0.5/0.5 shake:F4:1 from:G4:0.5 ... @8.5 my:A4:0.5 ...
+    sing hook voice=azure | @-0.5 my:C4:0.5 boo/ty:C4/D4:0.5/0.5 shake:G4:1 from:E4:0.5 ... @7.5 my:C4:0.5 ...
     track hook vox lead=1 level=-9
     pattern hook_drop1 hook hook .*255
 
@@ -42,10 +42,35 @@ The line is now text in the song (the **sing** paragraph of GUIDE.md has every s
 - **Other words in the same place, same singer**: the command again with the same `--name`.
 - **Another place**: the same `--name` with `--at` or `--bar`. For a second place as well, write a second pattern by hand and name it in that section.
 - **Mix it like any track**: `level`, `rev`, `dly`, `hp`, `duck` on its track, changes in the section (`hook_drop1[from=9]`), `./nightingale mute hook`, `./nightingale solo hook`.
-- **A real singer's voice on it**: `--as f1` or `f3` (women), `m1` or `m3` (men) re-records the sung take in the voice of a trained singer, from a clip of them singing. The line plays at once in the singer's own voice and again about 35 seconds later re-recorded; after that it is kept and costs nothing. `--as off` takes it away. The person rated these re-recordings 4 and 5 one evening and gave one of the same files 2 the next morning, so play it and ask before relying on it.
+- **A real singer's voice on it**: `--as f1` or `f3` (women), `m1` or `m3` (men) re-records the sung take in the voice of a trained singer, from a clip of them singing. The line plays at once in the singer's own voice and again about 35 seconds later re-recorded; after that it is kept and costs nothing. `--as off` takes it away. The person rated these re-recordings 4 and 5 one evening and gave one of the same files 2 the next morning, so play it and ask before relying on it. It only holds inside the singer's own range: a man's line a tone above what m1 sings in his clip came out "cracking", so a line outside the range is not re-recorded (a `!` says so), and a re-recording that fails a check the singer's own voice passes is dropped for that line by the tool.
+- **The flat, tuned sound as an effect**: `--feel robot` (or `feel=robot` on the line) holds the pitch flat on every note. The person called it "autotuned" and "super robotic" when it was the default, and "daft punk style hell yea" on a man's voice: use it only when they ask for that sound.
 - **Check the words** as for any voice: speech-to-text on the sung line or the mix. If it cannot hear them, neither can a crowd.
 - **Measure a sung file**: `./nightingale vocal check FILE...` gives a sung voice a score from 0 to 100 against ranges measured on real singers, with a `!` line for each defect. `./nightingale vocal compare A B` puts two files side by side. It finds scratches, clicks and frozen notes. It cannot tell whether a voice sounds human: only the person can.
-- It is a guide vocal. Their own voice or a real recording still comes first for a release, and the terms of the singing voice used have to be checked before a track with it goes out.
+- It is a guide vocal. Their own voice or a real recording still comes first for a release, and the terms of the singing voice used have to be checked before a track with it goes out. The terms of triton and apollo need their maker's permission for a commercial release.
+
+### What is checked on every line, and what each `!` means
+
+Everything the person has said about a sung voice is a check that runs on every line the studio sings or chants, on every render that changes a line or what the song plays under it. The tool fixes what it can by itself and says what it changed; what is left is printed with `!`. Fix those before they hear the line, or tell them what is wrong first.
+
+| The `!` says | They said | What the tool did, and what to do |
+| --- | --- | --- |
+| `'shake' F4 over a bass E, a semitone apart` (or a tritone, or outside the key, or held outside the key's five main notes) | "the key is horribly mismatched" | A line the tool wrote is rewritten by itself. For a line edited by hand, take the note it offers, or run `tools/steer.py check songs/NAME.song --fix`. |
+| `phrase 1 has no hook's contour` | "super robotic", "sounds autotuned" on lines that sat on one note | Change the notes so the phrase moves, or write `feel=chant` on the line if one note is meant. |
+| `'left' is sung 80 cents sharp of its written note` | the same key complaint | The tool already searched the singer's tuning. Change that note or the ones around it: the singer leans away from it there. |
+| `the re-recording as m1 is not used` / `failed the check above` | "his voice sounds like it's cracking" | The line plays in the singer's own voice. Pick a singer whose range holds the line, or leave `as=` out. |
+| `choppy`, `word endings missing`, `music or another voice in the file`, `spoken, not sung` (from the gate, `tools/ear.py gate`) | "hella choppy", "skipping", "just spoken" | The line was sung again as another performance, twice at most. If it still fails: other words, other notes, or another voice. |
+| `the person has not rated the voice ...` / `robotic` | no voice may sound like AI | Singing again cannot fix it. Put a take on the auditions page and let them rate it before it goes in a track. |
+| `the voice in front pokes out of the track` / `is duller than the track` / `has no top` / `will be drowned out` (the `front` line of a render) | "the singing seems to be much lower quality than the background track itself", "lyrics get drowned out" | Keep the vocal chain on (no `dry=1`), then move the track's `level` a step. |
+| `(a warning: this check is not proven on rated takes yet)` | | It blocks nothing. Mention it if they complain about that take. |
+| `! not played` | | A line still failed. Nothing is played until you fix it or have told them. |
+
+The limits behind these are measured on the takes they rated, and are in the code beside each check. Passing every check does not make a voice good: only the person's rating does.
+
+## A chanted line
+
+    ./nightingale sing "my booty shake from the left to the right" --spoken --name hook
+
+This writes `chant hook | my booty shake from the left to the right` into the song, with a track and a pattern like a sung line. A speech model says the words three times in one breath, bored and flat, and the middle statement is kept; its stressed syllables go on the song's 16ths and every syllable is moved to the nearer of two notes that agree with the bass (the key's first note and fifth unless one would clash). It is **spoken, not sung**, and the person rated this recipe 4 once, on one line ("very well timed, cool voice"); every other spoken voice they heard got 1 to 3. So it is a guide for a chanted hook and nothing more: say so, and play it before relying on it. New words take two to four minutes the first time (the speech model reads them; the tool prints the time) and are kept; `repeat=2` on the line says the words twice instead of four times. `--who "a description"` asks for another voice, which nobody has rated: it prints a `!`. The weights of the speech model have their own terms: check them before a release.
 
 Two older ways to sing have no command any more:
 

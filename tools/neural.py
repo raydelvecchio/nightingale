@@ -16,11 +16,12 @@ Controls (after a take's own words in a score comment `# neural BODY = VOICE key
   speed    0.5..2  how quickly the mouth moves into each sound (consonants snap or drawl)
   keep     0.3..0.5  the share of a short note its vowel keeps (0.5, as the listener rated it: consonants are clipped). Lower, for the teacher's run clips only: consonants take up to real singers' lengths
   expr     0..1    how much the model's own pitch style (slides, vibrato) is used; 0 is plain
-  tune     0..1    1 pulls every note's centre exactly onto the score (the middle of the whole note, consonants included); 0 leaves the model's own intonation
-           vowel   short for tune=1 near=35
-  near     cents   0: off. Otherwise the steady part of every vowel is looked at after all the above, and where its middle sits further than this from the written note, that note's whole curve
-                   is moved by the difference and joined smoothly to its neighbours. A shift, not a flattening: the slide in, the drift, the vibrato and the release keep their shape and size,
-                   and a vowel within the limit is not touched. (Why: on a note that is half consonants, tune centres the consonants and can leave the vowel two or three semitones off.)
+  tune     0..1    1 pulls every note's centre exactly onto the score; 0 leaves the model's own intonation. What it centres is the middle of the whole note, and a note runs on to the
+                   next vowel: on a note that is half consonants ('left', 'shake') the consonants are centred and the vowel is thrown up to three semitones off
+           vowel   the model's own intonation, with every vowel checked against its note (short for tune=0 near=35, or the `near` that is given)
+  near     cents   0: off. Above 0, the steady part of each vowel (the calmest half of the vowel's frames) is compared with its written note after `tune`; where it sits further off than this,
+                   that note's whole curve is moved by the difference and joined smoothly to its neighbours. A shift, never a flattening: the slide in, the drift, the vibrato and the
+                   release keep their shape and size, and a vowel already within the limit is left exactly as it was sung
   vib      0..2    scales the vibrato and wobble the model sang around each note
   air      0/1     take a breath before each phrase     steps  diffusion steps (20 as rated; more: cleaner, slower)     depth  0..1  how much the diffusion repaints
   draft    0/1     1: a quick first listen, about half the wait: 6 diffusion steps instead of 20. The words, notes and timing are the same; the tone has a little less fine detail (measured in research/voice/notes/fast.md)
@@ -268,8 +269,8 @@ def val(k, v):
 
 
 def settle(C):
-    """Named settings become the numbers they stand for: tune=vowel is tune=1 with near=35 (or the `near` that was given)."""
-    if C["tune"] == "vowel": C["tune"] = 1.; C["near"] = C["near"] or 35.
+    """Named settings become the numbers they stand for: tune=vowel is tune=0 with near=35 (or the `near` that was given)."""
+    if C["tune"] == "vowel": C["tune"] = 0.; C["near"] = C["near"] or 35.
     return C
 
 
