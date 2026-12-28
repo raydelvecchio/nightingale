@@ -1694,52 +1694,65 @@ def _listed(v):
     return [str(x) for x in v] if isinstance(v, list) else [x.strip() for x in str(v or '').split(';') if x.strip()]
 
 
+def ia_tracks(ident, tier, voice):
+    """The tracks of one release as tasks: one compressed copy per track."""
+    try:
+        m = ia_meta(ident)
+    except Permanent:
+        return []
+    out = []
+    md = m.get('metadata') or {}
+    tracks = {}
+    for f in m.get('files') or []:
+        # one file per track: the compressed copy the site offers (the line is slow), else the original
+        if f.get('format') not in IA_LOSSY and not (f.get('source') == 'original' and ext_of(f.get('name', '')) in AUDIO_EXT):
+            continue
+        base = re.sub(r'\.\w+$', '', f.get('original') or f.get('name') or '')
+        rank = IA_LOSSY.index(f['format']) if f.get('format') in IA_LOSSY else 50
+        if base not in tracks or rank < tracks[base][0]:
+            tracks[base] = (rank, f)
+    for base, (rank, f) in sorted(tracks.items()):
+        try:
+            secs = float(f.get('length')) if ':' not in str(f.get('length')) else _secs(f.get('length'))
+        except (TypeError, ValueError):
+            secs = None
+        size = int(f.get('size') or 0)
+        if (secs and not 60 <= secs <= 900) or size > 60e6:
+            continue                                   # jingles, and hour-long DJ sets of other people's records
+        url = 'https://archive.org/download/%s/%s' % (urllib.parse.quote(ident), urllib.parse.quote(f['name']))
+        dest = os.path.join(TEMP, 'archive', safe_name(ident), safe_name(f['name'].replace('/', '_')))
+        rec = {'key': url, 'file_url': url, 'page_url': 'https://archive.org/details/' + ident,
+               'title': f.get('title') or base, 'artist': f.get('artist') or f.get('creator') or md.get('creator'),
+               'album': md.get('title'), 'released': md.get('date') or md.get('year'),
+               'licence': md.get('licenseurl') or 'not stated', 'tags': _listed(md.get('subject'))[:40],
+               'bpm': None, 'language': md.get('language') if isinstance(md.get('language'), str) else None, 'sex': None,
+               'notes': None, 'has_voice': voice, 'voice_note': 'the release is tagged vocal' if tier == 0 else 'not stated',
+               'kind': 'track', 'role': 'mix', 'group': 'archive:' + ident, 'tier': tier, 'site_sha1': f.get('sha1'),
+               'site_format': f.get('format')}
+        out.append((url, 'archive %s %s' % (ident, f['name'][:40]), (lambda url=url, dest=dest, rec=rec: archive_fetch(url, dest, rec)), size))
+    return out
+
+
 def archive_tasks(args):
+    """Breadth first: the first track of every release of a tier, then their further tracks."""
     seen = set()
     for tier, voice, query in IA_QUERIES:
-        ids = ia_items(query)
+        ids = [x for x in ia_items(query) if x not in seen]
+        seen |= set(ids)
+        name = 'releases tagged vocal' if tier == 0 else 'house of every kind'
         log('archive: %d releases for tier %d (%s)' % (len(ids), tier, 'subjects name a voice' if tier == 0 else 'house of every kind'))
-        for ident in ids:
-            if ident in seen:
-                continue
-            seen.add(ident)
-            if getattr(args, 'forecast', False) and not os.path.exists(os.path.join(CACHE, 'archive', 'items', safe_name(ident) + '.json')):
-                yield ('archive-release:' + ident, 'release not listed yet', None, 0, 'releases not looked at yet')
-                continue
-            try:
-                m = ia_meta(ident)
-            except Permanent:
-                continue
-            md = m.get('metadata') or {}
-            tracks = {}
-            for f in m.get('files') or []:
-                # one file per track: the compressed copy the site offers (the line is slow), else the original
-                if f.get('format') not in IA_LOSSY and not (f.get('source') == 'original' and ext_of(f.get('name', '')) in AUDIO_EXT):
+        for further in (False, True):
+            part = '%s: %s' % (name, 'further tracks' if further else 'first track of each release')
+            if getattr(args, 'only', None) and args.only not in part:
+                continue                                   # a lane that wants another part: do not list these releases
+            for ident in ids:
+                if getattr(args, 'forecast', False) and not os.path.exists(os.path.join(CACHE, 'archive', 'items', safe_name(ident) + '.json')):
+                    if not further:
+                        yield ('archive-release:' + ident, 'release not listed yet', None, 0, 'releases not looked at yet')
                     continue
-                base = re.sub(r'\.\w+$', '', f.get('original') or f.get('name') or '')
-                rank = IA_LOSSY.index(f['format']) if f.get('format') in IA_LOSSY else 50
-                if base not in tracks or rank < tracks[base][0]:
-                    tracks[base] = (rank, f)
-            for base, (rank, f) in sorted(tracks.items()):
-                try:
-                    secs = float(f.get('length')) if ':' not in str(f.get('length')) else _secs(f.get('length'))
-                except (TypeError, ValueError):
-                    secs = None
-                size = int(f.get('size') or 0)
-                if (secs and not 60 <= secs <= 900) or size > 60e6:
-                    continue                                   # jingles, and hour-long DJ sets of other people's records
-                url = 'https://archive.org/download/%s/%s' % (urllib.parse.quote(ident), urllib.parse.quote(f['name']))
-                dest = os.path.join(TEMP, 'archive', safe_name(ident), safe_name(f['name'].replace('/', '_')))
-                rec = {'key': url, 'file_url': url, 'page_url': 'https://archive.org/details/' + ident,
-                       'title': f.get('title') or base, 'artist': f.get('artist') or f.get('creator') or md.get('creator'),
-                       'album': md.get('title'), 'released': md.get('date') or md.get('year'),
-                       'licence': md.get('licenseurl') or 'not stated', 'tags': _listed(md.get('subject'))[:40],
-                       'bpm': None, 'language': md.get('language') if isinstance(md.get('language'), str) else None, 'sex': None,
-                       'notes': None, 'has_voice': voice, 'voice_note': 'the release is tagged vocal' if tier == 0 else 'not stated',
-                       'kind': 'track', 'role': 'mix', 'group': 'archive:' + ident, 'tier': tier, 'site_sha1': f.get('sha1'),
-                       'site_format': f.get('format')}
-                yield (url, 'archive %s %s' % (ident, f['name'][:40]), (lambda url=url, dest=dest, rec=rec: archive_fetch(url, dest, rec)),
-                       size, 'releases tagged vocal' if tier == 0 else 'house of every kind')
+                tracks = ia_tracks(ident, tier, voice)
+                for t in (tracks[1:] if further else tracks[:1]):
+                    yield t + (part,)
 
 
 def archive_fetch(url, dest, rec):

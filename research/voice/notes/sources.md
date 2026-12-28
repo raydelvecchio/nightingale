@@ -183,7 +183,7 @@ Lanes now, 6 connections in all (the limit was raised to 6 on 12-28):
 - `tracks`, 1: Jamendo tracks with a voice tag, then Internet Archive releases tagged vocal, then the rest of Jamendo, then the rest of the Archive.
 - `voices`, 1: first what the fast host gives in minutes (NUS-48E, MUSDB18-HQ voices, 30 clips of each M4Singer singer, the MUSDB test mixes, 60 more clips of each GTSinger singer), then speech (first 20 minutes of each accent and sex), the rest of the sample packs, the rest of speech, the rest of M4Singer and GTSinger.
 
-Note for the coordinator: the model's own downloader (`models/own/src/dl_all.sh`) runs with 4 connections of its own on the same line, so the computer is above 6 connections in total whenever both jobs run.
+Note for the coordinator: the model's own downloader (`models/own/src/dl_all.sh`) ran with 4 connections of its own on the same line until about 01:00 on 12-28, so the computer was above the limit while both ran. It was not running at 01:34.
 
 ## Order inside each source: many people first
 

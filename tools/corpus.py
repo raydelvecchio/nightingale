@@ -835,10 +835,13 @@ def records_save(name, R, only=None):
     _tx(name, fn)
 
 
-def claim(name, key, secs=1200):
-    """This process takes one track for itself. Returns its record as it is now, or None when another running job holds it."""
+def claim(name, key, secs=1200, make=None):
+    """This process takes one track for itself. Returns its record as it is now, or None when another running job holds it.
+    `make`: the record to start from when the file has none yet."""
     def fn(cur):
-        r = cur.get(key); b = r.get("busy") if r else None
+        r = cur.get(key)
+        if not r and make: r = cur[key] = make
+        b = r.get("busy") if r else None
         if not r: return None
         if b and b[0] != os.getpid() and time.time() - b[1] < secs:
             try: os.kill(b[0], 0); return None
@@ -1448,6 +1451,8 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
     who(d, key, kept)
     if meta:  # what the source itself says about the singer is used before anything worked out here; a hint is kept as a hint
         for c in kept:
+            if meta.get("who") and meta.get("source") in ("ccmixter", "stems", "archive"): c["singer"] = c["singer"].replace(f"H-{key}", f"H-{meta['who']}")   # one name for one artist's files
+            c["style"] = "house" if meta.get("source") == "packs" or (meta.get("style_rank") if meta.get("style_rank") is not None else 99) <= 16 else "song"
             if meta.get("sex") in ("female", "male"): c["sex"] = meta["sex"][0]; c["sex_from"] = "source"
             if meta.get("accent") and meta["accent"] != "not stated": c["accent"] = meta["accent"]
             if meta.get("accent_hint"): c["accent_hint"] = meta["accent_hint"]
@@ -1574,7 +1579,7 @@ def export(src="library", confirmed=None):
         if os.path.basename(os.path.dirname(js)) in skip: continue
         if not c or not c.get("tier") or c.get("repeat") or c.get("labels") != "done" or c.get("exported") or not os.path.exists(wav): continue
         sg = _singer_id(c, os.path.dirname(js), S, bar); o = f"{dst}/{sg}/{c['id']}"; os.makedirs(os.path.dirname(o), exist_ok=True)
-        j = dict(ph=c["ph"], ph_durs=c["ph_durs"], notes=c["notes"], words=c["words"], source="house", origin="web" if str(c["origin"]).startswith("web") else "library", tier=c["tier"], lang=c["lang"], clip=c["id"], chain=c["chain"],
+        j = dict(ph=c["ph"], ph_durs=c["ph_durs"], notes=c["notes"], words=c["words"], source=c.get("style", "house"), origin="web" if str(c["origin"]).startswith("web") else "library", tier=c["tier"], lang=c["lang"], clip=c["id"], chain=c["chain"],
                  labels_by=c.get("labels_by", "aligner"), labels_ok=bool(c.get("labels_ok")))   # labels_ok false: the aligner was under its bar when it placed these sounds (the best available; fit for timing statistics, weak for tone)
         for k in ("bpm", "beat0", "key", "first_bar", "lang_sure", "accent_hint", "why", "sure"):
             if c.get(k) is not None: j[k] = c[k]
@@ -1663,8 +1668,9 @@ def look_ahead():
 
 
 def listen(n):
-    """corpus.py run --listen N: a listener. It takes tracks whose voice the main job has already pulled out and does the processor's part: pitch,
-    words, checks, clips, labels. Any number may run beside the main job; each track is held by one job at a time."""
+    """corpus.py run --listen N: a listener. It does the processor's part (pitch, words, checks, clips, labels) for tracks whose voice the main job
+    has already pulled out: the library's first, then the web's; and when none waits it takes the web's voice-only files, which need no
+    separation. Any number may run beside the main job; each file is held by one job at a time."""
     lock = f"corpus-listen-{n}.lock"; idle = 0
     if _locked(lock): log("! this listener is already running"); return
     while not os.path.exists(STOP):
@@ -1673,13 +1679,15 @@ def listen(n):
             got = claim("library", r0["key"])
             if got and _pend(got): break
             if got: give_back("library", got); got = None
-        if not got:
-            idle = idle + 1 if not _alive("corpus.lock") else 0
-            if idle > 60: break   # the main job has been gone for five minutes and nothing is waiting
-            time.sleep(5); continue
-        try: o = take(got, kind=got.get("kind") or kind_of(got.get("name_key", "")), stage="b"); _line("library", got, o, f"listener {n}")
-        except Exception as e: got["status"] = f"failed: {type(e).__name__}: {str(e)[:120]}"; log(f"! a track failed and was set aside: {type(e).__name__}: {str(e)[:120]}")
-        give_back("library", got)
+        if got:
+            try: o = take(got, kind=got.get("kind") or kind_of(got.get("name_key", "")), stage="b"); _line("library", got, o, f"listener {n}")
+            except Exception as e: got["status"] = f"failed: {type(e).__name__}: {str(e)[:120]}"; log(f"! a track failed and was set aside: {type(e).__name__}: {str(e)[:120]}")
+            give_back("library", got); idle = 0; continue
+        got, how = _next_web()
+        if got: _web_take(got, how, f"listener {n}, {how}"); give_back("corpus-web", got); idle = 0; continue
+        idle = idle + 1 if not _alive("corpus.lock") else 0
+        if idle > 60: break   # the main job has been gone for five minutes and nothing is waiting
+        time.sleep(5)
     try: os.remove(f"{REC}/{lock}")
     except OSError: pass
 
@@ -1692,8 +1700,10 @@ def run(once=False, limit=None):
     Safe to stop (touch data-record/STOP-corpus, or kill it) and to start again: every finished stretch is in the record and its voice on disk."""
     if _locked(): log("! another main job is already running (data-record/corpus.lock)"); return
     if os.path.exists(STOP): os.remove(STOP)
-    done_now = 0; last = time.time(); n_last = None; mode = "first pass"; stop = lambda: os.path.exists(STOP) or (limit is not None and done_now >= limit)
+    done_now = 0; last = time.time(); n_last = None; mode = "first pass"; stop = lambda: os.path.exists(STOP) or (limit is not None and done_now >= limit); lastw = time.time(); nw_last = None
     while not stop():
+        nw = sum(1 for r in records("corpus-web").values() if r.get("regions_done")); nw_last = nw if nw_last is None else nw_last   # what the listeners took from the web is handed over as well
+        if nw - nw_last >= BATCH or (nw > nw_last and time.time() - lastw > 900): _hand_over("web", lastw, "web"); lastw = time.time(); nw_last = nw
         R = scan(quiet=True); new = sorted([r for r in R.values() if r["status"] == "new"], key=lambda r: (kind_of(r.get("name_key", "")) != "acapella", r["key"]))
         ready = sorted([r for r in R.values() if r["status"] == "ranked" and _pend(r)], key=_want); hands = _listeners(); nv = sum(1 for r in R.values() if r.get("regions_done")); n_last = nv if n_last is None else n_last
         first = sorted([r for r in R.values() if r["status"] == "ranked" and not r.get("regions_done") and not _pend(r)], key=_want)
@@ -1742,37 +1752,81 @@ def run(once=False, limit=None):
             try: o = take(got, kind=kd(got), most=BEST if mode == "first pass" and not _pend(got) else None, stage="b" if _pend(got) else None); done_now += 1; _line("library", got, o, mode)
             except Exception as e: got["status"] = f"failed: {type(e).__name__}: {str(e)[:120]}"; log(f"! a track failed and was set aside: {type(e).__name__}: {str(e)[:120]}")
         give_back("library", got)
-    _hand_over("library", last, mode)
+    _hand_over("library", last, mode); _hand_over("web", lastw, "web")
     try: os.remove(f"{REC}/corpus.lock")
     except OSError: pass
 
 
-def _queue_pass(stop, first=True):
-    """What the gather agent fetched from the web (data-record/queue.jsonl). A file stated to be voice only skips separation and is checked like everything
-    else; a full track goes through the chain (first visit: its clearest stretch; second: the rest) and its copy is deleted once all its voice is
-    recorded; of true stems the voice is taken. GTSinger's extra singers are left to the own model, which reads their hand-made labels itself.
-    Men, Spanish and UK-tagged voices first. Returns True when it did something."""
+OWN_LABELS = ("GTSinger", "NUS-48E", "M4Singer", "L2-ARCTIC")   # sets that come with their own sound timings: the own model's readers take them, not this job
+
+
+def _queue():
+    """The web queue's lines that are this job's, in the order they are worked on: what the training set lacks first (men, Spanish, a stated accent),
+    then in the collector's order. Not this job's: sets with their own labels, the mix of a truth pair, files under 3 s, files not on disk."""
     try: Q = [json.loads(l) for l in open(f"{REC}/queue.jsonl") if l.strip()]
-    except FileNotFoundError: return False
-    R = records("corpus-web"); did = 0; mode = "web, first visit" if first else "web, the rest"; t_start = time.time()
-    def open_(q):
-        r = R.get((q.get("sha1") or "")[:12]); st = str((r or {}).get("status", "new"))
-        return q.get("sha1") and q.get("source") != "gtsinger-more" and (q.get("role") != "mix" or q.get("kind") == "track") and (q.get("seconds") or 0) >= 3 and not st.startswith(("skip", "failed", "done")) and (not first or not (r or {}).get("regions_done"))
-    todo = sorted([q for q in Q if open_(q)], key=lambda q: (0 if "male" in str(q.get("sex")).replace("female", "") or "es" in str(q.get("language")) or q.get("accent_hint") else 1, q.get("kind") != "acapella", q.get("n", 0)))
-    for q in todo:
-        if stop() or did >= BATCH * 4: break
-        k = q["sha1"][:12]; path = q["path"] if os.path.isabs(q["path"]) else f"{ROOT}/{q['path']}"
-        r = R.get(k) or dict(key=k, path=path, sha1=q["sha1"], seconds=q.get("seconds"), kind="track" if q["kind"] == "track" else "acapella", source=q.get("source"), group=q.get("group"), bpm=q.get("bpm"), status="new", found=time.strftime("%Y-%m-%d %H:%M")); R[k] = r
-        if not os.path.exists(path): r["status"] = "skip: file not on disk"; continue
-        try:
-            if "regions" not in r: rank(r)
-            if r["status"].startswith("skip"): records_save("corpus-web", R, only=[r]); continue
-            r["web_source"] = q.get("source"); o = take(r, src="web", kind=r["kind"], origin="web", most=BEST if first and r["kind"] == "track" else None, meta=q); did += 1; _line("web", r, o, mode)
-            if r["kind"] == "track" and r["status"] == "done" and os.path.realpath(path).startswith(os.path.realpath(f"{ROOT}/TEMPORARY/web") + os.sep): os.remove(path); r["copy"] = "deleted after its voice was taken"
-        except Exception as e:
-            r["status"] = f"failed: {type(e).__name__}: {str(e)[:120]}"; log(f"! a web file failed and was set aside: {type(e).__name__}: {str(e)[:120]}")
-        records_save("corpus-web", R, only=[r])
-    if did: _hand_over("web", t_start, mode)
+    except FileNotFoundError: return []
+    mine = [q for q in Q if q.get("sha1") and q.get("dataset") not in OWN_LABELS and q.get("source") != "gtsinger-more" and (q.get("role") != "mix" or q.get("kind") == "track") and (q.get("seconds") or 0) >= 3]
+    return sorted(mine, key=lambda q: (0 if "male" in str(q.get("sex")).replace("female", "") or str(q.get("language")) == "es" or q.get("accent_hint") else 1, q.get("n", 0)))
+
+
+def _web_rec(q):
+    """The record a web file starts with. What the source says about the singer rides along; the artist only as a code (no names in records)."""
+    code = lambda t: "w" + hashlib.sha1(str(t).lower().encode()).hexdigest()[:10]
+    return dict(key=q["sha1"][:12], path=q["path"] if os.path.isabs(q["path"]) else f"{ROOT}/{q['path']}", sha1=q["sha1"], seconds=q.get("seconds"), kind="track" if q["kind"] == "track" else "acapella", bpm=q.get("bpm"), status="new", found=time.strftime("%Y-%m-%d %H:%M"),
+                meta=dict(source=q.get("source"), dataset=q.get("dataset"), language=q.get("language"), sex=q.get("sex"), accent=q.get("accent"), accent_hint=q.get("accent_hint"), style_rank=q.get("style_rank"), who=code(q["who"]) if q.get("who") else None))
+
+
+def _web_closed(r): return str((r or {}).get("status", "new")).startswith(("skip", "failed", "done"))
+
+
+def _next_web():
+    """A web file for a listener: one whose voice the main job has pulled out; else a voice-only file nobody has visited (its clearest minute);
+    else the rest of a voice-only file. Returns (record held by this job, how) or (None, None)."""
+    W = records("corpus-web")
+    for r0 in [r for r in W.values() if r["status"] == "ranked" and _pend(r)][:6]:
+        got = claim("corpus-web", r0["key"])
+        if got and _pend(got): return got, "b"
+        if got: give_back("corpus-web", got)
+    Q = [q for q in _queue() if q["kind"] != "track"]
+    for how in ("first", "rest"):
+        n = 0
+        for q in Q:
+            r = W.get(q["sha1"][:12])
+            if _web_closed(r) or (how == "first" and r and r.get("regions_done")): continue
+            got = claim("corpus-web", q["sha1"][:12], make=_web_rec(q)); n += 1
+            if got and not _web_closed(got) and not (how == "first" and got.get("regions_done")): return got, how
+            if got: give_back("corpus-web", got)
+            if n >= 6: break
+    return None, None
+
+
+def _web_take(got, how, who_):
+    """One web file in a listener's or the main job's hands. how: "a" (only pull the voice out), "b" (listen to what was pulled out), "first"
+    (a voice-only file's clearest minute, or with a full track its clearest stretch), "rest"."""
+    try:
+        if not os.path.exists(got["path"]): got["status"] = "skip: file not on disk"; return
+        if "regions" not in got: rank(got)
+        if _web_closed(got): return
+        k = got["kind"]; most = None if how in ("b", "rest") else BEST if k == "track" else 2 * BEST
+        o = take(got, src="web", kind=k, origin="web", most=most, meta=got.get("meta"), stage=how if how in ("a", "b") else None)
+        if o: _line("web", got, o, who_)
+        else: log(f"web track {got['key']}: voice pulled out of {len(got.get('stems', []))} stretches in {got['took_a']['separation']:.0f} s")
+    except Exception as e: got["status"] = f"failed: {type(e).__name__}: {str(e)[:120]}"; log(f"! a web file failed and was set aside: {type(e).__name__}: {str(e)[:120]}")
+
+
+def _queue_pass(stop, first=True):
+    """The web's full tracks, in the main job: the voice is pulled out of the clearest stretch of each (first visit) or of the rest, ahead of the
+    listeners; without listeners the main job listens too. (Voice-only files need no separation: the listeners take them at any time, between
+    library tracks.) Returns True when it did something."""
+    W = records("corpus-web"); did = 0; hands = _listeners()
+    for q in [q for q in _queue() if q["kind"] == "track"]:
+        if stop() or did >= BATCH or (hands and sum(1 for r in records("corpus-web").values() if _pend(r)) >= LEAD): break
+        r = W.get(q["sha1"][:12])
+        if _web_closed(r) or (r and _pend(r)) or (first and r and r.get("regions_done")): continue
+        got = claim("corpus-web", q["sha1"][:12], make=_web_rec(q))
+        if not got: continue
+        if not _web_closed(got) and not _pend(got) and not (first and got.get("regions_done")): _web_take(got, "a" if hands else "first" if first else "rest", "web, main job"); did += 1
+        give_back("corpus-web", got)
     return did > 0
 
 
@@ -1800,14 +1854,12 @@ def status():
             for r in vis:
                 for k, v in (r.get("rejected") or {}).items(): rej[k] = rej.get(k, 0) + v
             if rej: log("  not kept: " + "; ".join(f"{v / 60:.1f} min {k}" for k, v in sorted(rej.items(), key=lambda q: -q[1])[:5]) + ".")
-    W = records("corpus-web")
-    try: Q = [json.loads(l) for l in open(f"{REC}/queue.jsonl") if l.strip()]
-    except FileNotFoundError: Q = []
+    W = records("corpus-web"); Q = _queue()
     if Q:
-        mine = [q for q in Q if q.get("source") != "gtsinger-more" and (q.get("role") != "mix" or q.get("kind") == "track") and (q.get("seconds") or 0) >= 3]; op = [q for q in mine if not str(W.get((q.get("sha1") or "")[:12], {}).get("status", "new")).startswith(("done", "skip", "failed"))]
-        ac = sum(q["seconds"] for q in op if q["kind"] != "track") / 3600; tr = sum(q["seconds"] for q in op if q["kind"] == "track") / 3600; wv = [r for r in W.values() if r.get("regions_done")]
-        log(f"Web queue: {len(mine)} files for this job ({len(Q) - len(mine)} left to the own model or too short); {len(op)} still open: {ac:.1f} hours stated to be voice only, {tr:.1f} hours of full tracks; "
-            f"kept so far {sum(r['kept']['dry'] for r in wv) / 60:.1f} min dry, {sum(r['kept']['wet'] for r in wv) / 60:.1f} min wet from {len(wv)} files.")
+        op = [q for q in Q if not _web_closed(W.get(q["sha1"][:12]))]; fresh = [q for q in op if not (W.get(q["sha1"][:12]) or {}).get("regions_done")]; wv = [r for r in W.values() if r.get("regions_done")]
+        ac = sum(q["seconds"] for q in fresh if q["kind"] != "track") / 3600; tr = sum(q["seconds"] for q in fresh if q["kind"] == "track") / 3600
+        log(f"Web queue: {len(Q)} files are this job's (sets with their own labels, truth-pair mixes and files under 3 s are not); {len(Q) - len(op)} finished, {len(wv)} visited, {len(fresh)} not visited yet: {ac:.1f} hours stated to be voice only "
+            f"(taken by the listeners between library tracks, the clearest minute of each first), {tr:.1f} hours of full tracks (after the library's first pass). Kept so far: {sum(r['kept']['dry'] for r in wv) / 60:.1f} min dry, {sum(r['kept']['wet'] for r in wv) / 60:.1f} min wet from {sum(r['sung_done'] for r in wv) / 60:.1f} min of singing.")
     S = jload(f"{REC}/singers.json") or {}
     log(f"Clips in the own model's folder: {len(glob.glob(f'{ROOT}/TEMPORARY/own/data/house/*/*.json'))} under {len([k for k in S if not k.startswith('_')])} singers. " + ("" if os.path.exists(f"{C}/align.pt") else "None yet: the aligner that places the sounds is still being trained (tools/align.py); staged clips are labelled and handed over at the first batch after it."))
     lk = jload(f"{REC}/corpus.lock", {})

@@ -1053,7 +1053,7 @@ def rate_tune(syl, o, d, notes, C, at, last):
     return sum(parts) / len(parts)
 
 
-def lines(text, bpm, key, bars=2, feel=None, seed=1, span=(57., 69.), reg=0, C=None, at=0, n=700, once=False):
+def lines(text, bpm, key, bars=2, feel=None, seed=1, span=(57., 69.), reg=0, C=None, at=0, n=700, once=False, usual=None):
     """Candidate lines for the words, best first. Each: score (0-100), its parts, steps (where each syllable starts on the 16th grid, then where the last ends), midi notes of the line and of
     its answer. A stated score: 35% stress on strong or pushed places, 25% every syllable long enough for its sounds, 15% shape (held end, room to breathe, starts on the bar), 25% tune;
     when the listener's records have been studied, 15% of it is how close the rhythm is to theirs."""
@@ -1066,7 +1066,10 @@ def lines(text, bpm, key, bars=2, feel=None, seed=1, span=(57., 69.), reg=0, C=N
     home_ = pick(t); fifth = pick((t + 7) % 12); what = "the key note"
     if home_ is None or (fifth is not None and abs(fifth - target) + 1 < abs(home_ - target)): home_ = fifth; what = "the fifth of the key, which sits better in this singer's range than the key note"
     if home_ is None: raise ValueError(f"no note of {key} lies in this singer's range")
-    allowed = [k for k in range(-3, 7) if lo <= degree(home_, k, key) <= hi]; first = next((i for i, y in enumerate(syl) if y["stress"] == 2), 0); R = {}
+    allowed = [k for k in range(-3, 7) if lo <= degree(home_, k, key) <= hi]
+    if reg and usual:  # low or high was asked: every note stays under (or over) where this singer usually sings
+        keep = [k for k in allowed if (degree(home_, k, key) <= usual - 1 if reg < 0 else degree(home_, k, key) >= usual)]; allowed = keep if len(keep) >= 2 and 0 in keep else allowed
+    first = next((i for i, y in enumerate(syl) if y["stress"] == 2), 0); R = {}
     for _ in range(n):
         o = [0] * N; o[first] = int(rng.choice([0, 0, 0, 0, 0, 2, 4, -1, 8]))
         for i in range(first - 1, -1, -1): o[i] = o[i + 1] - int(rng.choice([1, 2, 2, 2] if feel == "chant" else [2, 2, 4]))
@@ -1180,14 +1183,16 @@ def cast(who, info=None):
     by = sorted(pool, key=lambda s: (pool[s].get("hz") or 0, s)); singer = by[0] if reg < 0 else by[-1] if reg > 0 else sorted(pool)[0]; word_ = ", ".join(w for w in W if w in REGW["low"] + REGW["high"])
     if reg and len(by) > 1: ok.append(f"{word_}: the {'lowest' if reg < 0 else 'highest'} of the {len(by)} such singers, and the notes are written {'low' if reg < 0 else 'high'} in the range")
     elif reg: near.append(f"{word_}: there is only one such singer, so only the notes are written {'low' if reg < 0 else 'high'} in the range")
-    V = {}; tech = []
+    V = {}; tech = []; CAP = dict(tension=1.5, energy=1.5, breath=2.)  # measured on this model: with tension over 1.5 no word is understood any more
     for vocab, add, how in TONE:
         hit = has(vocab.split())
         if not hit: continue
         for k, v in add.items():
             if k == "tech": tech.append(v)
             elif k in ("vibrato", "life"): V[k] = v
-            else: V[k] = max(-3., min(3., V.get(k, 0) + v))
+            else:
+                want = V.get(k, 0) + v; V[k] = max(-CAP.get(k, 3.), min(CAP.get(k, 3.), want))
+                if V[k] != want: near.append(f"{', '.join(hit)} on top of the rest: {k} is held at {num(V[k])} instead of {num(want)}; past that this model's words stop being understood")
         (near if how else ok).append(f"{', '.join(hit)}: " + (how + " (" if how else "") + " ".join(f"{k}={v if isinstance(v, str) else num(v)}" for k, v in add.items()) + (")" if how else ""))
     for a, vocab in ACCW.items():
         hit = has(vocab)
@@ -1205,7 +1210,7 @@ def say(text, who="", song_path=None, bar=None, bpm=None, key=None, bars=2, feel
     repeat. With do_sing the own model sings it and it is checked. Returns the numbers."""
     import numpy as np
     G = song(song_path) if song_path else None; bpm = float(G["bpm"] if G else bpm or 128); key = G["key"] if G else key or "A minor"; who_ = cast(who); C = chords(G) if G else None; b0 = home(G, bar)[0] if G else 1
-    R = lines(text, bpm, key, bars, feel, seed, tuple(who_["range"]), who_["reg"], C, (b0 - 1) * 16, once=once); syl, cands, L = R["syl"], R["cands"][:max(1, int(takes))], 16 * R["bars"]
+    R = lines(text, bpm, key, bars, feel, seed, tuple(who_["range"]), who_["reg"], C, (b0 - 1) * 16, once=once, usual=69 + 12 * math.log2(who_["hz"] / 440) if who_["hz"] else None); syl, cands, L = R["syl"], R["cands"][:max(1, int(takes))], 16 * R["bars"]
     name = re.sub(r"[^a-z0-9]+", "_", " ".join(re.findall(r"[A-Za-z']+", text)[:4]).lower()).strip("_")[:28] or "line"; out = out or f"{ROOT}/songs/{name}.txt"; out = out if out.endswith(".txt") else f"{ROOT}/songs/{out}.txt"; st = setname(out)
     print(f"\"{text}\": {len(syl)} syllables as a {R['feel'] if R['feel'] == 'chant' else 'sung line'} over {R['bars']} bar{'s' * (R['bars'] != 1)} at {num(bpm)} BPM in {key}" + ("" if once else f", answered by a varied repeat ({2 * R['bars']} bars in all)") + (f"; made for bar {b0} of {rel(song_path)}" if G else ""))
     print(f"voice   {who_['what']} ({who_['singer']}), who sings {note(round(who_['range'][0]))} to {note(round(who_['range'][1]))}; the line sits around {note(R['home'])}, {R['homeis']}")
@@ -1244,6 +1249,7 @@ def say(text, who="", song_path=None, bar=None, bpm=None, key=None, bars=2, feel
         print(f"result  {nm}: words {got['words']:.0%}" + (f" | notes {np.median(np.abs(cs[fin])):.0f} cents off typically, {int((np.abs(cs[fin]) <= 30).sum())} of {len(cs)} within 30" if fin.any() else " | no pitch heard") + (f" | vowels {T['mean']:+.0f} ms from the beat, mean miss {T['miss']:.0f} ms, {T['n']} of {T['of']} timed" if T else " | no vowel timed")
               + f" | written {note(min(ns))} to {note(max(ns))}, {'inside' if inside else 'OUTSIDE'} the singer's {note(round(lo))} to {note(round(hi))}"
               + f" | sung at {hz:.0f} Hz ({note(round(m)) if hz else '?'}) by a {who_['sex']}" + (f", {'as asked' if who_['asked'] == who_['sex'] else 'NOT the ' + who_['asked'] + ' asked for'}" if who_["asked"] else "") + f"; {'women' if who_['sex'] == 'woman' else 'men'} sing {span[0]} to {span[1]} Hz" + (f"; {'low' if who_['reg'] < 0 else 'high'} was asked: the take sits {'below' if hz < (who_['hz'] or hz) else 'above'} this singer's usual {who_['hz']:.0f} Hz" if who_["reg"] and who_["hz"] else ""))
+    if any(v["words"] is not None and v["words"] < .6 for v in res["takes"].values()): print("! under 60% of the words are understood: sing it with another seed, or ask for a plainer voice (soft, breathy and belting cost words on this model)")
     print("could not honour: " + ("; ".join([*who_["no"], *[n.split(":")[0] + " (approximated)" for n in who_["near"]], *([f"{bad} thing{'s' * (bad != 1)} in the take marked ! above"] if bad else [])]) or "nothing: all that was asked is in the take")); return res
 
 
