@@ -1,17 +1,19 @@
 """Steering: makes a sung vocal follow a track, the way a producer places a voice. It works on score text, rendered takes and song files, so it serves any singer: the neural one (neural.py), and the research model (research/voice/tools/own.py) while that file is there.
-steer.py say "WORDS" [--who "a deep man, warm"] [--engine neural|own] [--song SONG [--bar N] | --bpm N --key "A minor"] [--bars 2] [--feel chant|sung] [--seed N] [--takes 3] [--once] [--rules] [--sing] [--out NAME]
+steer.py say "WORDS" [--who "a deep man, warm"] [--engine neural|own] [--song SONG [--bar N] | --bpm N --key "A minor"] [--bars N] [--feel chant|sung] [--seed N] [--takes 3] [--once] [--rules] [--sing] [--out NAME]
                                                             ask in words, get a line a singer can sing: rhythm on the grid, notes in the key, a voice cast from the description; --sing sings and checks it. The singer is the neural one (DiffSinger voices, rated 4) unless --engine own
                                                             (the research model, stopped on 28 Dec: research/voice/tools/own.py, which may be absent; nothing else here needs it);
                                                             what `study` learned is used by itself (and learned again when the labels have grown); --rules writes by rule alone
-steer.py line SONG.song "WORDS" [--who "a deep man"] [--voice tiger] [--as f1|f3|m1|m3] [--at SECTION | --bar N] [--name NAME] [--level -9] [--bars 2] [--feel chant|robot|sung] [--seed N] [--once]
+steer.py line SONG.song "WORDS" [--who "a deep man"] [--voice tiger] [--as f1|f3|m1|m3] [--at SECTION | --bar N] [--name NAME] [--level -9] [--bars N] [--slow 1|2|4 | --slower] [--feel chant|robot|sung] [--seed N] [--once]
                                                             the same line written INTO a song, as `./nightingale sing` does: a `sing NAME voice=V [as=SINGER] | @BEAT word:NOTE:BEATS ...` statement,
                                                             a vox track in front and a pattern in the section; the same name again replaces the line and keeps its place. Nothing is sung here.
                                                             The notes agree with the bass and chords where the line plays and move like a hook; with --as they lie inside what that real singer sings.
+                                                            Above 136 BPM (an 8th note under 0.22 s) the line is written in half time, over four bars (WEAK_S and the floors beside it); --slow N names the
+                                                            setting, --slower writes the line of that name one setting slower: the cure when the gate hears it as spoken or choppy (`lines` prints `slower NAME`).
                                                             --spoken [--repeat 4] writes a `chant NAME | words` statement instead
 steer.py lines SONG.song OUTDIR [--draft]                   what a render runs first: sings every `sing` statement that changed (all in one call of the neural singer, once, in its own pitch style) into
                                                             OUTDIR/NAME.wav, re-records the ones with as=SINGER in that real singer's voice, makes every changed `chant` statement (research/voice/tools/chant.py),
                                                             sends each through the vocal chain and through the gate (tools/ear.py) after every step; prints the seconds of each step, a `!` for every fault
-                                                            and `held NAME` for a line that is not ready to be played
+                                                            and `held NAME` for a line that is not ready to be played. A line is sung once, at tune=vowel unless it says tune= (TUNE)
 steer.py check SONG.song [--line NAME] [--fix]              every sung note against what the song plays under it: one `!` line for each note that clashes, exit 1 when any; --fix writes the nearest notes that agree
 steer.py placed SONG.song [NAME]                            where a line plays and how it was made (for `./nightingale audition line`)
 steer.py cast "a low husky man"                             only the casting for the own model (research): which singer and settings, what is honoured, approximated or not possible yet
@@ -2187,7 +2189,7 @@ def sung(song_path, outdir, draft=False):
                     src = rv; sang = sg; passes(ln, rv, f"re-recorded {how}")
                     if T:  # a moved performance was never read against the written notes: the re-recording is, and it alone decides whether the line is held
                         bad = [r for r in rows if r["proven"]]; first = list(bad)
-                        for w, v in off(ln, rv)["far"]: print(f"! {nm} (re-recorded as {sg}): '{w}' sits {abs(v):.0f} cents {'sharp' if v > 0 else 'flat'} of its written note. Change the note or the ones around it")
+                        for w, v in off(ln, rv)["far"]: print(f"! {nm} (re-recorded as {sg}): '{w}' arrives {abs(v):.0f} cents {'sharp' if v > 0 else 'flat'} of its written note (stressed and held notes: {OFFCENTS:.0f} at most). Change the note or the ones around it")
                     print(f"voiced  {nm}: re-recorded as {sg} on try {k + 1}, {time.time() - t_as:.1f} s for the re-recording in all; kept, so it is not made again until the line changes" + (f". ! It is {sg}, not the {ln['as_']} the line names: write as={sg} on the line to keep it, or change the line" if sg != ln["as_"] else "")); break
                 said = said or f_
             else:
@@ -2222,7 +2224,7 @@ def sung(song_path, outdir, draft=False):
     if getattr(gate, "took", 0): print(f"gate    every new sound checked in {gate.took:.1f} s")
     held += [n for n in dict.fromkeys(f["line"] for f in F) if n not in held]
     for nm in slower:  # read by `nightingale sing`, which writes the line it just wrote again, slower, and sings it again
-        words_ = " ".join(y["word"].replace("/", "") for y in next(l for l in L if l["name"] == nm)["syl"][0] if y["word"] != "_")
+        words_ = " ".join(word(y["word"]).replace("/", "") for y in next(l for l in L if l["name"] == nm)["syl"][0] if y["word"] != "_" and not y.get("k"))
         print(f"slower  {nm}: heard as spoken or choppy as sung, which is the writing: too little of the line is long notes at this tempo. The cure is the same words in a slower setting (longer notes, more bars), not another performance: ./nightingale sing \"{words_}\" --name {nm} --slower")
     for nm in held: print(f"held    {nm}: it still fails a check above. Not ready for the person: say so before it is played")
     return pending
