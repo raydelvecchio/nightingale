@@ -2038,15 +2038,17 @@ def placed(G, name):
     return out
 
 
-def line(song_path, text, who="", as_=None, at=None, bar=None, name=None, level=None, voice=None, bars=2, feel=None, seed=1, once=False, rules=False):
+def line(song_path, text, who="", as_=None, at=None, bar=None, name=None, level=None, voice=None, bars=2, feel=None, seed=1, once=False, rules=False, spoken=False, repeat=None):
     """Words in, a sung line in the song out: the words get a rhythm on the grid and notes in the song's key (as `say` writes them), one of the neural singer's voices is cast from the
     description, and the song gets the `sing` statement, a vox track in front and a pattern in the section asked for (--at SECTION, --bar N, or the first drop). The same name again
-    replaces the line and keeps its place, its voice and its track unless they are given anew. Nothing is sung here: the render does that."""
+    replaces the line and keeps its place, its voice and its track unless they are given anew. Nothing is sung here: the render does that.
+    spoken: a chanted line in place of a sung one (the `chant` statement: the words spoken on the beat and on two notes of the key, by the one spoken recipe the person rated 4)."""
     import time
-    t0 = time.time(); G = song(song_path); have = {l["name"]: l for l in sunglines(song_path)}
+    t0 = time.time(); G = song(song_path); have = {l["name"]: l for l in sunglines(song_path) + chantlines(song_path)}; kw = "chant" if spoken else "sing"
     name = name or re.sub(r"[^a-z0-9]+", "_", " ".join(re.findall(r"[A-Za-z']+", text)[:3]).lower()).strip("_")[:20] or "line"
     if not re.fullmatch(r"[A-Za-z]\w{0,23}", name): raise ValueError(f"bad name '{name}': a letter, then letters, numbers or _ (24 at most)")
     old = have.get(name); was = placed(G, name) if old else []
+    if old and (old["kind"] == "spoken") != bool(spoken): raise ValueError(f"'{name}' is a {'chanted' if old['kind'] == 'spoken' else 'sung'} line in this song: give this one another name with --name")
     if name in G["tracks"] and not (old and G["tracks"][name]["kind"] == "vox"): raise ValueError(f"the song already has a track called '{name}': give the line another name with --name")
     S = spans(G)
     if at:
@@ -2056,20 +2058,26 @@ def line(song_path, text, who="", as_=None, at=None, bar=None, name=None, level=
     elif bar: b0 = home(G, bar)[0]
     elif was: b0 = was[0][2] + was[0][4]
     else: b0 = home(G)[0]
-    if old and not who and not voice: who_ = ncast("", old["voice"]); ctl = dict(old["ctl"])
-    else: who_ = ncast(who, voice); ctl = {k: num(v) for k, v in who_["ctl"].items()}
-    as_ = None if as_ in ("off", "none", "no") else as_ or (old["as_"] if old else None)
-    if as_ and not os.path.exists(f"{ROOT}/singers/{as_}.wav"): raise ValueError(f"no singer '{as_}'. A line can be re-recorded as {', '.join(f'{k} ({v})' for k, v in REVOICE.items())}")
-    R = lines(text, G["bpm"], G["key"], bars, feel, seed, who_["range"], who_["notes"], chords(G), (b0 - 1) * 16, once=once, usual=69 + 12 * math.log2(who_["hz"] / 440), rules=rules, around=who_["around"], Ld=chords(G, True), top=who_["top"])
-    c = R["cands"][0]; syl = R["syl"]; nb = R["bars"]; ph = [phrase(syl, c["steps"], c["notes"], 0, R["feel"])] + ([] if once else [phrase(syl, c["steps"], c["answer"], 4 * nb, R["feel"])]); need = nb * (1 if once else 2)
-    stmt = f"sing {name} voice={who_['spec']}" + (f" as={as_}" if as_ else "") + "".join(f" {k}={v}" for k, v in ctl.items()) + (f" seed={int(seed)}" if int(seed) != 1 else "") + " | " + " ".join(ph)
+    if spoken:
+        words = " ".join(re.findall(r"[A-Za-z']+", text.lower())); rep = int(repeat or (old["repeat"] if old else 4)); desc = " ".join((who or (old["who"] if old else "")).replace('"', "'").split()); need = 2 * rep; sd = int(seed) if int(seed) != 1 else (old["seed"] if old else 3)
+        if not words: raise ValueError("give the words to chant")
+        if as_ or voice: raise ValueError("a chanted line has one voice, described with --who; --voice and --as are for sung lines")
+        stmt = f"chant {name}" + (f' who="{desc}"' if desc else "") + (f" repeat={rep}" if rep != 4 else "") + (f" seed={sd}" if sd != 3 else "") + f" | {words}"
+    else:
+      if old and not who and not voice: who_ = ncast("", old["voice"]); ctl = dict(old["ctl"])
+      else: who_ = ncast(who, voice); ctl = {k: num(v) for k, v in who_["ctl"].items()}
+      as_ = None if as_ in ("off", "none", "no") else as_ or (old["as_"] if old else None)
+      if as_ and not os.path.exists(f"{ROOT}/singers/{as_}.wav"): raise ValueError(f"no singer '{as_}'. A line can be re-recorded as {', '.join(f'{k} ({v})' for k, v in REVOICE.items())}")
+    if not spoken: R = lines(text, G["bpm"], G["key"], bars, feel, seed, who_["range"], who_["notes"], chords(G), (b0 - 1) * 16, once=once, usual=69 + 12 * math.log2(who_["hz"] / 440), rules=rules, around=who_["around"], Ld=chords(G, True), top=who_["top"])
+    if not spoken: c = R["cands"][0]; syl = R["syl"]; nb = R["bars"]; ph = [phrase(syl, c["steps"], c["notes"], 0, R["feel"])] + ([] if once else [phrase(syl, c["steps"], c["answer"], 4 * nb, R["feel"])]); need = nb * (1 if once else 2)
+    if not spoken: stmt = f"sing {name} voice={who_['spec']}" + (f" as={as_}" if as_ else "") + "".join(f" {k}={v}" for k, v in ctl.items()) + (f" seed={int(seed)}" if int(seed) != 1 else "") + " | " + " ".join(ph)
     T = open(song_path).read().rstrip("\n").split("\n"); body = lambda l: re.sub(r"(^|\s)#.*", "", l); find_ = lambda w, n=None: [i for i, l in enumerate(T) if body(l).split()[:1] == [w] and (n is None or body(l).split()[1:2] == [n])]
-    if old: T[find_("sing", name)[0]] = stmt
+    if old: T[find_(kw, name)[0]] = stmt
     if name in G["tracks"]:
         if level is not None: i = find_("track", name)[0]; T[i] = re.sub(r"\s+(level|gain)=\S+", "", T[i]) + f" level={num(float(level))}"
     else:
-        i = (find_("sing", name) or [max(find_("track"))])[0]; new = ([] if old else [stmt]) + [f"track {name} vox lead=1 level={num(float(level if level is not None else -9))}"]
-        if not old and not have: new.insert(0, "# ---- sung lines: change a word, a note (word:NOTE:BEATS), a start (@BEAT) or a setting and render; only a line that changed is sung again ----")
+        i = (find_(kw, name) or [max(find_("track"))])[0]; new = ([] if old else [stmt]) + [f"track {name} vox lead=1 level={num(float(level if level is not None else -9))}"]
+        if not old and not have: new.insert(0, "# ---- sung and chanted lines: change a word, a note (word:NOTE:BEATS), a start (@BEAT) or a setting and render; only a line that changed is made again ----")
         T[i + 1:i + 1] = new
     if not was or at or bar:
         for k, sn, first, pn, off in was:  # it moves: the old place goes
@@ -2084,18 +2092,24 @@ def line(song_path, text, who="", as_=None, at=None, bar=None, name=None, level=
         where = f"bar {b0}, " + (f"the first bar of {sn}" if not off else f"bar {off + 1} of {sn}") + f" ({sb} bars)" + (f"; the line lasts {need} bars and rings {off + need - sb} into the next section" if off + need > sb else "")
     else: where = f"bar {b0}, where it was"
     open(song_path, "w").write("\n".join(T) + "\n")
-    print(f"\"{text}\": {len(syl)} syllables as a {R['feel'] if R['feel'] == 'chant' else 'sung line'} over {nb} bar{'s' * (nb != 1)} at {num(G['bpm'])} BPM in {G['key']}" + ("" if once else f", answered by a varied repeat ({2 * nb} bars in all)") + f"; rhythm and notes scored {c['score']} of 100")
-    print(f"voice   {who_['what']}; the line sits around {note(R['home'])}, {R['homeis']}" + (f"; re-recorded as {as_} ({REVOICE.get(as_, 'a real singer nobody has rated yet')})" if as_ else ""))
-    for head, rows in (("honoured", who_["ok"]), ("approximated", who_["near"])):
-        for r in rows: print(f"  {head:<13}{r}")
-    for r in who_["no"]: print(f"! cannot       {r}")
-    if who_["singer"] not in RATED: print(f"! voice        the person has not rated {who_['singer']} 4 or more: put a take on the auditions page before it goes in a track. Rated: {', '.join(RATED)}")
+    if not spoken:
+        print(f"\"{text}\": {len(syl)} syllables as a {R['feel'] if R['feel'] == 'chant' else 'sung line'} over {nb} bar{'s' * (nb != 1)} at {num(G['bpm'])} BPM in {G['key']}" + ("" if once else f", answered by a varied repeat ({2 * nb} bars in all)") + f"; rhythm and notes scored {c['score']} of 100")
+        print(f"voice   {who_['what']}; the line sits around {note(R['home'])}, {R['homeis']}" + (f"; re-recorded as {as_} ({REVOICE.get(as_, 'a real singer nobody has rated yet')})" if as_ else ""))
+        for head, rows in (("honoured", who_["ok"]), ("approximated", who_["near"])):
+            for r in rows: print(f"  {head:<13}{r}")
+        for r in who_["no"]: print(f"! cannot       {r}")
+        if who_["singer"] not in RATED: print(f"! voice        the person has not rated {who_['singer']} 4 or more: put a take on the auditions page before it goes in a track. Rated: {', '.join(RATED)}")
+    else:
+        print(f"\"{words}\": a chanted line, spoken {rep} time{'s' * (rep != 1)} on the beat at {num(G['bpm'])} BPM in {G['key']} (about {need} bars). It is spoken, not sung: the person rated this recipe 4 once, on one line")
+        print("voice   " + (f"described as: {desc}" if desc else "the described voice of the spoken hook rated 4, in a bored, flat delivery") + "; a speech model says the words three times in one breath and the middle one is kept")
+        if desc: print("! voice        the person has not rated this described voice: put a take on the auditions page before it goes in a track")
+        if not os.path.exists(CHANT) or not os.path.exists(CHANTPY): print("! cannot       make new words here: research/voice/tools/chant.py or its speech model (models/cast) is missing")
     print(f"place   {where}; track {name}" + (f" at level {num(float(level))}" if level is not None else ""))
     if keycheck(song_path, name, quiet=True):  # the writer settles every note on the song, so this is rare: it checks its own line as any hand-written one is checked, and corrects it
         left = keycheck(song_path, name, fix=True)
         if left: print(f"! {left} note{'s' * (left != 1)} of '{name}' still do{'es' * (left == 1)} not agree with the track: change them by hand before it is heard")
     else: keycheck(song_path, name)
-    stmt = next(l for l in open(song_path).read().split("\n") if l.split()[:2] == ["sing", name])
+    stmt = next(l for l in open(song_path).read().split("\n") if l.split()[:2] == [kw, name])
     print(f"wrote   {rel(song_path)} in {time.time() - t0:.1f} s:\n  {stmt}"); return dict(name=name, bar=b0, text=stmt)
 
 
@@ -2105,7 +2119,7 @@ def song_names(T):
 
 
 # ---------------------------------------------------------------- command line
-VALUED = ("--out", "--bpm", "--key", "--swing", "--range", "--song", "--tol", "--engine", "--feel", "--sound", "--bar", "--voice", "--write", "--seed", "--level", "--rounds", "--hold", "--back", "--oct", "--lines", "--takes", "--who", "--bars", "--as", "--at", "--name", "--line")
+VALUED = ("--out", "--bpm", "--key", "--swing", "--range", "--song", "--tol", "--engine", "--feel", "--sound", "--bar", "--voice", "--write", "--seed", "--level", "--rounds", "--hold", "--back", "--oct", "--lines", "--takes", "--who", "--bars", "--as", "--at", "--name", "--line", "--repeat")
 
 
 def args(a):
@@ -2146,7 +2160,7 @@ def main(a):
     elif c == "click" and len(pos) >= 4: click(find(pos[0]), pos[1], pos[2], pos[3], find(o["song"], ("songs", "starters")) if o.get("song") else None)
     elif c == "prove": prove(pos[0] if pos else "neural", o.get("voice"), tuple(int(b) for b in o.get("bpm", "128,140").split(",")), int(o.get("oct", 0)), int(o["lines"]) if o.get("lines") else None, int(o.get("takes", 1)))
     elif c == "say" and pos: say(pos[0], o.get("who") or "", find(o["song"], ("songs", "starters")) if o.get("song") else None, o.get("bar"), o.get("bpm"), o.get("key"), int(o.get("bars", 2)), o.get("feel") if o.get("feel") is not True else None, int(o.get("seed", 1)), int(o.get("takes", 3)), bool(o.get("sing")), o.get("out"), bool(o.get("once")), bool(o.get("rules")), o.get("engine", "neural"), o.get("voice"))
-    elif c == "line" and len(pos) >= 2: line(find(pos[0], ("songs",)), pos[1], o.get("who") or "", o.get("as"), o.get("at"), o.get("bar"), o.get("name"), o.get("level"), o.get("voice"), int(o.get("bars", 2)), o.get("feel") if o.get("feel") is not True else None, int(o.get("seed", 1)), bool(o.get("once")), bool(o.get("rules")))
+    elif c == "line" and len(pos) >= 2: line(find(pos[0], ("songs",)), pos[1], o.get("who") or "", o.get("as"), o.get("at"), o.get("bar"), o.get("name"), o.get("level"), o.get("voice"), int(o.get("bars", 2)), o.get("feel") if o.get("feel") is not True else None, int(o.get("seed", 1)), bool(o.get("once")), bool(o.get("rules")), bool(o.get("spoken")), o.get("repeat"))
     elif c == "lines" and len(pos) >= 2: sung(pos[0], pos[1], bool(o.get("draft")))
     elif c == "cast" and pos:
         w = cast(pos[0]); print(f"{w['what']} ({w['singer']}), who sings {note(round(w['range'][0]))} to {note(round(w['range'][1]))}; model at step {w['step']}\n  voice who {w['voice']}")

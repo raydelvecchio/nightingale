@@ -45,7 +45,7 @@ let waiting = false, held: string[] = [], took = { sung: "0.0", render: "0.0" };
 // A render with no sung line, or with none changed, starts nothing here; otherwise tools/steer.py sings the changed ones in one call. draft: a line waiting to be re-recorded as a real singer plays as sung first.
 function sung(song: string, src: string, draft = false) {
   const t = read(src).split("\n").map(l => l.replace(/(^|\s)#.*/, "").trim().replace(/\s+/g, " ")), last = (k: string) => t.findLast(l => l.startsWith(k + " ")) ?? "", vox = `build/${song}/vox`, under = t.filter(l => /^(key|pattern|section) /.test(l)); waiting = false; held = []; // under: what a line's notes are read against (the key check runs again when it changes; nothing is sung again)
-  if (!t.filter(l => l.startsWith("sing ")).some(l => { const p = `${vox}/${l.split(" ")[1]}`; return !existsSync(`${p}.wav`) || !existsSync(`${p}.txt`) || read(`${p}.txt`) !== [SUNG, l, last("bpm"), last("swing"), last("groove"), ...under].join("\n"); })) return;
+  if (!t.filter(l => l.startsWith("sing ") || l.startsWith("chant ")).some(l => { const p = `${vox}/${l.split(" ")[1]}`; return !existsSync(`${p}.wav`) || !existsSync(`${p}.txt`) || read(`${p}.txt`) !== [SUNG, l, last("bpm"), last("swing"), last("groove"), ...under].join("\n"); })) return;
   const v = run([".venv/bin/python", "tools/steer.py", "lines", src, vox, ...(draft ? ["--draft"] : [])]); if (!v.ok) fail(v.err || v.out); if (v.out) console.log(v.out); waiting = /^draft /m.test(v.out); held = [...v.out.matchAll(/^held\s+(\w+)/gm)].map(m => m[1]);
 }
 function build(song: string, src: string, out: string, extra: string[] = [], draft = false) {
@@ -108,7 +108,7 @@ const C: Record<string, (...x: any[]) => any> = {
     copyFileSync(master(s), `${out}/${t}.aiff`); for (const f of ["midi", "sounds"]) if (existsSync(`${src}/${f}`)) cpSync(`${src}/${f}`, `${out}/${f}`, { recursive: true }); for (const f of [`${s}.song`, "settings.txt", "settings.json", "START HERE.txt"]) copyFileSync(`${src}/${f}`, `${out}/${f}`);
     for (const f of readdirSync(`${src}/stems`)) if (f.startsWith(`${t} - `)) { const r = run(["ffmpeg", "-v", "error", "-i", `${src}/stems/${f}`, "-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24", `${out}/stems/${f.replace(".aiff", ".flac")}`]); if (!r.ok) fail(r.err); }
     for (const k of new Set([...read(`songs/${s}.song`).matchAll(/\btake=(\S+)/g)].map(m => m[1]))) for (const d of ["takes", "people"]) for (const e of ["wav", "json"]) if (existsSync(`${d}/${k}.${e}`)) copyFileSync(`${d}/${k}.${e}`, `${out}/voices/${k}.${e}`);
-    for (const m of read(`songs/${s}.song`).matchAll(/^sing\s+(\w+)/gm)) if (existsSync(`build/${s}/vox/${m[1]}.wav`)) copyFileSync(`build/${s}/vox/${m[1]}.wav`, `${out}/voices/${m[1]}.wav`); // sung lines, as they play in this version
+    for (const m of read(`songs/${s}.song`).matchAll(/^(?:sing|chant)\s+(\w+)/gm)) if (existsSync(`build/${s}/vox/${m[1]}.wav`)) copyFileSync(`build/${s}/vox/${m[1]}.wav`, `${out}/voices/${m[1]}.wav`); // sung and chanted lines, as they play in this version
     if (a.length) writeFileSync(`${out}/NOTES.md`, `# ${t}, version ${n}\n\n${a.join(" ")}\n`); console.log(`${out}/`);
   },
   // ---- sounds ----
@@ -140,12 +140,12 @@ const C: Record<string, (...x: any[]) => any> = {
     const r = run([".venv/bin/python", "tools/people.py", ...a]); if (!r.ok) fail(r.err); console.log(r.out);
     if (what === "find") await send({ do: "pads", play: false, list: readdirSync("sounds/lab").filter(f => /^p\d+-/.test(f)).sort((p, q) => parseInt(p.slice(1)) - parseInt(q.slice(1))).map(f => ({ name: f.slice(1).split("-")[0], files: [`lab/${f}`] })) });
   },
-  async sing() { // "WORDS" [--who "a deep man"] [--voice V] [--as SINGER] [--at SECTION | --bar N] [--name NAME] [--level -9] [--bars 2] [--feel chant|sung] [--seed N] [--once] [--quiet]
+  async sing() { // "WORDS" [--who "a deep man"] [--voice V] [--as SINGER] [--at SECTION | --bar N] [--name NAME] [--level -9] [--bars 2] [--feel chant|sung] [--seed N] [--once] [--quiet] [--spoken [--repeat 4]]
     // words in, a sung line in the current song out: written to its tempo, key and swing, sung by the neural singer, put in front in the section asked for, rendered and played. The line stays in the song as text.
-    const s = current(); if (!a[0] || a[0].startsWith("--")) fail('sing "WORDS" [--who "a deep man"] [--as f1|f3|m1|m3] [--at SECTION | --bar N] [--name NAME] [--level -9] [--quiet]');
+    const s = current(); if (!a[0] || a[0].startsWith("--")) fail('sing "WORDS" [--who "a deep man"] [--as f1|f3|m1|m3] [--at SECTION | --bar N] [--name NAME] [--level -9] [--quiet], or sing "WORDS" --spoken for a chanted line');
     const t0 = Date.now(), quiet = a.includes("--quiet"), w = run([".venv/bin/python", "tools/steer.py", "line", `songs/${s}.song`, ...a.filter(x => x !== "--quiet")]); if (!w.ok) fail(w.err); console.log(w.out);
     const bar = w.out.match(/^place\s+bar (\d+)/m)?.[1] ?? null, note = `sing: ${a[0]}`, hear = async () => { if (held.length) console.log(`! not played: ${held.join(", ")} failed the checks above and is not ready for the person. Fix what the lines above name, or tell them what is wrong before playing it`); else if (!quiet) await send({ do: "play", at: bar }); };
-    await render(s, note, true); await hear(); console.log(`heard after ${sec(t0)} s (singing ${took.sung} s, render ${took.render} s)`);
+    await render(s, note, true); await hear(); console.log(`${held.length || quiet ? "ready" : "heard"} after ${sec(t0)} s (${a.includes("--spoken") ? "the voice" : "singing"} ${took.sung} s, render ${took.render} s)`);
     if (waiting) { const t1 = Date.now(); await render(s, note); await hear(); console.log(`re-recorded and heard after ${sec(t1)} s more (re-recording ${took.sung} s, render ${took.render} s)`); }
   },
   async audition() { // (open the page) | add GROUP FILE... [--line "text"] | about GROUP "Title" "what it is" [PLACE] | ratings | drop GROUP[/NAME] | shelve [GROUP[/NAME]...] | unshelve GROUP[/NAME]...

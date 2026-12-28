@@ -1,21 +1,245 @@
 """The ear: listens to a sung voice for the things a person hears at once, scratchy highs and a mechanical delivery, and says so in plain words.
 ear.py check FILE.wav [...] | compare A.wav B.wav | learn [SYNTH.wav ...]
+ear.py gate FILE.wav [--song SONG.song --line NAME] [--kind sung|spoken] [--json] [--words] | prove | uncovered
 Every measure is judged against the range real, dry, professional singers cover (38 recordings, measured once with `learn`; only the numbers are kept here).
-A real take of 12 s or more scores 90 to 100 (a 6 s one now and then 80); a built voice under 85 will be heard as built."""
-import glob, os, sys
-import numpy as np, soundfile as sf
-from scipy.ndimage import gaussian_filter1d as blur, median_filter
-from scipy.signal import butter, resample_poly, sosfiltfilt, stft
+A real take of 12 s or more scores 90 to 100 (a 6 s one now and then 80); a built voice under 85 will be heard as built.
+The score has been wrong about the listener's ear, so nothing is decided by it. What decides is `gate`: one check for every fault he has named, each proven on the takes he rated."""
+import glob, hashlib, json, os, re, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# ================================================================ the gate, first part: what needs no listening
+# Every fault the listener has named in a voice is a row here, and `gate` runs the rows on every line before he hears it. What a row is worth is measured, not believed: `prove`
+# runs every check over every take he has rated on this computer, and `uncovered` lists the notes no row answers (a new comment that needs a check). The ratings, his notes and the
+# audio stay on this computer; this file keeps general words and numbers only. This part comes before the heavy libraries so that a file whose result is kept is answered at once.
+GATEV = "1"  # raise it when a measure or a limit changes: every kept result is then made again
+KEEP = f"{ROOT}/build/gate"; RATINGS = f"{ROOT}/auditions/ratings.json"; EVIDENCE = f"{KEEP}/evidence.json"
+LEAD = 4  # beats of silence a sung file has before its beat 0 (as tools/steer.py writes it)
+PRAISE = r"well timed|good|great|awesome|cool|better|nice|love|perfect|fixable"
+MIXED = r"in (a|the) [\w ]*(beat|drop)|click on every beat"  # a take whose title says this was rated inside a track: its file is no voice alone
+ALSO = dict(triton="english man", apollo="baritone", nishiren="contralto", liee="husky alto")  # how a take's title names a singer voice when it does not use its name
+USAGE = "ear.py check FILE.wav [...] | compare A.wav B.wav | learn [SYNTH.wav ...] | gate FILE.wav [--song SONG.song --line NAME] [--kind sung|spoken] [--json] [--words] | prove | uncovered"
+
+
+def _row(id, name, words=None, n=None, side=">", lim=None, src="", proof="unproven", say="", do="", kinds=("sung", "spoken"), of=None, loose=False, rule=False, why=""):
+    return dict(id=id, name=name, words=words, n=n, side=side, lim=lim, src=src, proof=proof, say=say, do=do, kinds=kinds, of=of or id, loose=loose, rule=rule, why=why)
+
+
+# One row for each check. name: what a listener calls the fault. words: what in a note means it (general words, never a sentence of his). n: the number it reads (see numbers).
+# side and lim: the number fails beyond this limit. src: where the limit comes from. proof: what `prove` found on the rated takes (proven: a failure stops the line, exit 1;
+# partly: it prints a `!` and does not stop the line; unproven: its number is a note, nothing more). say: the `!` line. do: what to try. kinds: sung, spoken or both.
+# of: the fault a second check belongs to. loose: only for a file given without its song line. rule: a rule, not a tuned number. why: for a row with no number, why there is none.
+FAULTS = [
+    _row("key", "wrong key", r"\bkey\b|out of tune|mismatch|sour|pitchy", n="clash", lim=0, rule=True, kinds=("sung",), proof="proven", src="a rule, not a tuned number: no sung note a semitone or a tritone from what the track plays under it, held notes on the notes the key leans on",
+         do="other notes: change them in the song, or let `tools/steer.py check SONG.song --fix` do it. Singing the same notes again changes nothing"),
+    _row("key_voice", "wrong key", of="key", n="on_key", side="<", lim=.5, kinds=("sung",), src="his 4s and 5s", say="only {v:.0%} of the singing sits on the notes of {keyname}",
+         do="another seed; if it stays, write the line lower in the singer's range. A re-recording keeps the pitch, so it does not help"),
+    _row("key_notes", "wrong key", of="key", n="off_notes", lim=.15, kinds=("sung",), src="his off-key lines measured 24 and 28%, the same line sung again 3%", say="{v:.0%} of the singing is more than half a semitone from its written note", do="another seed, or `tune` up"),
+    _row("bleed", "music or another voice in the file", r"in the background|background (sound|song|music|noise|voice)|bleed|isolat", n="low", lim=-16, src="real singers: -18 at most", say="there is music under the voice: the sound below 60 Hz is {v:.0f} dB of it",
+         do="use the voice alone: a line the studio sang, or a cleaner separation"),
+    _row("bleed_wide", "music or another voice in the file", of="bleed", n="sep", lim=.03, loose=True, src="one dry voice: 0", say="left and right differ by {v:.2f} of the sound, so this is not one dry voice: other sound is left in it",
+         do="use the voice alone: a line the studio sang, or a cleaner separation"),
+    _row("choppy", "choppy", r"chopp|fading in and out|cuts? (in and )?out|drop(s|ping)? out", n="dip6", lim=1.2, kinds=("sung",), src="real singers: 97 in 100 under 1.2; his sung 4s and 5s: 1.15 at most", say="the level drops {dip_where}; {v:.1f} drops of 6 dB or more in each second of singing",
+         do="another seed; if it came with the re-recording, keep the singer's own voice (no re-recording)"),
+    _row("jumpy", "spiky and jumpy", r"spik|jump", n="hiss_jump", lim=12.4, src="real singers: 97 in 100 under 12.4", say="the highs jump {v:.0f} dB in 5 ms", do="another seed; never the assembled singer"),
+    _row("static", "static", r"static|scratch|hiss|fizz|crackl|nois[ye]", n="rasp", lim=6.44, src="real singers: 97 in 100 under 6.4", say="the highs crackle {v:.1f} dB during the vowels", do="chain on (its de-esser); no re-recording; another seed"),
+    _row("cracking", "cracking", r"crack|voice breaks?", n="glide", lim=52, kinds=("sung",), src="his 4s and 5s: 51 at most", say="the pitch breaks: it moves {v:.0f} semitones a second inside a note", do="another seed; lower in the range; no re-recording"),
+    _row("shaky", "shaky", r"shak|wobbl|trembl|waver|quiver", n="vib_even", lim=1.1, kinds=("sung",), src="real singers: 97 in 100 under 1.1", say="the vibrato is uneven ({v:.2f})", do="`vib` down; another seed"),
+    _row("endings", "too soft, word endings missing", r"consonant|ends? of (the )?words|word endings|too soft|mumbl|slurr", n="roll99", side="<", lim=2700, src="his 4s and 5s: never under 2700", say="99% of the sound lies under {v:.0f} Hz, so the ends of words (t, s, k) are not there",
+         do="chain on (its tone and air); another voice; never the studio's own model"),
+    _row("high", "too high or childlike", r"child|high[- ]pitch|too high|sped up|chipmunk|squeak|shrill", n="high", lim=72.4, kinds=("sung",), src="real singers: C5 at most", say="the top of the line is around {top_note}", do="lower in the range: write the line a third to an octave down, or move it with `key=`"),
+    _row("deep", "too deep", r"too deep|too low(?! for the track)", why="too deep for whom: the file does not say who was meant to be singing"),
+    _row("dull", "duller or quieter than the track", r"lower quality|mudd|dull|muffl|too quiet|volume is too low|too low for the track|drowned|buried", n="top8", side="<", lim=-30, src="released lead vocals: -17 to -19", say="only {v:.0f} dB of the voice lies above 8 kHz",
+         do="chain on (its tone and air); `level` up on the track"),
+    _row("echo", "echoey", r"echo|reverb|roomy|far away|distant", n="tail", side="<", lim=11, src="his 4s and 5s: 11 at least", say="the sound rings on: it is only {v:.0f} dB down 0.2 s after a phrase ends", do="chain with space=off; `rev` and `dly` down on the track"),
+    _row("peaking", "peaking", r"peak|clip|distort|too loud", n="clip", lim=1, src="his 4s and 5s: 1 at most", say="{v:.0f} moments are stuck at full level", do="`level` down; chain on"),
+    _row("skipping", "skipping", r"skip|glitch|stutter", n="holes", lim=.73, src="his 4s and 5s: 0.73 at most", say="{v:.1f} holes a second (drops of 9 dB shorter than 40 ms)", do="another seed; no re-recording"),
+    _row("beat", "off the beat", r"unnatural timing|off[- ]?beat|off the beat|out of time|too late|too early|rushed|dragging", n="late", lim=120, kinds=("sung",), src="a rough number: where each phrase starts", say="phrases start {v:.0f} ms from where they are written", do="`push`, or tight=1"),
+    _row("words", "words lost", r"can'?t understand|words? (are |get )?(lost|drowned)|lyrics|unintelligible|garbled|gibberish", n="words", side="<", lim=.72, src="the studio's bar for words", say="only {v:.0%} of the words come back from the speech recogniser",
+         do="lower in the range (under A4 for a woman); another seed"),
+    _row("held", "flat held notes", r"monoton|held notes?|holds? (the )?notes?|note hold|drone|lifeless", n="frozen", side="<", lim=2.27, kinds=("sung",), src="real singers: 97 in 100 at 2.3 or more", say="the tone moves only {v:.1f} dB inside held notes", do="`life` and `vib` up; shorter held notes"),
+    _row("spoken", "spoken, not sung", r"didn'?t sing|not (sang|sung|singing)|spoken|speaking|talking", n="on_notes", side="<", lim=.24, kinds=("sung",), src="his 4s and 5s: 0.25 at least", say="only {v:.0%} of the voice holds a note", do="have the singing engine sing it: a spoken voice is not a sung line"),
+    _row("robotic", "robotic", r"robot|\bai\b|generated|tiktok|machine|synthetic|unnatural|fake|auto-?tune|vocoder|computer", why="no number separates it; the guard is who sang: only a voice and a re-recording singer he rated 4 or more"),
+    _row("nasal", "nasal", r"nasal|nose", why="one take, and no number that means nasal singles it out; guarded by who sang"),
+    _row("accent", "wrong accent", r"accent|not [\w ]+ at all|foreign|pronounc", why="an accent needs a listener; guarded by who sang"),
+    _row("same", "sounds the same as another", r"sounds the same|same style|converg|alike|identical|no difference", why="a remark about two takes, not a fault of one file"),
+    _row("vague", "disliked, no fault named", r"^eh\W*$|\bass\b|awful|terrible|trash|garbage|sucks", why="nothing is named, so nothing can be measured; guarded by who sang"),
+    _row("praise", "praise", PRAISE, why="not a fault"),
+]
+ROW = {r["id"]: r for r in FAULTS}
+
+
+def named(note):
+    """The faults a note names: ids of the first row of each. Praise is taken out first, so 'well timed' is not read as a timing fault; a note of praise alone is 'praise'."""
+    t = note.lower().strip(); bare = re.sub(PRAISE, " ", t); out = [r["id"] for r in FAULTS if r["words"] and r["id"] != "praise" and re.search(r["words"], bare)]
+    return out or (["praise"] if re.search(PRAISE, t) else [])
+
+
+def midi(n):
+    m = re.fullmatch(r"([A-Ga-g])([#b]?)(-?\d+)", n); return 12 * (int(m.group(3)) + 1) + dict(C=0, D=2, E=4, F=5, G=7, A=9, B=11)[m.group(1).upper()] + (m.group(2) == "#") - (m.group(2) == "b") if m else None
+
+
+def notename(m):
+    m = int(round(m)); return "C C# D D# E F F# G G# A A# B".split()[m % 12] + str(m // 12 - 1)
+
+
+def line_of(song, name):
+    """What a check needs from a song about one line: tempo, key, swing, groove, the line's settings and, for a sung one, its notes as (word, beat, beats, midi, first of a phrase).
+    None when the song has no such line."""
+    S = dict(bpm=128., key="A minor", swing=50., groove=[0.] * 16, text="", set={}, notes=[], words=[])
+    for raw in open(song):
+        l = re.sub(r"(^|\s)#.*", "", raw).strip(); w = l.split()
+        if not w: continue
+        if w[0] in ("bpm", "swing") and len(w) > 1: S[w[0]] = float(w[1])
+        elif w[0] == "key": S["key"] = " ".join(w[1:])
+        elif w[0] == "groove": S["groove"] = ([float(x) for x in w[1:] if x != "|"] + [0.] * 16)[:16]
+        elif w[0] in ("sing", "voice", "say") and len(w) > 1 and w[1] == name:
+            head, _, body = l.partition("|"); S["text"] = l; S["set"] = dict(a.split("=", 1) for a in head.split()[2:] if "=" in a); beat = 0.; first = True
+            for tok in body.split() if w[0] == "sing" else []:
+                if tok.startswith("@"): beat = float(tok[1:]); first = True; continue
+                p = tok.split(":")
+                if p[0] == "_" and len(p) > 1: beat += float(p[1]); continue
+                if len(p) < 3: continue
+                S["words"].append(p[0].replace("/", ""))
+                for nt, bt in zip(p[1].split("/"), p[2].split("/")):
+                    for n1, b1 in zip(nt.split("~"), bt.split("~")): S["notes"].append((p[0].replace("/", ""), beat, float(b1), midi(n1), first)); beat += float(b1); first = False
+    return S if S["text"] else None
+
+
+def steptime(p, bpm, swing, groove):
+    """Seconds from a bar line to 16th step p, as the renderer plays it (the same sum as tools/steer.py): every second 16th late by the swing, each step of the bar by its groove."""
+    sp = 15 / bpm; at = lambda k: (k + (k % 2) * (swing - 50) / 50) * sp + groove[k % 16] / 1000; a = int(p // 1); f = p - a
+    return at(a) if f < 1e-9 else at(a) * (1 - f) + at(a + 1) * f
+
+
+def take_text(key):
+    """The title of a rated take and the line on how it was made, lower case (its name when it has neither)."""
+    g, n = key.split("/", 1); t = n.replace("-", " ")
+    for d in ("auditions", "auditions/.shelf"):
+        try: j = json.load(open(f"{ROOT}/{d}/{g}/{n}.json")); return (j.get("title") or t).lower() + "\n" + (j.get("line") or "").lower()
+        except (OSError, ValueError): pass
+    return t + "\n"
+
+
+def rated():
+    """Who the listener has rated: {name: his best stars} for every singer voice and re-recording singer that a rated take's title or line names. None with no ratings here."""
+    if not os.path.exists(RATINGS): return None
+    voices = sorted(os.path.basename(d) for d in glob.glob(f"{ROOT}/models/svs/voices/*") if os.path.isdir(d)); st = os.stat(RATINGS); tag = f"{GATEV} {st.st_mtime_ns} {st.st_size} {' '.join(voices)}"
+    try:
+        K = json.load(open(f"{KEEP}/rated.json"))
+        if K["tag"] == tag: return K["best"]
+    except (OSError, ValueError, KeyError): pass
+    best = {}
+    for key, r in json.load(open(RATINGS)).items():
+        t = take_text(key).replace("_", " ")
+        for w in {v for v in voices if re.search(rf"(?<![a-z]){v}(?![a-z])", t) or ALSO.get(v, "\n\n") in t} | set(re.findall(r"(?<![a-z0-9])([fm][1-9])(?![a-z0-9])", t)): best[w] = max(best.get(w, 0), int(r.get("stars") or 0))
+    os.makedirs(KEEP, exist_ok=True); json.dump(dict(tag=tag, best=best), open(f"{KEEP}/rated.json", "w")); return best
+
+
+def made(sc):
+    """The guard for the faults no number catches (robotic first of all): a line may be sung only by a voice, and re-recorded only as a singer, that he rated 4 or more.
+    Returns (failures, notes) as sentences."""
+    if sc is None: return [], []
+    B = rated(); v = sc["set"].get("voice", "").split("/")[0]; a = sc["set"].get("as", "")
+    if B is None: return [], ["who sings is not checked: there are no ratings on this computer"]
+    if not v and not a: return [], ["who sings is not checked: the line names no voice"]
+    ok = ", ".join(sorted(k for k, s in B.items() if s >= 4)) or "none yet"
+    return [f"{what} {w}, " + (f"whose best rating from him is {B[w]}" if w in B else "which he has never rated") + f" (rated 4 or more: {ok})" for what, w in (("sung by", v), ("re-recorded as", a)) if w and B.get(w, 0) < 4], []
+
+
+def keep_path(wav, sha):
+    """Where a file's result is kept: beside it when it is one of the studio's own (in build/), else in build/gate, so nothing is ever written among the rated takes."""
+    p = os.path.abspath(wav); return os.path.splitext(p)[0] + ".gate.json" if p.startswith(f"{ROOT}/build/") and not p.startswith(KEEP) else f"{KEEP}/keep/{sha}.json"
+
+
+def judge(N, kind, sc):
+    """The rows of the table against one file's numbers: (failures, notes, passed). A failure is a dict the caller can read: check, name, says, proven, value, limit, do."""
+    fails = []; notes = []; passed = []
+    for r in FAULTS:
+        if r["n"] is None or r["id"] == "key" or kind not in r["kinds"] or (r["loose"] and sc) or N.get(r["n"]) is None: continue
+        v = N[r["n"]]; lim = r["lim"]; bad = abs(v) > lim if r["id"] == "beat" else v > lim if r["side"] == ">" else v < lim
+        if not bad: passed.append(r["name"]) if r["proof"] != "unproven" and r["name"] not in passed else None; continue
+        text = f"{r['name']}: " + r["say"].format(v=v, **{k: x for k, x in N.items() if isinstance(x, str)}) + f" ({r['src']})"
+        if r["proof"] == "unproven": notes.append(text + ". Not proven on his takes, so it does not stop the line")
+        else: fails.append(dict(check=r["id"], name=r["name"], says=text, ok=False, proven=r["proof"] == "proven", value=round(v, 3), limit=lim, do=r["do"]))
+    return fails, notes, [p for p in passed if p not in {f["name"] for f in fails}]
+
+
+def gate(argv, listen=False):
+    """`gate FILE.wav [--song SONG.song --line NAME] [--kind sung|spoken] [--json] [--words]`: every check on one file. Prints one `!` line for each that fails, then one line with
+    what passed, and returns 1 when a proven check failed (0 otherwise). Its numbers are kept by the file's checksum, so an unchanged file is not listened to twice. Returns None
+    when the file must be listened to and listen is False (the caller loads the libraries and asks again)."""
+    o = dict(kind="sung"); pos = []; i = 0; t0 = time.time()
+    while i < len(argv):
+        if argv[i] in ("--song", "--line", "--kind") and i + 1 < len(argv): o[argv[i][2:]] = argv[i + 1]; i += 2
+        elif argv[i] in ("--json", "--words"): o[argv[i][2:]] = True; i += 1
+        else: pos.append(argv[i]); i += 1
+    if len(pos) != 1 or o["kind"] not in ("sung", "spoken"): raise ValueError(USAGE)
+    wav = pos[0]; sha = hashlib.sha1(open(wav, "rb").read()).hexdigest(); song = o.get("song"); sc = None
+    if song and o.get("line"):
+        song = next((p for p in (song, f"{ROOT}/{song}", f"{ROOT}/songs/{song}") if os.path.exists(p)), None)
+        if not song: raise OSError(f"{o['song']}: no such song")
+        sc = line_of(song, o["line"])
+        if sc is None: raise ValueError(f"{o['song']} has no line called {o['line']}")
+    kp = keep_path(wav, sha)
+    try: K = json.load(open(kp))
+    except (OSError, ValueError): K = {}
+    if K.get("v") != GATEV or K.get("sha") != sha: K = dict(v=GATEV, sha=sha, audio={}, clash={}, words={})
+    akey = hashlib.sha1(repr((o["kind"], sc and (sc["text"], sc["bpm"], sc["key"], sc["swing"], sc["groove"]))).encode()).hexdigest()[:16]; N = K["audio"].get(akey); kept = N is not None
+    wkey = hashlib.sha1(" ".join(sc["words"]).encode()).hexdigest()[:16] if sc and sc["words"] else None; W = K["words"].get(wkey) if wkey else None
+    if (N is None or (o.get("words") and wkey and W is None)) and not listen: return None
+    sung = sc is not None and sc["text"].startswith("sing ") and o["kind"] == "sung"; skey = hashlib.sha1(open(song, "rb").read()).hexdigest()[:16] + " " + o["line"] if sung else None; C = K["clash"].get(skey) if skey else None; ask = None
+    if sung and C is None: ask = subprocess.Popen([sys.executable, f"{ROOT}/tools/steer.py", "check", song, "--line", o["line"]], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, cwd=ROOT)  # the notes against the track, while this listens
+    if N is None: N = numbers_of(wav, sc); K["audio"] = {akey: N}
+    if o.get("words") and wkey and W is None: t1 = time.time(); W = dict(zip(("share", "heard"), heard_words(wav, sc["words"]))); W["seconds"] = round(time.time() - t1, 1); W["new"] = True; K["words"] = {wkey: dict(W, new=False)}
+    if W: N = dict(N, words=W["share"])
+    notes = []
+    if ask:
+        out = ask.communicate()[0]
+        if ask.returncode in (0, 1): C = list(dict.fromkeys(re.sub(rf"^!\s*{re.escape(o['line'])}:\s*", "", l) for l in out.splitlines() if l.startswith("!"))); K["clash"] = {skey: C}
+        else: notes.append("wrong key: the notes could not be read against the track (tools/steer.py check failed), so this is not checked")
+    fails, more, passed = judge(N, o["kind"], sc); notes += more; row = ROW["key"]
+    fails = [dict(check="key", name=row["name"], says=f"{row['name']}: {c}", ok=False, proven=True, value=len(C), limit=0, do=row["do"]) for c in C or []] + fails
+    if C == []: passed.insert(0, row["name"])
+    who, more = made(sc); notes += more; r = ROW["robotic"]
+    fails += [dict(check="robotic", name=r["name"], says=f"{r['name']} (the guard: no number catches it, so only rated voices sing): {w}", ok=False, proven=True, value=None, limit=4, do="use a voice and a singer he rated 4 or more, or line this one up for him to rate first") for w in who]
+    if sc and not who and not more: passed.append("who sings")
+    if not sc: notes.append("not checked without --song and --line: the notes against the track, who sings, where the phrases start")
+    if wkey and not W: notes.append("words lost: not checked (add --words: the speech recogniser takes a few seconds, once for each file)")
+    os.makedirs(os.path.dirname(kp), exist_ok=True); json.dump(K, open(kp + ".part", "w")); os.replace(kp + ".part", kp)
+    res = dict(file=os.path.relpath(wav), kind=o["kind"], ok=not any(f["proven"] for f in fails), fails=fails, notes=notes, passed=passed, numbers={k: v for k, v in N.items() if not isinstance(v, str)}, kept=kept, seconds=round(time.time() - t0, 2))
+    if o.get("json"): print(json.dumps(res))
+    else:
+        for f in fails: print(f"! {f['says']}" + ("" if f["proven"] else ". Seen too few times to stop the line: a warning") + f"\n  try: {f['do']}")
+        for n in notes: print(f"note  {n}")
+        if W: print(f"words {W['share']:.0%} of the words heard" + (f" in {W['seconds']:.1f} s" if W.get("new") else " (kept)") + f": \"{W['heard']}\"")
+        print(("passed " if res["ok"] else "failed ") + os.path.relpath(wav) + ": " + (", ".join(passed) or "nothing") + (" pass" if not res["ok"] else "") + f"  ({'kept' if kept else 'listened'}, {res['seconds']:.2f} s)")
+    return 0 if res["ok"] else 1
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["gate"]:  # a kept result is answered here, before numpy and scipy load
+    try:
+        _c = gate(sys.argv[2:])
+        if _c is not None: sys.exit(_c)
+    except (ValueError, OSError, RuntimeError) as e: print(e, file=sys.stderr); sys.exit(2)
+
+import numpy as np, soundfile as sf
+from scipy.ndimage import gaussian_filter1d as blur, maximum_filter1d, median_filter, minimum_filter1d
+from scipy.signal import butter, find_peaks, resample_poly, sosfiltfilt, stft
+
 SR = 44100; H = 220; FR = SR / H  # one frame every 5 ms
 EDGES = 100 * 2 ** (np.arange(23) / 3)  # third-octave bands from 100 Hz to 16 kHz
 db = lambda p: 10 * np.log10(np.maximum(p, 1e-12))
 pct = np.percentile
 
 
+_PITCH = {}
+
+
 def pitch(m):
     """The note (Hz) and how periodic the sound is (0-1) every 5 ms. Autocorrelation with the window divided out, then the smoothest path through the candidates."""
+    key = (len(m), float(m[:4096].sum()), float(m[-4096:].sum()))  # the last answer is kept: `measure` and the gate ask about the same file
+    if _PITCH.get("key") == key: return _PITCH["out"]
     y = resample_poly(m, 1, 2); sr = SR // 2; W = 992; h = H // 2; N = 4096; n = 1 + len(m) // H; K = 6
     y = np.pad(y, (W // 2, W // 2 + h)); w = np.hanning(W); fr = y[np.arange(n)[:, None] * h + np.arange(W)]; fr = (fr - fr.mean(1, keepdims=True)) * w
     ac = np.fft.irfft(np.abs(np.fft.rfft(fr, N)) ** 2)[:, :W // 2]; wa = np.fft.irfft(np.abs(np.fft.rfft(w, N)) ** 2)[:W // 2]
@@ -27,7 +251,7 @@ def pitch(m):
         tr = best[t - 1][:, None] - .6 * np.minimum(np.abs(ll[t - 1][:, None] - ll[t][None]), 1.); back[t] = tr.argmax(0); best[t] = tr.max(0) + cost[t]
     p = np.zeros(n, int); p[-1] = best[-1].argmax()
     for t in range(n - 1, 0, -1): p[t - 1] = back[t, p[t]]
-    j = np.arange(n); return sr / lag[j, p], np.clip(val[j, p], 0, .9999)
+    j = np.arange(n); _PITCH.update(key=key, out=(sr / lag[j, p], np.clip(val[j, p], 0, .9999))); return _PITCH["out"]
 
 
 def runs(v, least):
@@ -194,11 +418,172 @@ def _part(job):
     p, a = job; x, sr = load(p); n = len(x); return measure(x[(0, 0, n // 2)[a]:(n, n // 2, n)[a]], sr)
 
 
+# ================================================================ the gate, second part: listening
+def spans(v, least=1, bridge=0):
+    """Runs of True in v as (start, end): runs `bridge` frames or fewer apart are joined, and those of `least` frames or more are kept."""
+    d = np.diff(np.r_[0, v.astype(int), 0]); out = []
+    for s, e in zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)):
+        if out and s - out[-1][1] <= bridge: out[-1][1] = e
+        else: out.append([s, e])
+    return [(s, e) for s, e in out if e - s >= least]
+
+
+def numbers(x, sr, sc=None):
+    """Every number the gate judges, from one file (sc: what line_of read about its line, or None). The words in it (dip_where, top_note, keyname) go into the `!` lines.
+    sep: how far left and right differ. clip: moments stuck at the file's top level. low: sound under 60 Hz against the voice. dip6: drops of 6 dB or more that come back inside
+    one stretch of voice, in each second of it. holes: drops of 9 dB shorter than 40 ms. roll99: the frequency 99% of the sound lies under. top8: the share above 8 kHz. high and
+    note: the top and the middle of the pitch, as note numbers. tail: how far the level has fallen 0.2 s after a phrase ends. on_notes: the share of the voice that holds a pitch
+    for 0.15 s. on_key: the share within a third of a semitone of a note of the song's key (the best-fitting key when there is no song). off_notes: the share of each written
+    note's time more than half a semitone from it. late: where phrases start against the score, ms. The rest are `measure`'s."""
+    N = {}; raw = x.mean(1) if x.ndim > 1 else x; pk = float(np.abs(raw).max()) if len(raw) else 0.
+    N["sep"] = float(np.sqrt(np.mean((x[:, 0] - x[:, 1]) ** 2)) / (np.sqrt(np.mean(x ** 2)) + 1e-12)) if x.ndim > 1 and x.shape[1] > 1 else 0.
+    N["clip"] = float(len(spans(np.abs(raw) >= .985 * pk, 3))) if pk > 0 else 0.
+    if sr != SR: raw = resample_poly(raw, SR, sr)
+    if len(raw) < SR // 2: return N
+    r = measure(x, sr)
+    for k in ("hiss_jump", "rasp", "glide", "frozen", "vib_even"): N[k] = r.get(k)
+    m = raw / (np.sqrt(np.mean(raw ** 2)) + 1e-12) * .1; f, _, Z = stft(m, SR, "hann", 2048, 2048 - H, boundary="zeros", padded=False); P = np.abs(Z) ** 2; n = P.shape[1]
+    fs, _, Z = stft(m, SR, "hann", 512, 512 - H, boundary="zeros", padded=False); Ps = np.abs(Z) ** 2
+    band = lambda lo, hi: P[(f >= lo) & (f < hi)].sum(0); tot = band(70, 16000); L = db(tot); top = pct(L, 95); act = L > top - 40
+    f0, per = pitch(m); f0, per = f0[:n], per[:n]; c = 1200 * np.log2(f0 / 440); vo = act & (per > .5) & (L > top - 30); vs = vo.sum() / FR; N["sung"] = float(vs)
+    if vs < .5: return N
+    Lc = np.maximum(L, top - 70); N["low"] = float(db(band(20, 60)[act].sum() / tot[act].sum()))
+    Ls = blur(np.maximum(L, top - 50), 2); S = spans(vo, int(.12 * FR), 3); dips = []  # choppy: the outline of the loudness inside each stretch of voice
+    for a, b in S:
+        k, pr = find_peaks(-Ls[a:b], prominence=2); dips += [(float(p), (a + i) / FR) for i, p in zip(k, pr["prominences"])]
+    N["dip6"] = float(sum(d > 6 for d, _ in dips) / vs); dd, at = max(dips) if dips else (0., 0.); N["dip_where"] = f"{dd:.0f} dB and comes back at {at:.1f} s"
+    q = np.maximum(db(Ps[fs >= 70].sum(0))[:n], top - 50); loc = median_filter(q, 15); hole = (q < loc - 9) & (maximum_filter1d(vo.astype(int), 13) > 0) & (loc > top - 20); N["holes"] = float(len([1 for a, b in spans(hole) if b - a <= 8]) / vs)
+    cs = np.cumsum(P[:, act].sum(1)); N["roll99"] = float(f[np.searchsorted(cs, .99 * cs[-1])]); N["top8"] = float(db(P[f >= 8000][:, act].sum() / P[f >= 70][:, act].sum()))
+    N["high"] = float(69 + pct(c[vo], 95) / 100); N["top_note"] = notename(N["high"]); N["note"] = float(69 + np.median(c[vo]) / 100)
+    S2 = spans(vo, int(.08 * FR), 2); tails = [np.median(L[max(a, b - 10):b]) - Lc[b + 30:b + 40].mean() for (a, b), nx in zip(S2, [s[0] for s in S2[1:]] + [n]) if nx - b >= int(.3 * FR) and b + 40 < n]
+    if tails: N["tail"] = float(np.median(tails))
+    s1 = blur(c, .015 * FR); w = int(.15 * FR); ok = minimum_filter1d(vo.astype(int), w) > 0; N["on_notes"] = float((ok & (maximum_filter1d(s1, w) - minimum_filter1d(s1, w) < 80)).sum() / max(ok.sum(), 1))
+    cv = s1[vo]; near = lambda t, minor: float((np.abs((cv[:, None] - 100 * (np.array([t + s for s in ((0, 2, 3, 5, 7, 8, 10) if minor else (0, 2, 4, 5, 7, 9, 11))]) - 9)[None] + 600) % 1200 - 600).min(1) <= 35).mean())
+    t = midi(sc["key"].split()[0] + "0") if sc and sc["key"].split() else None
+    if t is not None: N["on_key"] = near(t % 12, "min" in sc["key"].lower()); N["keyname"] = sc["key"]
+    else: N["on_key"] = max(near(k, False) for k in range(12)); N["keyname"] = "any one key"
+    if sc and sc["notes"]:  # the line's own notes: where each one lies in the file
+        T = lambda beat: LEAD * 60 / sc["bpm"] + steptime(4 * beat, sc["bpm"], sc["swing"], sc["groove"]); bad = all_ = 0; late = []; W = []
+        for word, beat, beats, mid, first in sc["notes"]:
+            a, b = T(beat), T(beat + beats); W.append((a, b, word)); i, j = int((a + .3 * (b - a)) * FR), min(int(b * FR), n)
+            if mid is not None and j > i: k = vo[i:j]; bad += int((np.abs((c[i:j][k] - 100 * (mid - 69) + 600) % 1200 - 600) > 50).sum()); all_ += int(k.sum())
+            st = [s / FR - a for s, e in S2 if abs(s / FR - a) < .25] if first else []
+            if st: late.append(min(st, key=abs) * 1000)
+        if all_ > .3 * FR: N["off_notes"] = bad / all_
+        if late: N["late"] = float(np.median(late))
+        i = next((k for k, (a, b, w) in enumerate(W) if a <= at < b), None)
+        if i is not None and dips:
+            a, b, w = W[i]; N["dip_where"] = f"{dd:.0f} dB " + (f"between '{W[i - 1][2]}' and '{w}'" if at - a < .06 and i and W[i - 1][2] != w else f"between '{w}' and '{W[i + 1][2]}'" if b - at < .06 and i + 1 < len(W) and W[i + 1][2] != w else f"inside '{w}'")
+    return N
+
+
+def numbers_of(wav, sc=None):
+    import warnings
+    with np.errstate(all="ignore"), warnings.catch_warnings(): warnings.simplefilter("ignore"); x, sr = sf.read(wav); N = numbers(x, sr, sc)  # digital silence divides by nothing: not a fault
+    return {k: (None if isinstance(v, float) and not np.isfinite(v) else v if isinstance(v, str) else float(v) if v is not None else None) for k, v in N.items()}
+
+
+def heard_words(wav, words):
+    """The slow check: the share of the written words that speech-to-text gets back from the file, and what it heard. It loads the recogniser (seconds), so `gate` runs it only
+    when asked (--words) and keeps the answer."""
+    os.environ.setdefault("HF_HUB_OFFLINE", "1"); from faster_whisper import WhisperModel
+    x, sr = sf.read(wav, dtype="float32"); m = x.mean(1) if x.ndim > 1 else x
+    s, _ = WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=4).transcribe(resample_poly(m, 16000, sr).astype("f4"), language="en", beam_size=5, condition_on_previous_text=False)
+    got = " ".join(t.text.strip() for t in s); h = re.findall(r"[a-z']+", got.lower()); w = [re.sub(r"[^a-z']", "", x.lower()) for x in words]; return sum(x in h for x in w) / max(len(w), 1), got
+
+
+def _kept_numbers(job):
+    """The numbers of one file for `prove`, kept by its checksum as `gate` keeps them."""
+    if not job: return None
+    wav, song, line = job; sc = line_of(song, line) if song and line else None; sha = hashlib.sha1(open(wav, "rb").read()).hexdigest(); kp = keep_path(wav, sha)
+    akey = hashlib.sha1(repr(("sung", sc and (sc["text"], sc["bpm"], sc["key"], sc["swing"], sc["groove"]))).encode()).hexdigest()[:16]
+    try: K = json.load(open(kp))
+    except (OSError, ValueError): K = {}
+    if K.get("v") != GATEV or K.get("sha") != sha: K = dict(v=GATEV, sha=sha, audio={}, clash={}, words={})
+    if akey not in K["audio"]: K["audio"][akey] = numbers_of(wav, sc); os.makedirs(os.path.dirname(kp), exist_ok=True); json.dump(K, open(kp + ".part", "w")); os.replace(kp + ".part", kp)
+    return K["audio"][akey]
+
+
+def takes():
+    """Every rated take on this computer: its stars, the faults its note names, and the file to measure. A take rated inside a track is measured on its voice alone when
+    build/gate/evidence.json names one ({"GROUP/NAME": {"voice": FILE, "song": SONG, "line": NAME}}, paths from the studio's folder), and not at all when it does not."""
+    try: E = json.load(open(EVIDENCE))
+    except (OSError, ValueError): E = {}
+    out = []
+    for key, r in json.load(open(RATINGS)).items():
+        g, nm = key.split("/", 1); wav = next((p for p in (f"{ROOT}/auditions/{g}/{nm}.wav", f"{ROOT}/auditions/.shelf/{g}/{nm}.wav") if os.path.exists(p)), None); e = E.get(key, {}); text = take_text(key)
+        mixed = bool(re.search(MIXED, text.split("\n")[0])); voice = f"{ROOT}/{e['voice']}" if e.get("voice") and os.path.exists(f"{ROOT}/{e['voice']}") else None; song = f"{ROOT}/{e['song']}" if e.get("song") and os.path.exists(f"{ROOT}/{e['song']}") else None
+        out.append(dict(key=key, stars=int(r.get("stars") or 0), note=r.get("note") or "", faults=named(r.get("note") or ""), text=text, wav=voice or (None if mixed else wav), own=not voice and not mixed, song=song, line=e.get("line")))
+    return out
+
+
+def beyond(r, v):
+    return abs(v) > r["lim"] if r["id"] == "beat" else v > r["lim"] if r["side"] == ">" else v < r["lim"]
+
+
+def prove(only=None):
+    """`prove [CHECK]`: every check over every take the listener has rated on this computer. For each: how many of the takes whose note names its fault it catches, how many of
+    his 4s and 5s (whose notes do not name it) it flags, how many of the real singers in singers/, and a verdict. proven: it catches two or more and two thirds of the named
+    takes it can measure, and flags at most 1 in 20 of the 4s and 5s. partly: it catches one or more and flags at most 1 in 10. unproven: anything else. With a CHECK, every
+    named take and every flagged 4 or 5 is listed with its number, which is what a limit is set from."""
+    if not os.path.exists(RATINGS): print("no ratings on this computer (auditions/ratings.json): nothing to prove the checks on"); return 0
+    from concurrent.futures import ProcessPoolExecutor
+    t0 = time.time(); T = takes(); real = sorted(glob.glob(f"{ROOT}/singers/*.wav"))
+    with ProcessPoolExecutor(4, initializer=os.nice, initargs=(10,)) as ex: got = list(ex.map(_kept_numbers, [(t["wav"], t["song"], t["line"]) if t["wav"] else None for t in T] + [(p, None, None) for p in real]))
+    RN = got[len(T):]; seen = {}
+    for t, N in zip(T, got):
+        t["N"] = dict(N or {})
+        if t["song"] and t["line"]:
+            k = (t["song"], t["line"])
+            if k not in seen: q = subprocess.run([sys.executable, f"{ROOT}/tools/steer.py", "check", t["song"], "--line", t["line"]], capture_output=True, text=True, cwd=ROOT); seen[k] = sum(l.startswith("!") for l in q.stdout.splitlines()) if q.returncode in (0, 1) else None
+            t["N"]["clash"] = seen[k]
+    notes = sum(bool(t["note"].strip()) for t in T); print(f"{len(T)} rated takes, {notes} with a note, {sum(t['wav'] is not None for t in T)} that can be measured, {sum(t['stars'] >= 4 for t in T)} rated 4 or 5; {len(real)} real singers  ({time.time() - t0:.1f} s)\n")
+    print(f"{'fault':<36}{'check':<12}{'caught':<16}{'4s and 5s flagged':<19}{'real flagged':<14}{'verdict':<10}limit"); drift = []
+    for r in FAULTS:
+        nm = [t for t in T if r["of"] in t["faults"]]
+        if r["n"] is None:
+            if only in (None, r["id"]): print(f"{r['name']:<36}{'-':<12}{f'named {len(nm)} times':<16}no check: {r['why']}")
+            continue
+        val = lambda t: None if r["loose"] and not t["own"] else t["N"].get(r["n"]); ms = [t for t in nm if val(t) is not None]; hit = [t for t in ms if beyond(r, val(t))]
+        good = [t for t in T if t["stars"] >= 4 and r["of"] not in t["faults"] and val(t) is not None]; fl = [t for t in good if beyond(r, val(t))]; rv = [N[r["n"]] for N in RN if N and N.get(r["n"]) is not None]; rf = sum(beyond(r, v) for v in rv)
+        c, n, f, g = len(hit), len(ms), len(fl), len(good)
+        v = "proven" if c >= 2 and c / n >= 2 / 3 and (f / g <= .05 if g else r["rule"] and not f) else "partly" if c >= 1 and (not g or f / g <= .1) else "unproven"
+        if v != r["proof"]: drift.append(f"! {r['id']}: the table in tools/ear.py says {r['proof']}, these takes say {v}. Change its `proof` (and say so in research/voice/notes/gate.md)")
+        if only not in (None, r["id"]): continue
+        print(f"{r['name']:<36}{r['id']:<12}{f'{c} of {n}' + (f' (+{len(nm) - n})' if len(nm) > n else ''):<16}{f'{f} of {g}':<19}{f'{rf} of {len(rv)}' if rv else '-':<14}{v:<10}{'over' if r['side'] == '>' else 'under'} {r['lim']:g} ({r['src']})")
+        if only:
+            for t in sorted(ms, key=lambda t: val(t)): print(f"   named  {t['stars']}*  {val(t):10.3f}  {'caught' if t in hit else 'missed'}  {t['key']}")
+            for t in nm:
+                if t not in ms: print(f"   named  {t['stars']}*  {'-':>10}  cannot be measured ({'no file' if not t['wav'] else 'needs its song line'})  {t['key']}")
+            for t in fl: print(f"   4 or 5 {t['stars']}*  {val(t):10.3f}  flagged {t['key']}")
+            gv = [val(t) for t in good]
+            for who, a in (("his 4s and 5s", gv), ("real singers", rv)):
+                if a: print(f"   {who}: lowest {min(a):.3f}, 1 in 20 under {pct(a, 5):.3f}, middle {pct(a, 50):.3f}, 1 in 20 over {pct(a, 95):.3f}, highest {max(a):.3f}")
+    if only in (None, "robotic") and (B := rated()) is not None:  # the guard: who sang
+        voices = [os.path.basename(d) for d in glob.glob(f"{ROOT}/models/svs/voices/*") if os.path.isdir(d)]; nm = [t for t in T if "robotic" in t["faults"]]
+        who = lambda t: {v for v in voices if re.search(rf"(?<![a-z]){v}(?![a-z])", t["text"].replace("_", " ")) or ALSO.get(v, "\n\n") in t["text"]} | set(re.findall(r"(?<![a-z0-9])([fm][1-9])(?![a-z0-9])", t["text"].replace("_", " ")))
+        st = [t for t in nm if not who(t) or any(B.get(w, 0) < 4 for w in who(t))]
+        print(f"{'robotic':<36}{'who sang':<12}{f'{len(st)} of {len(nm)}':<16}the guard, not a number: these takes were made with something he has not rated 4 or more. Rated 4 or more: {', '.join(sorted(k for k, s in B.items() if s >= 4))}" + (f". Under 4: {', '.join(f'{k} ({s})' for k, s in sorted(B.items()) if s < 4)}" if any(s < 4 for s in B.values()) else ""))
+    for d in drift: print(d)
+    return 1 if drift else 0
+
+
+def uncovered():
+    """`uncovered`: every note in the ratings that names something no row of the table answers. It must print none: a note listed here is a comment that needs a check."""
+    if not os.path.exists(RATINGS): print("no ratings on this computer (auditions/ratings.json)"); return 0
+    R = json.load(open(RATINGS)); N = [(k, r["note"].strip()) for k, r in R.items() if (r.get("note") or "").strip()]; bad = [(k, n) for k, n in N if not named(n)]
+    for k, n in bad: print(f"{k}: {n}")
+    print(f"{len(bad)} of {len(N)} notes name something no row of the table answers" + (": add its words to a row of FAULTS in tools/ear.py, or a new row with a check, then run `prove`" if bad else "")); return 1 if bad else 0
+
+
 if __name__ == "__main__":
     try:
         c = sys.argv[1] if len(sys.argv) > 1 else ""
         if c == "check" and len(sys.argv) > 2: show(sys.argv[2:])
         elif c == "compare" and len(sys.argv) == 4: compare(*sys.argv[2:])
         elif c == "learn": learn(sys.argv[2:])
-        else: raise ValueError("ear.py check FILE.wav [...] | compare A.wav B.wav | learn [SYNTH.wav ...]")
-    except (ValueError, OSError, RuntimeError) as e: print(e, file=sys.stderr); sys.exit(1)
+        elif c == "gate": sys.exit(gate(sys.argv[2:], listen=True))
+        elif c == "prove": sys.exit(prove(sys.argv[2] if len(sys.argv) > 2 else None))
+        elif c == "uncovered": sys.exit(uncovered())
+        else: raise ValueError(USAGE)
+    except (ValueError, OSError, RuntimeError) as e: print(e, file=sys.stderr); sys.exit(2 if c == "gate" else 1)
