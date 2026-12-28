@@ -1130,14 +1130,18 @@ def lines(text, bpm, key, bars=2, feel=None, seed=1, span=(57., 69.), reg=0, C=N
     syl = wordsof(text); N = len(syl); L = 16 * int(bars); sp = 15 / bpm; rng = np.random.default_rng(int(seed)); feel = feel or ("chant" if N / int(bars) >= 4.5 else "sung")
     if feel not in IOI: raise ValueError("a feel is chant or sung")
     table = None if rules else habits()
-    lo, hi = span[0] + 1.5, span[1] - 1; t, mode = tonic(key); target = (lo + hi) / 2 + 3 * reg - (1.5 if feel == "chant" else 2.5)  # the comfortable part of the range: its two ends are where a singer strains
+    lo, hi = span[0] + (.5 if reg < 0 else 1.5), span[1] - (.5 if reg > 0 else 1); t, mode = tonic(key); target = (lo + hi) / 2 + 3 * reg - (1.5 if feel == "chant" else 2.5)  # the comfortable part of the range: its two ends are where a singer strains (the end that was asked for is opened a little)
     pick = lambda pc: min((m for m in range(int(math.ceil(lo)), int(hi) + 1) if m % 12 == pc), key=lambda m: abs(m - target), default=None)
     home_ = pick(t); fifth = pick((t + 7) % 12); what = "the key note"
     if home_ is None or (fifth is not None and abs(fifth - target) + 1 < abs(home_ - target)): home_ = fifth; what = "the fifth of the key, which sits better in this singer's range than the key note"
+    side = lambda m: (m <= round(usual) if reg < 0 else m >= round(usual)) if reg and usual else True
+    if reg and usual:  # low or high was asked: a home note on that side of where this singer usually sings, from the key's own chord (key note, fifth or third)
+        third = (t + (3 if mode == "minor" else 4)) % 12; near_ = [(m, w) for pc, w in ((t, "the key note"), ((t + 7) % 12, "the fifth of the key"), (third, "the third of the key")) for m in range(int(math.ceil(lo)), int(hi) + 1) if m % 12 == pc and side(m)]
+        if near_: home_, what = min(near_, key=lambda x: abs(x[0] - target)); what += f", {'under' if reg < 0 else 'over'} where this singer usually sings"
     if home_ is None: raise ValueError(f"no note of {key} lies in this singer's range")
     allowed = [k for k in range(-3, 7) if lo <= degree(home_, k, key) <= hi]
-    if reg and usual:  # low or high was asked: every note stays under (or over) where this singer usually sings
-        keep = [k for k in allowed if (degree(home_, k, key) <= round(usual) - 1 if reg < 0 else degree(home_, k, key) >= round(usual))]; allowed = keep if len(keep) >= 2 and 0 in keep else allowed
+    if reg and usual:  # and every note stays on that side
+        keep = [k for k in allowed if side(degree(home_, k, key))]; allowed = keep if len(keep) >= 2 and 0 in keep else allowed
     semi = {k: degree(home_, k, key) - home_ for k in allowed}; first = next((i for i, y in enumerate(syl) if y["stress"] == 2), 0); R = {}
     W = {f: {k: list(v) for k, v in IOI[f].items()} for f in IOI}[feel]
     if table:  # the records' own spacing from an 8th up, mixed half and half into the rules; their 16ths are not taken (they did not survive the singing test)

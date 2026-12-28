@@ -84,16 +84,29 @@ def listener(path=None):
 
 SPEECH = f"{C}/charsiu"   # charsiu/en_w2v2_fc_10ms: a wav2vec 2.0 that names the English sound in every 10 ms of speech. It never heard singing, but it has heard
                           # a thousand hours of people, so it knows a new voice where the studio's own listener (three singers) loses its way
-MIX = float(os.environ.get("CORPUS_MIX", "1.0"))    # the studio's own listener's share when the two are put together; 1 = alone (as before 12-28 03:00)
+def _adopted_mix():
+    try: return float(json.load(open(f"{C}/align-state.json")).get("mix") or 1.)
+    except Exception: return 1.
+MIX = float(os.environ.get("CORPUS_MIX") or _adopted_mix())   # the studio's own listener's share when the two are put together; 1 = alone (as before 12-28 03:00).
+                                                             # What `adopt` wrote is used; CORPUS_MIX is for tests
+MIX_SPEECH = float(os.environ.get("CORPUS_MIX_SPEECH", "0.0"))   # the same for talking instead of singing: the studio's own listener never heard speech, the speech model heard little else
 LAG = float(os.environ.get("CORPUS_LAG", "0.0"))    # seconds the speech model's frames are moved later before the two are put together (measured, see notes/data.md)
 
 
 def with_speech(): return MIX < 1 and os.path.exists(f"{SPEECH}/pytorch_model.bin")
 
 
-def labels_by():
+def labels_by(speech=False):
     """What placed the sounds, for a clip's record."""
-    st = state(); return f"aligner after {st.get('steps')} steps" + (" with the speech recogniser" if with_speech() else "")
+    st = state()
+    if speech and MIX_SPEECH <= 0: return "the speech recogniser (charsiu en_w2v2_fc_10ms), sounds as said"
+    return f"aligner after {st.get('steps')} steps" + (" with the speech recogniser" if with_speech() else "")
+
+
+def ok_for(clean):
+    """Are the sound timings of a clip to be trusted? clean: the clip is one voice alone and dry (a studio take, a dry acapella, read speech). The aligner
+    in use has a bar for each kind (BAR): it can have passed on clean voices and not yet on voices pulled out of a band."""
+    st = state(); return bool(st.get("passed") or (clean and st.get("passed_clean")))
 
 
 def speech_posteriors(y):
@@ -116,14 +129,16 @@ def speech_posteriors(y):
     lg = np.concatenate(out); n = int(len(y) / SR * FPS) + 1; idx = np.clip(np.round((np.arange(n) / FPS - LAG) * 100).astype(int), 0, len(lg) - 1); return lg[idx][:, order]
 
 
-def posteriors(y, path=None, both=None):
+def posteriors(y, path=None, both=None, mix=None):
     """log probability of each sound for each frame of mono 44.1 kHz audio: the studio's own listener, put together with the speech model when it is
-    there (a weighted mean of the two in the log, made to sum to one again)."""
+    there (a weighted mean of the two in the log, made to sum to one again). mix: the studio's listener's share for this call (0 = the speech model alone)."""
     import torch
+    mix = MIX if mix is None else mix
+    if mix <= 0: return speech_posteriors(y)
     m = listener(path); x = torch.from_numpy(norm(melspec(np.asarray(y, "f4"))))[None]
     with torch.no_grad(): lp = torch.log_softmax(m(x)[0], -1).numpy()
-    if with_speech() if both is None else both:
-        c = speech_posteriors(y); n = min(len(lp), len(c)); lp = MIX * lp[:n] + (1 - MIX) * c[:n]; lp = lp - np.logaddexp.reduce(lp, 1, keepdims=True)
+    if (with_speech() if both is None else both) and mix < 1:
+        c = speech_posteriors(y); n = min(len(lp), len(c)); lp = mix * lp[:n] + (1 - mix) * c[:n]; lp = lp - np.logaddexp.reduce(lp, 1, keepdims=True)
     return lp
 
 
@@ -173,13 +188,32 @@ def say(word):
 STOPS = set("P B T D K G".split()); VID = [PID[v] for v in VOWS]; PRICE = -3.  # another vowel than the dictionary's must be about 20 times likelier (per frame) to be taken
 
 
-def lattice(phs, flex=True):
+# Sounds as said (said=True; for talking and wherever the accent is the point). The dictionary is American; people from Lagos, London or Bogota say
+# other sounds, and a label that forces the dictionary's teaches the model that their sound is an American one said strangely. So every consonant
+# may be heard as another of its kind (stop, hiss, nasal, glide) or as one of the swaps accents are known for, at a price per frame; an H at the
+# start of a word and an R after a vowel may be left out. The recogniser decides, the price keeps it from flipping on a whim (set by measurement
+# against sounds written down by hand: `python tools/align.py said`).
+KINDS = ["P B T D K G".split(), "F V TH DH S Z SH ZH HH CH JH".split(), "M N NG".split(), "L R W Y".split()]
+ALSO = dict(TH="T D", DH="D T", V="B W", B="V", W="V", Y="JH", JH="Y", L="W", T="CH", D="JH")
+PRICE_V = float(os.environ.get("ALIGN_PRICE_V", "-3."))   # the price of another vowel when said=True
+PRICE_C = float(os.environ.get("ALIGN_PRICE_C", "-3."))   # the price of another consonant when said=True
+
+
+def _others(q):
+    k = next(k for k in KINDS if q in k); return [PID[x] for x in dict.fromkeys(k + ALSO.get(q, "").split()) if x != q]
+
+
+def lattice(phs, flex=True, said=False):
     """The states for one word's sounds. With flex, what was sung may differ from the dictionary's American pronunciation: a vowel may be heard as another
-    vowel when the sound says so clearly, and a stop at the end of the word may be left out (singin', las' night)."""
+    vowel when the sound says so clearly, and a stop at the end of the word may be left out (singin', las' night). With said, see above."""
     seq = []; opt = []
     for k, q in enumerate(phs):
-        if flex and q in VOWS: seq.append({PID[q]: 0., **{v: PRICE for v in VID if v != PID[q]}}); opt.append(False)
-        else: seq.append((PID[q],)); opt.append(bool(flex and k == len(phs) - 1 and q in STOPS and len(phs) > 2))
+        last = k == len(phs) - 1
+        if flex and q in VOWS: seq.append({PID[q]: 0., **{v: (PRICE_V if said else PRICE) for v in VID if v != PID[q]}}); opt.append(False)
+        elif flex and said and q in CONS:
+            seq.append({PID[q]: 0., **{c: PRICE_C for c in _others(q)}})
+            opt.append(bool((last and q in STOPS and len(phs) > 2) or (q == "HH" and k == 0 and len(phs) > 1) or (q == "R" and k > 0 and phs[k - 1] in VOWS and (last or phs[k + 1] not in VOWS))))
+        else: seq.append((PID[q],)); opt.append(bool(flex and last and q in STOPS and len(phs) > 2))
     return seq, opt
 
 
@@ -191,7 +225,7 @@ PAD = float(os.environ.get("ALIGN_PAD", ".5"))   # how far (s) a word's sounds m
 MIND = (int(os.environ.get("ALIGN_MINV", "4")), int(os.environ.get("ALIGN_MINC", "2")))   # the least frames (11.6 ms each) a vowel and a consonant last
 
 
-def align(y, words, path=None, lp=None, flex=True, swap=False, match=False, pad=None, mind=None):
+def align(y, words, path=None, lp=None, flex=True, swap=False, match=False, pad=None, mind=None, said=False):
     """y: mono 44.1 kHz. words: [(text, start s or None, end s or None)]. Returns dict: ph, starts, ends (seconds), word (index per phoneme, -1 for gaps),
     sure (0-1, mean probability along the path over sung frames), unknown (words the dictionary lacks), heard (sounds that were sung differently from
     the dictionary: [index, dictionary sound, sound heard]), or None when no word could be said.
@@ -204,7 +238,7 @@ def align(y, words, path=None, lp=None, flex=True, swap=False, match=False, pad=
             p = say(w)
             if p is None: unknown.append(w); continue
             if swap: p = [SWAP.get(x, x) for x in p]
-            sq, op = lattice(p, flex and not swap); ww = None if a is None else (int((a - pad) * FPS), int((b + pad) * FPS))
+            sq, op = lattice(p, flex and not swap, said); ww = None if a is None else (int((a - pad) * FPS), int((b + pad) * FPS))
             for cl, o in zip(sq, op):  # a sound that must be sung lasts a few frames at least: it is laid out as that many states in a row
                 g += 1; first = next(iter(cl)) if isinstance(cl, dict) else cl[0]; k = 1 if o else mind[0] if first in vset else mind[1]
                 seq += [cl] * k; opt += [o] * k; wi += [i] * k; win += [ww] * k; grp += [g] * k
@@ -617,9 +651,16 @@ def test(hold=None, n=250):
     if not u or u["p90"] > BAR["unseen_p90"]: why.append(f"new singers: 90% within {u.get('p90')} ms, wanted {BAR['unseen_p90']:.0f} or less")
     if not k or k["median"] > BAR["stem_median"]: why.append(f"voices pulled out of a band: middle error {k.get('median')} ms, wanted {BAR['stem_median']:.0f} or less")
     R["steps"] = int(torch.load(path, map_location="cpu").get("steps") or 0); R["passed"] = not why; R["why"] = why; R["tested"] = time.strftime("%Y-%m-%d %H:%M"); R["with_speech"] = with_speech(); R["mix"] = MIX
+    R["passed_clean"], R["passed_stems"] = _parts(R)
     nm_ = f"the aligner after {R['steps']} steps" + (f" with the speech recogniser ({MIX:.1f} to {1 - MIX:.1f}; the held-out clips of its own singers are heard by the studio's listener alone)" if with_speech() else "")
-    if not hold: log(f"{nm_} passes its bar" if not why else f"! {nm_} is under its bar: " + "; ".join(why))
+    if not hold: log(f"{nm_} passes its bar" if not why else f"! {nm_} is under its bar: " + "; ".join(why) + (". It passes the part for one voice alone (new singers), so dry voice-only clips and speech can be marked as trusted" if R["passed_clean"] else ""))
     json.dump(R, open(f"{C}/align-test{'-hold' if hold else ''}.json", "w"), indent=1); return R
+
+
+def _parts(R):
+    """The bar has two parts: one voice alone (singers it never heard), and voices pulled out of a band. (clean passed, stems passed)."""
+    u = R.get(UNSEEN) or R.get("unseen") or {}; k = R.get(STEM) or R.get("stem") or {}
+    return bool(u and u["median"] <= BAR["unseen_median"] and u["p90"] <= BAR["unseen_p90"]), bool(k and k["median"] <= BAR["stem_median"])
 
 
 def adopt():
@@ -628,8 +669,10 @@ def adopt():
     if not os.path.exists(cand): log("! nothing to adopt: run `python tools/align.py test` on a newly trained aligner first"); return
     try: R = json.load(open(f"{C}/align-test.json"))
     except Exception: R = {}
-    os.replace(cand, CK); json.dump(dict(steps=R.get("steps"), passed=R.get("passed"), why=R.get("why"), unseen=R.get(UNSEEN), stem=R.get(STEM), with_speech=R.get("with_speech"), mix=R.get("mix"), adopted=time.strftime("%Y-%m-%d %H:%M")), open(f"{C}/align-state.json", "w"), indent=1)
-    log(f"the aligner after {R.get('steps')} steps is now the one in use" + ("" if R.get("passed") else " (under its bar: its labels are marked as the best available, not as good)"))
+    pc, ps = _parts(R)
+    os.replace(cand, CK); json.dump(dict(steps=R.get("steps"), passed=R.get("passed"), passed_clean=pc, passed_stems=ps, why=R.get("why"), unseen=R.get(UNSEEN), stem=R.get(STEM), with_speech=R.get("with_speech"), mix=R.get("mix"), adopted=time.strftime("%Y-%m-%d %H:%M")), open(f"{C}/align-state.json", "w"), indent=1)
+    log(f"the aligner after {R.get('steps')} steps" + (f" with the speech recogniser ({R.get('mix')} to {round(1 - R.get('mix'), 2)})" if R.get("with_speech") else "") + " is now the one in use"
+        + ("" if R.get("passed") else ": trusted on one voice alone (dry voice-only clips), not yet on voices pulled out of a band (those stay marked as the best available)" if pc else " (under its bar: its labels are marked as the best available, not as good)"))
 
 
 def main():

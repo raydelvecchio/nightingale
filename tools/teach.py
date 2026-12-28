@@ -151,18 +151,18 @@ def path(P): return f"{OUT}/T-{P['voice']}/{ident(P)}"
 # which is how people sing fast: a closed syllable on every sixteenth can only be sung by dropping sounds. Where syllables fall in the beat, how far apart they are and how the tune moves
 # are drawn from counts made on those records (models/steer/lines.json, numbers only); the words are club vocabulary put together here, never a line of a record.
 FUNC = set("a i oh you we me he she the to do so no go my be in on up it is at of if us as am all or are and out by an na la yeah hey".split())  # sung without stress when they carry a run
-RUN_A = [c.split() for c in """to the | in the | on the | at the | of the | by the | up to the | in to the | on to the | out on the | up on the | out of the | all of the | in my | on my | to my | of my | by my
-in a | on a | to a | up in the | all in the | out in the | up to my | in to my | all on the | you and the | me and the | we are the | it is the | i am the | be the | be my | you are my | you are the | so in to the
-oh in to the | all up in the | me in to the | we go to the | you go to the | up and on to the | in and out of the | you and me in the | you and i on the | so we go to the | oh we go in to the""".replace("\n", " | ").split("|")]
+RUN_A = [c.split() for c in """to the | in the | on the | up to the | in to the | on to the | out on the | up on the | out of the | all of the | in my | on my | to my | up in the | all in the | out in the | up to my
+in to my | out of my | me and the | we are the | we are in the | you are in the | you are my | you are the | all up in the | we go to the | you go to the | i go to the | we all go to the | in and out of the
+you and me in the | you and me on the | you and i on the | so we go to the | so i go to the | oh we go in to the | if you are in the""".replace("\n", " | ").split("|")]
 RUN_B = [c.split() for c in """let me | let it | let us | we go | so we | do you | if you | you and i | i | you | we | we all | oh we | so i | so you | and we | and i | and you | if we | as we | do we | you do | we do
 are you | are we | oh let me | so let me | so let it | we go to | you know we | i know you | you know i | oh you | oh i | no i | all we do is | all i do is | let me see you | let me see it | oh let me see you
 so we all | you and me we | oh we all go | if you do it we | so if you are in to it we | you know we all | i know you are""".replace("\n", " | ").split("|")]
-FILL = [c.split() for c in "oh | oh oh | na na | na na na | la la | hey | yeah | oh na na | la la la | yeah yeah | hey you | oh yeah".split("|")]
+FILL = [c.split() for c in "oh | oh oh | hey | yeah | yeah yeah | hey you | oh yeah".split("|")]  # speech-to-text does not write na na and la la, so they would count as words not understood
 NOUNS = """floor night beat bass light sound heat club room sky sun fire groove drum crowd dark top edge stage bridge wave rush air ground street zone moon mood funk truth soul heart mind life time love dream
 world rain star flame smoke haze glow flash pulse flow dance track tune song voice noise bell wall door roof hall town block booth deck kick clap snare hat synth bounce sweat skin hands hips feet lips eyes
-breath touch move shake thing waist weight speed lights sounds beats nights blood blues boom cruise face fruit glue june shoes vibe""".split()
+breath touch move shake thing waist weight speed lights sounds beats nights blues face shoes vibe""".split()
 VERBS = """move feel shake dance jump bounce rock ride burn shine rise fall fly glow breathe touch need want know see go stay sweat work spin turn slide glide clap stomp sing ring swing bring lose give live
-leave reach push rush crash wish watch catch change drop pump freak groove wind grind lift hold roll rave choose whine play come""".split()
+leave reach push rush crash wish watch catch change drop pump freak groove wind grind lift hold roll rave play come""".split()
 ADJ = """blue cool smooth true new sweet wild good free deep dark hot cold loud slow fast hard soft raw pure real whole strange young long strong funky juicy crazy dirty easy moody pretty sexy spicy super little
 beautiful electric""".split()
 MULTI = """body baby lady party city music record speaker rhythm feeling moving shaking dancing higher deeper louder faster closer harder booty disco volume ocean water people energy melody memory radio
@@ -227,7 +227,7 @@ def runs(n):
         """One phrase of club talk: light words running into a word that lands. Its last word ends on the consonant whose turn it is."""
         t = rng.random(); land = lambda pool: " ".join(([pick(ADJ)] if rng.random() < .2 else []) + [pick(pool) if rng.random() < .75 else pick(MULTI)])
         if t < .30: w = pick(RUN_B) + [pick(VERBS)] + pick(RUN_A) + [land(NOUNS)]
-        elif t < .50: w = (pick(FILL) if rng.random() < .5 else []) + pick(RUN_A) + [land(NOUNS)]
+        elif t < .50: w = (pick(FILL) if rng.random() < .3 else []) + pick(RUN_A) + [land(NOUNS)]
         elif t < .65: w = pick(RUN_B) + [pick(VERBS)] + [pick(["the", "my", "a", "it to the", "it in the", "it on the", "to the", "in the"])] + [land(NOUNS)]
         elif t < .78: w = [pick(MULTI)] + pick(RUN_A) + [land(NOUNS)]
         elif t < .90: w = pick(RUN_A) + [pick(NOUNS)] + pick(RUN_A) + [land(NOUNS)]
@@ -414,6 +414,7 @@ def houses(total, voices=None):
 
 
 DENS = [float(c) for c, w in (x.split(":") for x in os.environ.get("TEACH_RUNDENS", "0:1").split(",")) for _ in range(int(w))]  # the caps the run clips take in turn, "CAP:TIMES,..."
+FLOOR = float(os.environ.get("TEACH_FLOOR", .6))  # a run clip or a house line of which speech-to-text understood less than this share of the words is no lesson: it is not written
 SPEED = float(os.environ.get("TEACH_RUNSPEED", 1))  # under 1 the consonants of a run clip take more of each note (the singer's `speed`)
 CAP = float(os.environ.get("TEACH_RUNCAP", 0))  # the most sounds a second a run may ask for (0: whatever two sounds a sixteenth come to at the tempo)
 KINDS = dict(general=plan, runs=runs, house=None)
@@ -447,11 +448,15 @@ def make(total, voices, plans=None, kind="general", limit=0, quiet=False, resume
                        new_this_run=new, failed_this_run=bad, clips_per_hour=round(new / max(1e-6, time.time() - t0) * 3600), updated=time.strftime("%Y-%m-%d %H:%M:%S"), last=last, running=last != "done",
                        resume=(resume or "nohup nice -n 10 .venv/bin/python tools/teach.py make TARGET >> LOGFOLDER/make.log 2>&1 &").replace("TARGET", str(asked if record else total) + ("" if kind == "general" else f" --kind {kind}")).replace("LOGFOLDER", os.path.relpath(LOG, ROOT))), open(f"{LOG}/progress.json.tmp", "w"), indent=1)
         os.replace(f"{LOG}/progress.json.tmp", f"{LOG}/progress.json")
-    stop = False
+    stop = False; lof = f"{LOG}/left-out.jsonl"; out = {}
+    for l in open(lof) if os.path.exists(lof) else []:
+        try: r = json.loads(l); out[r["clip"]] = r.get("kind")
+        except ValueError: pass
+    extra["left_out_this_kind"] = sum(k == kind for k in out.values())
     for n in range(total):
         if stop: break
         P = plans[n] if plans else KINDS[kind](n); f = path(P)
-        if os.path.exists(f + ".json") and os.path.exists(f + ".wav"): continue
+        if (os.path.exists(f + ".json") and os.path.exists(f + ".wav")) or (record and ident(P) in out): continue
         while free() < 30: note("paused: under 30% of memory free"); time.sleep(60)
         if new and new % 25 == 0 and record:  # hours of singing must not grow in memory: past 2.5 GB it starts itself again, and carries on where it was
             try: big = int(subprocess.run(["ps", "-o", "rss=", "-p", str(os.getpid())], capture_output=True, text=True).stdout) > 2.5e6
@@ -461,12 +466,15 @@ def make(total, voices, plans=None, kind="general", limit=0, quiet=False, resume
         try: x, side = clip(P)
         except Exception as e: bad += 1; print(f"  {ident(P)} {P['spec']} not written: {repr(e)[:200]}", flush=True); continue
         h = neural.heard(x); side["teacher"]["words_heard"] = round(float(neural.match(P["text"], h)), 2); side["teacher"]["heard"] = h
+        if record and kind != "general" and side["teacher"]["words_heard"] < FLOOR:  # sung, listened to, not understood: left out, and remembered so it is not sung again
+            with open(lof, "a") as r: r.write(json.dumps(dict(clip=ident(P), kind=kind, voice=P["spec"], bpm=P["bpm"], words_heard=side["teacher"]["words_heard"], made=time.strftime("%Y-%m-%d %H:%M"))) + "\n")
+            out[ident(P)] = kind; extra["left_out_this_kind"] += 1; print(f"  {ident(P)} {P['spec']} left out: words {side['teacher']['words_heard']:.0%}", flush=True); continue
         os.makedirs(os.path.dirname(f), exist_ok=True); sf.write(f + ".wav", x, SR, subtype="PCM_16"); json.dump(side, open(f + ".json.tmp", "w")); os.replace(f + ".json.tmp", f + ".json")
         if record:  # the record that outlives the clips: enough to sing each one again (the record is never committed: a house line's words stay on this computer)
             with open(RECORD, "a") as r: r.write(json.dumps(dict(P, singer=f"T-{P['voice']}", clip=ident(P), seed=seed(P), seconds=round(len(x) / SR, 2), words_heard=side["teacher"]["words_heard"], made=time.strftime("%Y-%m-%d %H:%M"), by="tools/teach.py, DiffSinger through tools/neural.py")) + "\n")
         new += 1; c = by.setdefault(f"T-{P['voice']}", [0, 0.]); c[0] += 1; c[1] += len(x) / SR; ws.append(side["teacher"]["words_heard"]); c = kd.setdefault(kind, [0, 0.]); c[0] += 1; c[1] += len(x) / SR; wk.append(side["teacher"]["words_heard"]); note(ident(P))
         if kind != "general" and c[0] == 100 and record and not os.environ.get("TEACH_OUT"):  # whoever trains on them is told when the first hundred are there
-            with open(f"{ROOT}/research/voice/LOG.md", "a") as r: r.write(f"- {time.strftime('%m-%d %H:%M')} [data] teacher clips, kind `{kind}`: the first 100 are written ({c[1] / 60:.0f} minutes, files {ident(P)[0]}NNNNN in the T- folders of the own model's extra data; speech-to-text understood {np.mean([x for x in wk if x is not None]):.0%} of their words). More are being made.\n")
+            with open(f"{ROOT}/research/voice/LOG.md", "a") as r: r.write(f"- {time.strftime('%m-%d %H:%M')} [data] teacher clips, kind `{kind}`: the first 100 are written ({c[1] / 60:.0f} minutes, files starting with `{ident(P)[0]}` in the T- folders of the own model's extra data; speech-to-text understood {np.mean([x for x in wk if x is not None]):.0%} of their words). More are being made.\n")
         if limit and new >= limit: stop = True
         print(f"{ident(P)} {P['spec']} {P['bpm']:.0f} bpm {P['kind']} {len(x) / SR:.1f} s, words {side['teacher']['words_heard']:.0%} | {new} new in {(time.time() - t0) / 60:.1f} min", flush=True)
     note("done" if not stop else f"{limit} made, the next kind takes its turn")
