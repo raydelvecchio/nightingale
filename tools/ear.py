@@ -141,6 +141,33 @@ def rated():
     os.makedirs(KEEP, exist_ok=True); json.dump(dict(tag=tag, best=best), open(f"{KEEP}/rated.json", "w")); return best
 
 
+def spoken_in(sc):
+    """The language of a line: lang= on its statement, English when it has none."""
+    return (sc["set"].get("lang") or "en") if sc else "en"
+
+
+def rated_in(lang):
+    """{voice: his best stars} over the rated takes whose title or line says they are sung in that language, by its name ('In Spanish - man'). None with no ratings here."""
+    if not os.path.exists(RATINGS): return None
+    sys.path.insert(0, f"{ROOT}/tools"); import phones
+    nm = phones.tongue(lang)["name"].lower(); voices = sorted(os.path.basename(d) for d in glob.glob(f"{ROOT}/models/svs/voices/*") if os.path.isdir(d)); best = {}
+    for key, r in json.load(open(RATINGS)).items():
+        t = take_text(key).replace("_", " ")
+        if not int(r.get("stars") or 0) or not re.search(rf"(?<![a-z]){nm}(?![a-z])", t): continue
+        for v in voices:
+            if re.search(rf"(?<![a-z]){v}(?![a-z])", t) or ALSO.get(v, "\n\n") in t: best[v] = max(best.get(v, 0), int(r["stars"]))
+    return best
+
+
+def tongue_note(sc):
+    """A note, never a stop, on a line that is not English: nobody has rated its voice in that language yet. It goes when a take that names the voice and the language has a rating."""
+    lang = spoken_in(sc); v = sc["set"].get("voice", "").split("/")[0] if sc else ""
+    if lang == "en" or not v: return []
+    try: B = rated_in(lang); sys.path.insert(0, f"{ROOT}/tools"); import phones; nm = phones.tongue(lang)["name"]
+    except ValueError as e: return [f"language: {e}"]
+    return [] if B is None or v in B else [f"language: nobody has rated {v} in {nm} yet, so how it sounds in {nm} is not known (this note goes when a take that names {v} and {nm} has a rating)"]
+
+
 def made(sc):
     """The guard for the faults no number catches (robotic first of all): a line may be sung only by a voice, and re-recorded only as a singer, that he rated 4 or more.
     Returns (failures, notes) as sentences."""
@@ -203,12 +230,12 @@ def gate(argv, listen=False):
     except (OSError, ValueError): K = {}
     if K.get("v") != GATEV or K.get("sha") != sha: K = dict(v=GATEV, sha=sha, audio={}, clash={}, words={})
     akey = hashlib.sha1(repr((o["kind"], sc and (sc["text"], sc["bpm"], sc["key"], sc["swing"], sc["groove"], "judged by time"))).encode()).hexdigest()[:16]; N = K["audio"].get(akey); kept = N is not None
-    wkey = hashlib.sha1(" ".join(sc["words"]).encode()).hexdigest()[:16] if sc and sc["words"] else None; W = K["words"].get(wkey) if wkey else None
+    lang = spoken_in(sc); wkey = hashlib.sha1(" ".join(sc["words"] + ([] if lang == "en" else [f"lang={lang}"])).encode()).hexdigest()[:16] if sc and sc["words"] else None; W = K["words"].get(wkey) if wkey else None
     if (N is None or (o.get("words") and wkey and W is None)) and not listen: return None
     sung = sc is not None and sc["text"].startswith("sing ") and o["kind"] == "sung"; skey = hashlib.sha1(open(song, "rb").read()).hexdigest()[:16] + " " + o["line"] if sung else None; C = K["clash"].get(skey) if skey else None; ask = None
     if sung and C is None: ask = subprocess.Popen([sys.executable, f"{ROOT}/tools/steer.py", "check", song, "--line", o["line"]], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, cwd=ROOT)  # the notes against the track, while this listens
     if N is None: N = numbers_of(wav, sc); K["audio"] = dict(list(K["audio"].items())[-3:], **{akey: N})  # the last few readings of this sound stay: `prove` keeps its own beside the gate's
-    if o.get("words") and wkey and W is None: t1 = time.time(); W = dict(zip(("share", "heard"), heard_words(wav, sc["words"]))); W["seconds"] = round(time.time() - t1, 1); W["new"] = True; K["words"] = {wkey: dict(W, new=False)}
+    if o.get("words") and wkey and W is None: t1 = time.time(); W = dict(zip(("share", "heard"), heard_words(wav, sc["words"], lang))); W["seconds"] = round(time.time() - t1, 1); W["new"] = True; K["words"] = {wkey: dict(W, new=False)}
     N = dict(N, **reach(sc)); notes = []
     if W: N["words"] = W["share"]
     if N.get("far_err"): notes.append(f"wrong key: where the notes arrive could not be read ({N['far_err']}), so this is not checked")
@@ -221,7 +248,7 @@ def gate(argv, listen=False):
     fails = [dict(check="key", name=row["name"], says=f"{row['name']}: {c}", ok=False, proven=True, value=len(C), limit=0, do=row["do"]) for c in C or []] + fails
     if C == [] and row["name"] not in passed: passed.insert(0, row["name"])
     passed = [p for p in passed if p not in {f["name"] for f in fails}]
-    who, more = made(sc); notes += more; r = ROW["robotic"]
+    who, more = made(sc); notes += more; notes += tongue_note(sc); r = ROW["robotic"]
     fails += [dict(check="robotic", name=r["name"], says=f"{r['name']} (the guard: no number catches it, so only rated voices sing): {w}", ok=False, proven=True, value=None, limit=4, do="use a voice and a singer he rated 4 or more, or line this one up for him to rate first") for w in who]
     if sc and not who and not more: passed.append("who sings")
     if not sc: notes.append("not checked without --song and --line: the notes against the track, who sings")
@@ -542,13 +569,19 @@ def numbers_of(wav, sc=None):
     return {k: (None if isinstance(v, float) and not np.isfinite(v) else v if isinstance(v, (str, list)) else float(v) if v is not None else None) for k, v in N.items()}
 
 
-def heard_words(wav, words):
+def heard_words(wav, words, lang="en"):
     """The slow check: the share of the written words that speech-to-text gets back from the file, and what it heard. It loads the recogniser (seconds), so `gate` runs it only
-    when asked (--words) and keeps the answer."""
+    when asked (--words) and keeps the answer. lang: the language of the line (lang= on its statement). The recogniser listens in that language, and for a language other than
+    English a written accent is not counted (corazón and corazon are one word: the recogniser writes accents as it pleases)."""
     os.environ.setdefault("HF_HUB_OFFLINE", "1"); from faster_whisper import WhisperModel
     x, sr = sf.read(wav, dtype="float32"); m = x.mean(1) if x.ndim > 1 else x
-    s, _ = WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=4).transcribe(resample_poly(m, 16000, sr).astype("f4"), language="en", beam_size=5, condition_on_previous_text=False)
-    got = " ".join(t.text.strip() for t in s); h = re.findall(r"[a-z']+", got.lower()); w = [re.sub(r"[^a-z']", "", x.lower()) for x in words]; return sum(x in h for x in w) / max(len(w), 1), got
+    s, _ = WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=4).transcribe(resample_poly(m, 16000, sr).astype("f4"), language=lang, beam_size=5, condition_on_previous_text=False)
+    got = " ".join(t.text.strip() for t in s)
+    if lang != "en":
+        import unicodedata
+        fold = lambda t: "".join(c for c in unicodedata.normalize("NFD", t.lower()) if not unicodedata.combining(c)); h = re.findall(r"[^\W\d_]+", fold(got)); w = [re.sub(r"[\W\d_]", "", fold(x)) for x in words]
+        return sum(x in h for x in w) / max(len(w), 1), got
+    h = re.findall(r"[a-z']+", got.lower()); w = [re.sub(r"[^a-z']", "", x.lower()) for x in words]; return sum(x in h for x in w) / max(len(w), 1), got
 
 
 def _kept_numbers(job):

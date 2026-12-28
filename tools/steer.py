@@ -3,7 +3,7 @@ steer.py say "WORDS" [--who "a deep man, warm"] [--engine neural|own] [--song SO
                                                             ask in words, get a line a singer can sing: rhythm on the grid, notes in the key, a voice cast from the description; --sing sings and checks it. The singer is the neural one (DiffSinger voices, rated 4) unless --engine own
                                                             (the research model, stopped on 28 Dec: research/voice/tools/own.py, which may be absent; nothing else here needs it);
                                                             what `study` learned is used by itself (and learned again when the labels have grown); --rules writes by rule alone
-steer.py line SONG.song "WORDS" [--who "a deep man"] [--voice tiger] [--as f1|f3|m1|m3] [--at SECTION | --bar N] [--name NAME] [--level -9] [--bars N] [--slow 1|2|4 | --slower] [--feel chant|robot|sung] [--seed N] [--once]
+steer.py line SONG.song "WORDS" [--who "a deep man"] [--voice tiger] [--as f1|f3|m1|m3] [--at SECTION | --bar N] [--name NAME] [--level -9] [--bars N] [--slow 1|2|4 | --slower] [--feel chant|robot|sung] [--seed N] [--once] [--lang es]
                                                             the same line written INTO a song, as `./nightingale sing` does: a `sing NAME voice=V [as=SINGER] | @BEAT word:NOTE:BEATS ...` statement,
                                                             a vox track in front and a pattern in the section; the same name again replaces the line and keeps its place. Nothing is sung here.
                                                             The notes agree with the bass and chords where the line plays and move like a hook; with --as they lie inside what that real singer sings.
@@ -722,8 +722,8 @@ def stressof(syl):
     """How strongly each syllable of a written phrase is spoken (2 stressed, 1 half, 0 weak), from its words."""
     out = []; i = 0
     while i < len(syl):
-        n = max(1, syl[i]["of"]); w = word(syl[i]["word"]).replace("/", "")
-        try: st = [q["stress"] for q in wordsof(w)]
+        n = max(1, syl[i]["of"]); w = word(syl[i]["word"]).replace("/", ""); lg = syl[i].get("lang", "en")
+        try: st = [q["stress"] for q in (wordsof(w) if lg == "en" else wordsof(syl[i]["word"].rstrip("!?").replace("_", " ") if syl[i]["word"].startswith("{") else w, lg))]
         except ValueError: st = []
         out += (st + [0 if st else 2] * n)[:n]; i += n
     return out
@@ -1254,9 +1254,27 @@ def spell(w, n):
     return "/".join(w[a:b] for a, b in zip([0, *cuts], [*cuts, len(w)]))
 
 
-def wordsof(text):
-    """Every syllable of the words in order: its sounds, how strongly it is spoken (2 stressed, 1 half, 0 weak) and the word it belongs to."""
+def wordsin(text, lang):
+    """`wordsof` for a language other than English, by that language's rules in tools/phones.py (one entry of LANG for each language): the syllables, the stress (the word's own;
+    none for the small words that carry none in a phrase: de, la, sin) and the written word cut into its syllables with its accents kept (co/ra/zón: the singer reads the stress
+    from them). The sounds are named here by the nearest English sound (the entry's `like`), because what the writer knows of a sound, how long it lasts and whether it closes a
+    syllable, was measured on English: that is an estimate of room, not a pronunciation. The singer pronounces from the written word, with the voice's own sounds of the language."""
+    import phones, unicodedata
+    L = phones.tongue(lang); like = L["like"]; out = []
+    for w in re.findall(r"\{[^}]*\}|[^\W\d_]+(?:'[^\W\d_]+)*", unicodedata.normalize("NFC", text)):
+        spelled = w.startswith("{"); sy, _ = phones.spell(w, lang); st = [2] if spelled else phones.stresses(w, lang)
+        if spelled and len(sy) > 1: raise ValueError(f"spell one syllable in each pair of braces: {w} has {len(sy)}")
+        tok = w.replace(" ", "_") if spelled else "/".join(phones.written(w, lang))
+        for k, (on, v, co) in enumerate(sy): out.append(dict(word=tok, k=k, of=len(sy), on=[like[c] for c in on], v=like[v], co=[like[c] for c in co], stress=st[k], lang=lang))
+    if not out: raise ValueError("there are no words to sing")
+    return out
+
+
+def wordsof(text, lang="en"):
+    """Every syllable of the words in order: its sounds, how strongly it is spoken (2 stressed, 1 half, 0 weak) and the word it belongs to. lang: the language of the words (en, or
+    one of tools/phones.py's LANG, read by `wordsin`)."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import phones
+    if lang != "en": return wordsin(text, lang)
     out = []; unknown = []
     for w in re.findall(r"\{[^}]*\}|[A-Za-z']+", text):
         try: sy = phones.syllables(phones.say(w.replace("_", " ")))
@@ -1426,7 +1444,7 @@ def rate_tune(syl, o, d, notes, C, at, last, table=None, mode="minor", t=0, movi
     return sum(parts) / len(parts)
 
 
-def lines(text, bpm, key, bars=None, feel=None, seed=1, span=(57., 69.), reg=0, C=None, at=0, n=700, once=False, usual=None, rules=False, around=False, Ld=None, top=None, slow=None):
+def lines(text, bpm, key, bars=None, feel=None, seed=1, span=(57., 69.), reg=0, C=None, at=0, n=700, once=False, usual=None, rules=False, around=False, Ld=None, top=None, slow=None, lang="en"):
     """Candidate lines for the words, best first. Each: score (0-100), its parts, steps (where each syllable starts on the 16th grid, then where the last ends), midi notes of the line and of
     its answer, and the shape of its tune. A stated score: 35% stress on strong or pushed places, 25% every syllable long enough for its sounds, 15% shape (held end, room to breathe, starts
     on the bar), 25% tune. Once the listener's records are studied, half of the stress part is how often their singers start a stressed or a weak syllable on that part of the beat,
@@ -1436,10 +1454,11 @@ def lines(text, bpm, key, bars=None, feel=None, seed=1, span=(57., 69.), reg=0, 
     rules of `sour`, the answer where the answer plays; with no song, on the key alone. top: the highest note unless high was asked for (where this voice is steady).
     slow: how many times slower than the song's 16ths the line is written (1, 2: half time, 4); None: what the tempo needs (`slowof`). In a slower setting the rhythm is written as
     at that fraction of the tempo, with the floors of `rate`, and takes that many times the bars; words that do not fit get twice the bars once. bars: the bars one line lasts in
-    the song (None: two, times slow). At slow 1 nothing here differs from the writer before the slower settings: the same draws, the same lines."""
+    the song (None: two, times slow). At slow 1 nothing here differs from the writer before the slower settings: the same draws, the same lines.
+    lang: the language of the words (`wordsof`). English is the default and nothing of it changes; another language brings its own syllables and stress and is written by the same rules."""
     import numpy as np
     K = int(slow or slowof(bpm)); sb = max(1, -(-int(bars) // K)) if bars else 2  # sb: the bars as the writer counts them (each is K bars of the song)
-    syl = wordsof(text); N = len(syl); L = 16 * sb; sp = 15 * K / bpm; rng = np.random.default_rng(int(seed)); flat = feel == "chant"; feel = feel or ("chant" if N / sb >= 4.5 else "sung")  # flat: a chant was asked for. A line with many syllables gets a chant's rhythm either way, and a hook's notes unless it was
+    syl = wordsof(text, lang); N = len(syl); L = 16 * sb; sp = 15 * K / bpm; rng = np.random.default_rng(int(seed)); flat = feel == "chant"; feel = feel or ("chant" if N / sb >= 4.5 else "sung")  # flat: a chant was asked for. A line with many syllables gets a chant's rhythm either way, and a hook's notes unless it was
     if feel not in IOI: raise ValueError("a feel is chant or sung")
     table = None if rules else habits()
     lo, hi = span[0] + (.5 if reg < 0 else 1.5), span[1] - (.5 if reg > 0 else 1); t, mode = tonic(key)
@@ -1815,16 +1834,36 @@ def study(path=None, quiet=False):
 
 
 # ---------------------------------------------------------------- a sung line inside a song
-# A song holds a sung line as one statement:  sing NAME voice=VOICE [as=SINGER] [controls] | @BEAT word:NOTE:BEATS ... @BEAT ...
+# A song holds a sung line as one statement:  sing NAME voice=VOICE [as=SINGER] [lang=es] [controls] | @BEAT word:NOTE:BEATS ... @BEAT ...
 # NAME is played like a recording, by a vox track through a pattern. Beat 0 is the step where the pattern puts NAME; beats are plain musical beats, and the song's swing and groove are
 # applied when the line is sung. Before a render, `sung` makes build/SONG/vox/NAME.wav for each statement and sings again only what changed.
 SUNGV = "4"  # raise it when the same statement would come out sounding different, and raise SUNG in the `nightingale` command file with it: that file decides, without starting Python, whether a render has anything to sing
 BARLEAD = 4  # beats of the sung file before beat 0: room for the breath and the consonants that open the line (the renderer plays them early)
-NVOICES = dict(azure=("woman", 50, 83, 64, 67), leona=("woman", 54, 71, 64, 67), tiger=("man", 46, 65, 57, 62), triton=("man", 46, 67, 57, 62), canary=("man", 45, 65, 55, 62), apollo=("man", 46, 63, 52, 59))
+NVOICES = dict(azure=("woman", 50, 83, 64, 67), leona=("woman", 54, 71, 64, 67), tiger=("man", 46, 65, 57, 62), triton=("man", 46, 67, 57, 62), canary=("man", 45, 65, 55, 62), apollo=("man", 46, 63, 52, 59), chiaki=("woman", 62, 74, 67, 72))
 # sex, lowest and highest comfortable note, the note a line sits best around, and the top of a hook unless high is asked for. From `neural.py range` (the same line sung at every height, then
 # measured): azure reads best from D4 to G4 under A4, tiger 98 to 100 of 100 from E3 to D#4, triton 100 from D3 to D#4, apollo 97 to 100 from C3 to A3. A woman's hook stays under A4.
 RATED = dict(azure="azure", leona="leona", tiger="tiger", triton="triton/triton_tempest", apollo="apollo/apollo-hard", chiaki="chiaki")  # the voices the person rated 4, each in the colour he heard. Any other installed voice sings with a `!` (canary's one rated take is a 3: it is used only when named, and says so)
 DEEP = "deep baritone bass".split()  # asked of a man: apollo, a baritone
+# chiaki: a singer of several languages, high by measure (the same five notes sung at every height were understood from D4 to F5 and not below) and rated 4 on a hook that ran E4 to C5
+# ("hold me close"); a man's low line sung by it was rated 1. So its lines are written from E4 to C5, where its 4 sat. The person heard its accent in English:
+FOREIGN = dict(chiaki=("en",))  # voice -> the languages it sings with an accent the person heard: there it sings only when named (--voice), never by a description alone
+# A sung line has a language (lang=es on the statement; English when absent). A voice sings a language only with its own sounds of it: the dictionary its makers ship
+# (models/svs/voices/NAME/.../dsdict-LANG.yaml), which the singer (tools/neural.py) reads. A voice without one refuses. Who is asked for when no voice of that sex has the language,
+# or when the read-back chose so (research/voice/notes/spanish.md): the performer, and the real singer the line is re-recorded as. A re-recording copies the performance's
+# pronunciation, and the words were measured after it.
+VIA = dict(es=dict(woman=("tiger", "f1")))
+
+
+def speaks(v, lang):
+    """Whether a neural voice has its own sounds of a language (English: every voice)."""
+    import glob
+    return lang == "en" or bool(glob.glob(f"{ROOT}/models/svs/voices/{v.partition('/')[0]}/**/dsdict-{lang}.yaml", recursive=True))
+
+
+def tongue(lang):
+    """tools/phones.py's entry for a language other than English (its name, its rules), or one plain line that says which languages there are."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import phones
+    return phones.tongue(lang)
 NCTL = "gender breath tension energy voicing speed expr tune near vib air life rate push tight key keep steps depth pitch".split()  # the neural singer's controls a line may set; tools/neural.py says what each does
 NTONE = [("soft gentle quiet tender sweet", dict(tension=-.4, breath=2), ""), ("breathy airy whispery whispered whisper sultry sexy intimate", dict(breath=5, tension=-.4), ""),
          ("belting belt belted powerful strong loud big shouting", dict(tension=.5), ""), ("husky raspy smoky gravelly hoarse", dict(breath=3, tension=-.3), "more air and a softer press: this singer has no rasp of its own"),
@@ -1858,9 +1897,10 @@ RIDE = (4., 12.)  # the level ride after a re-recording that fails as choppy: wh
 RV = ["seed-big", 30, .7, 0]  # the re-recording exactly as rated: Seed-VC through its own sound stage, 30 steps, guidance 0.7, seed 0 (tools/skin.py)
 
 
-def ncast(who, voice=None):
+def ncast(who, voice=None, lang="en"):
     """A description in words -> one of the neural singer's voices (tools/neural.py), its controls, and what was honoured, approximated or left out: the shape cast() gives for the own
-    model. voice: a voice named outright (tiger, azure/02BELT); the description then only colours it."""
+    model. voice: a voice named outright (tiger, azure/02BELT); the description then only colours it. lang: the language of the line. For another language than English only voices
+    that have its sounds are picked, a voice named without them refuses, and `via` names the real singer the line is re-recorded as when the sex asked for is reached that way (VIA)."""
     import glob, json
     W = re.findall(r"[a-z]+", (who or "").lower()); used = set(); ok = []; near = []; no = []
     def has(vocab):
@@ -1870,15 +1910,31 @@ def ncast(who, voice=None):
     sex = next((k for k in ("woman", "man") if has(SEXW[k])), None); reg = -1 if has(REGW["low"]) else 1 if has(REGW["high"]) else 0
     spec = voice or next((w for w in W if w in have), None); nm = (spec or "").partition("/")[0]; used.add(nm); also = ""
     if nm and nm not in have: raise ValueError(f"no neural voice '{nm}'. Voices: {', '.join(have)}")
+    via = None; Ln = tongue(lang)["name"] if lang != "en" else "English"; cap = [v for v in have if speaks(v, lang)]
+    if nm and nm not in cap: raise ValueError(f"{nm} has no {Ln} sounds: it would sing {Ln} words with an English mouth, so it does not sing them. Voices that have them: {', '.join(cap) or 'none installed'}")
+    if not cap: raise ValueError(f"no installed voice has {Ln} sounds")
+    if lang != "en":  # only among the voices that have the language. No sex asked: the first of them the person rated. A sex none of them has, or that reads back better so: VIA
+        if not nm and sex != "woman" and "apollo" in cap and [w for w in W if w in DEEP]: nm = "apollo"; used.update(DEEP); reg = 0; ok.append("deep: apollo, a baritone (the depth is the voice's own, so the notes are written where it sits)")
+        if not nm:
+            pick = [v for v in cap if v in RATED] or cap; own = [v for v in pick if NVOICES[v][0] == sex]; w_ = VIA.get(lang, {}).get(sex) if sex else None
+            if w_ and w_[0] in cap and os.path.exists(f"{ROOT}/singers/{w_[1]}.wav"):
+                nm, via = w_; near.append(f"{sex}: sung by {nm}, a {NVOICES[nm][0]}'s voice, with its own {Ln} sounds, then re-recorded as {via}, {REVOICE.get(via, 'a real singer')} (a re-recording copies the pronunciation of the performance; the words were read back after it)"
+                                          + (f". {', '.join(own)} {'is' if len(own) == 1 else 'are'} a {sex}'s voice with {Ln} sounds too, and read back less well in {Ln}: --voice {own[0]} takes it" if own else f": no {sex}'s voice here has {Ln} sounds"))
+            else:
+                nm = (own or pick)[0]; others = [v for v in pick if v != nm and NVOICES[v][0] == NVOICES[nm][0] and v != "apollo"]
+                also = f"; picked of the voices that have {Ln} sounds ({', '.join(cap)})" + (f": --voice chooses another" if len(cap) > 1 else "") + ("" if NVOICES[nm][0] == "woman" or "apollo" not in cap else ", and 'a deep man' is apollo, a baritone")
+        ok.append(f"{Ln}: {nm} sings it with its own {Ln} sounds (the dictionary its makers ship), not with English ones")
     if not nm and sex != "woman" and "apollo" in have and [w for w in W if w in DEEP] and (sex == "man" or not has(SEXW["woman"])): nm = "apollo"; used.update(DEEP); reg = 0; ok.append("deep: apollo, a baritone (the depth is the voice's own, so the notes are written where it sits)")
     if not nm:
-        pick = [v for v in have if v in RATED] or have; nm = next((v for v in pick if NVOICES[v][0] == (sex or "woman")), pick[0]); others = [v for v in pick if v != nm and NVOICES[v][0] == NVOICES[nm][0] and v != "apollo"]  # only voices the person rated 4 are picked by themselves
+        pick = [v for v in have if v in RATED and lang not in FOREIGN.get(v, ())] or have; nm = next((v for v in pick if NVOICES[v][0] == (sex or "woman")), pick[0]); others = [v for v in pick if v != nm and NVOICES[v][0] == NVOICES[nm][0] and v != "apollo"]  # only voices the person rated 4 are picked by themselves
         if others: also = f"; picked of {', '.join([nm] + others)}: --voice chooses another" + ("" if NVOICES[nm][0] == "woman" or "apollo" not in have else ", and 'a deep man' is apollo, a baritone")
     if spec is None or "/" not in spec: spec = RATED.get(nm, nm) if spec is None or spec == nm else spec
     vs, lo, hi, usual, top = NVOICES[nm]
     for f in glob.glob(f"{ROOT}/models/svs/voices/{nm}/**/range.json", recursive=True)[:1]:
         d = json.load(open(f)); lo, hi = d.get("low", lo), d.get("high", hi)
+    if lang in FOREIGN.get(nm, ()): near.append(f"{nm}: a singer of several languages; the person heard its accent in {Ln}")
     if sex == vs: ok.append(f"{sex}: {nm}, a voice recorded by a {vs}")
+    elif sex and via: pass
     elif sex: no.append(f"{sex}: {nm} was recorded by a {vs}" + ("" if spec else f", and no {sex}'s voice is installed"))
     V = {}; wide = nm == "azure"  # the one voice with controls for air and press; the others take a little throat size and nothing else
     if reg < 0: V["gender"] = .15
@@ -1896,7 +1952,7 @@ def ncast(who, voice=None):
     left = [w for w in W if w not in used and w not in FILL]
     if left: no.append(f"not understood, so not used: {', '.join(left)}")
     return dict(singer=nm, spec=spec or nm, sex=vs, asked=sex, reg=reg, notes=reg, around=not reg, range=(float(lo), float(hi)), top=top, hz=440 * 2 ** ((usual - 69) / 12), what=f"the neural singer's voice {nm}, recorded by a {vs}" + also,
-                voice=f"{spec or nm} " + " ".join(f"{k}={num(v)}" for k, v in dict(dict(gender=0, breath=0, tension=0), **V).items()), ctl=V, ok=ok, near=near, no=no, step=0)
+                voice=f"{spec or nm} " + " ".join(f"{k}={num(v)}" for k, v in dict(dict(gender=0, breath=0, tension=0), **V).items()), ctl=V, ok=ok, near=near, no=no, step=0, via=via, lang=lang)
 
 
 def sunglines(song_path):
@@ -1910,20 +1966,22 @@ def sunglines(song_path):
             if not bar_ or not w: raise ValueError("write it as: sing NAME voice=VOICE | @0 word:NOTE:BEATS ...")
             if not re.fullmatch(r"[A-Za-z]\w{0,23}", w[0]): raise ValueError(f"bad name '{w[0]}': a letter, then letters, numbers or _ (24 at most)")
             if any(a.count("=") != 1 for a in w[1:]): raise ValueError("settings are written key=value, before the |")
-            o = dict(a.split("=") for a in w[1:]); voice = o.pop("voice", ""); as_ = o.pop("as", None); seed = int(o.pop("seed", 1)); dry = o.pop("dry", "0"); chain = o.pop("chain", None); feel = o.pop("feel", None)
+            o = dict(a.split("=") for a in w[1:]); voice = o.pop("voice", ""); as_ = o.pop("as", None); seed = int(o.pop("seed", 1)); dry = o.pop("dry", "0"); chain = o.pop("chain", None); feel = o.pop("feel", None); lang = o.pop("lang", "en")
+            if lang != "en": tongue(lang)
             if feel not in (None, "robot", "chant"): raise ValueError("feel= is robot (the pitch held flat on every note, as an effect) or chant (the line is meant to sit on one or two notes)")
             if dry not in ("0", "1"): raise ValueError("dry=1 plays the line as it was sung, without the vocal chain; leave it out otherwise")
             if chain is not None and not re.fullmatch(r"[a-z][a-z0-9-]*", chain): raise ValueError("chain= names one of the vocal booth's chains (lead, dry, hook-wide, double, harmony, adlib, radio, whisper, stadium, choir)")
             if voice.partition("/")[0] not in NVOICES and not os.path.isdir(f"{ROOT}/models/svs/voices/{voice.partition('/')[0] or '-'}"): raise ValueError(f"voice= is one of the neural singer's voices: {', '.join(NVOICES)}")
-            if set(o) - set(NCTL): raise ValueError(f"unknown setting {', '.join(sorted(set(o) - set(NCTL)))}. A sung line has: voice, as, seed, dry, chain, feel, {', '.join(NCTL)}")
+            if set(o) - set(NCTL): raise ValueError(f"unknown setting {', '.join(sorted(set(o) - set(NCTL)))}. A sung line has: voice, as, lang, seed, dry, chain, feel, {', '.join(NCTL)}")
             for k, v in o.items(): k == "pitch" or (k, v) == ("tune", "vowel") or float(v)
             if as_ and not os.path.exists(f"{ROOT}/singers/{as_}.wav"): raise ValueError(f"as={as_}: no such singer. A line can be re-recorded as {', '.join(REVOICE)}")
             cut = body.split("@"); ph = [("@" + p).split() for p in cut[1:]]
             if cut[0].strip() or not ph: raise ValueError("after the | every phrase starts with @BEAT, as in @0.5 my:E3:0.5")
             syl = [Score.read(float(p[0][1:]), p[1:]) for p in ph]
+            for y in (y for s_ in syl for y in s_) if lang != "en" else (): y["lang"] = lang  # a line that is not English says so on every syllable: its stresses are read by its language
         except (ValueError, IndexError) as e: raise ValueError(f"{rel(song_path)} line {no}: {e}")
         if w[0] in {x["name"] for x in out}: raise ValueError(f"{rel(song_path)} line {no}: there are two sung lines called '{w[0]}'")
-        out.append(dict(name=w[0], voice=voice, as_=as_, seed=seed, ctl=o, phrases=[" ".join(p) for p in ph], syl=syl, no=no, dry=dry == "1", chain=chain, kind="sung", feel=feel))
+        out.append(dict(name=w[0], voice=voice, as_=as_, seed=seed, ctl=o, phrases=[" ".join(p) for p in ph], syl=syl, no=no, dry=dry == "1", chain=chain, kind="sung", feel=feel, lang=lang))
     return out
 
 
@@ -2061,7 +2119,7 @@ def gate(wav, song_path=None, name=None, kind="sung", ctx=""):
     if r.returncode not in (0, 1) and kind == "spoken": r = ask([])  # a gate that does not know the chant statement yet still listens to the file (the notes are read by the clash check here either way)
     gate.took += time.time() - t0
     if r.returncode not in (0, 1): return None
-    try: d = json.loads(r.stdout[r.stdout.index("{"):]); A[stamp] = gate.arrive[os.path.abspath(wav)] = (d.get("numbers") or {}).get("arrive"); rows = [dict(check=str(q.get("check") or q.get("name") or "check"), says=str(q.get("says") or q.get("name") or "").lstrip("! "), proven=bool(q.get("proven", True))) for q in d.get("fails", []) if not q.get("ok", False)]
+    try: d = json.loads(r.stdout[r.stdout.index("{"):]); A[stamp] = gate.arrive[os.path.abspath(wav)] = (d.get("numbers") or {}).get("arrive"); rows = [dict(check=str(q.get("check") or q.get("name") or "check"), says=str(q.get("says") or q.get("name") or "").lstrip("! "), proven=bool(q.get("proven", True))) for q in d.get("fails", []) if not q.get("ok", False)]; rows += [dict(check="language", says=str(n)[10:], proven=False, note=True) for n in d.get("notes", []) if str(n).startswith("language: ")]  # and a note on a line that is not English (nobody has rated the voice in that language yet): said once, and it stops nothing
     except (ValueError, AttributeError, TypeError): return [dict(check="check", says=l[1:].strip(), proven=True) for l in r.stdout.splitlines() if l.startswith("!")] if r.returncode == 1 else []
     if ctx: K["asked"][stamp] = rows; json.dump(dict(asked=dict(list(K["asked"].items())[-8:]), arrive={k: v for k, v in list(A.items())[-8:] if v}), open(kf, "w"))  # the last few sounds this name held (as re-recorded, after the level ride, ...)
     return rows
@@ -2094,7 +2152,7 @@ def sung(song_path, outdir, draft=False):
         rows = [f"# made by tools/steer.py from {rel(song_path)}: the sung lines that changed, as the singer reads them (one bar of lead, the song's swing and groove). Edit the song, not this file", f"bpm {num(bpm)}", f"key {G['key']}"]
         for ln in todo:
             if (BARLEAD + warp(min(s[0]["edges"][0] for s in ln["syl"]))) * b < .7: raise ValueError(f"{rel(song_path)} line {ln['no']}: '{ln['name']}' starts too long before its bar for the singer to breathe in: start it later, or put it a bar earlier and add 4 to its beats")
-            c = dict(dict(tight=0, **(dict(expr=ROBOT) if ln["feel"] == "robot" else {})), **ln["ctl"]); rows += [f"# neural b_{ln['name']} = {ln['voice']} gender=0 breath=0 tension=0", f"sound {ln['name']}", f"take body=b_{ln['name']} seed={(seeds or {}).get(ln['name'], ln['seed'])}"]
+            c = dict(dict(tight=0, **(dict(expr=ROBOT) if ln["feel"] == "robot" else {})), **ln["ctl"], **(dict(lang=ln["lang"]) if ln.get("lang", "en") != "en" else {})); rows += [f"# neural b_{ln['name']} = {ln['voice']} gender=0 breath=0 tension=0", f"sound {ln['name']}", f"take body=b_{ln['name']} seed={(seeds or {}).get(ln['name'], ln['seed'])}"]
             for s in ln["syl"]:
                 s = copy.deepcopy(s)
                 for y in s: y["edges"] = [BARLEAD + warp(e) for e in y["edges"]]
@@ -2117,6 +2175,9 @@ def sung(song_path, outdir, draft=False):
         rows = gate(wav, song_path, ln["name"], ln["kind"], made(ln["no"])) or []
         for r in rows:
             k = (ln["name"], r["check"], r["says"] if r["proven"] else "")  # a warning is said once for a line, whatever its number is after the next step
+            if r.get("note"):
+                if not quiet and k not in told: told[k] = 1; print(f"note    {ln['name']}: {r['says']}")
+                continue
             if not quiet and r["check"] not in ("key", "key_notes") and k not in told: told[k] = 1; print(f"! {ln['name']} ({what}): {r['says'] or r['check']}" + ("" if r["proven"] else " (a warning: this check is not proven on rated takes yet)"))
         return rows
     again = lambda rows: [r for r in rows if r["proven"] and r["check"] not in ("key", "robotic")]  # what another performance could cure: not the notes, and not who sings
@@ -2330,17 +2391,23 @@ def placed(G, name):
     return out
 
 
-def line(song_path, text, who="", as_=None, at=None, bar=None, name=None, level=None, voice=None, bars=None, feel=None, seed=1, once=False, rules=False, spoken=False, repeat=None, slow=None, slower=False):
+def line(song_path, text, who="", as_=None, at=None, bar=None, name=None, level=None, voice=None, bars=None, feel=None, seed=1, once=False, rules=False, spoken=False, repeat=None, slow=None, slower=False, lang=None):
     """Words in, a sung line in the song out: the words get a rhythm on the grid and notes in the song's key (as `say` writes them), one of the neural singer's voices is cast from the
     description, and the song gets the `sing` statement, a vox track in front and a pattern in the section asked for (--at SECTION, --bar N, or the first drop). The same name again
     replaces the line and keeps its place, its voice and its track unless they are given anew. Nothing is sung here: the render does that.
     spoken: a chanted line in place of a sung one (the `chant` statement: the words spoken on the beat and on two notes of the key, by the one spoken recipe the person rated 4).
     slow: the setting (1: the song's own time, 2: half time, 4: quarter time; None: what the tempo needs, `slowof`). slower: one setting slower than the line of that name is written
-    in now, which is the cure when the gate hears a line as spoken or choppy. A line in a slower setting says so in a comment at the end of its statement (`# in half time`)."""
-    import time
+    in now, which is the cure when the gate hears a line as spoken or choppy. A line in a slower setting says so in a comment at the end of its statement (`# in half time`).
+    lang: the language of the words (es; None: the language the line of that name has now, else English). The statement then carries lang=es, the syllables and the stress come
+    from that language's rules (`wordsin`), and only a voice that has its sounds is cast (`ncast`)."""
+    import time, unicodedata
     t0 = time.time(); G = song(song_path); have = {l["name"]: l for l in sunglines(song_path) + chantlines(song_path)}; kw = "chant" if spoken else "sing"
-    name = name or re.sub(r"[^a-z0-9]+", "_", " ".join(re.findall(r"[A-Za-z']+", text)[:3]).lower()).strip("_")[:20] or "line"
+    name = name or re.sub(r"[^a-z0-9]+", "_", " ".join(re.findall(r"[A-Za-z']+", "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c)))[:3]).lower()).strip("_")[:20] or "line"
     if not re.fullmatch(r"[A-Za-z]\w{0,23}", name): raise ValueError(f"bad name '{name}': a letter, then letters, numbers or _ (24 at most)")
+    lang = lang or (have[name].get("lang") if name in have else None) or "en"
+    if lang != "en":
+        Ln = tongue(lang)["name"]
+        if spoken: raise ValueError(f"a chanted line is spoken by an English speech model: --lang {lang} is for sung lines")
     old = have.get(name); was = placed(G, name) if old else []
     m_ = re.search(r"#.*\bin (half|quarter) time", open(song_path).read().split("\n")[old["no"] - 1]) if old and not spoken and old["kind"] == "sung" else None; now_ = dict(half=2, quarter=4)[m_.group(1)] if m_ else 1
     if slow is not None and int(slow) not in TIMES: raise ValueError("--slow is 1 (the song's own time), 2 (half time) or 4 (quarter time)")
@@ -2364,9 +2431,9 @@ def line(song_path, text, who="", as_=None, at=None, bar=None, name=None, level=
         if as_ or voice: raise ValueError("a chanted line has one voice, described with --who; --voice and --as are for sung lines")
         stmt = f"chant {name}" + (f' who="{desc}"' if desc else "") + (f" repeat={rep}" if rep != 4 else "") + (f" seed={sd}" if sd != 3 else "") + f" | {words}"
     else:
-      if old and not who and not voice: who_ = ncast("", old["voice"]); ctl = dict(old["ctl"])
-      else: who_ = ncast(who, voice); ctl = {k: num(v) for k, v in who_["ctl"].items()}
-      as_ = None if as_ in ("off", "none", "no") else as_ or (old["as_"] if old else None)
+      if old and not who and not voice: who_ = ncast("", old["voice"], lang); ctl = dict(old["ctl"])
+      else: who_ = ncast(who, voice, lang); ctl = {k: num(v) for k, v in who_["ctl"].items()}
+      as_ = None if as_ in ("off", "none", "no") else as_ or (old["as_"] if old else None) or who_["via"]
       if as_ and not os.path.exists(f"{ROOT}/singers/{as_}.wav"): raise ValueError(f"no singer '{as_}'. A line can be re-recorded as {', '.join(f'{k} ({v})' for k, v in REVOICE.items())}")
     style = feel if feel in ("robot", "chant") else None if feel else (old.get("feel") if old and not spoken else None)  # what the statement says: robot is the flat pitch effect, chant a line meant to sit on one note
     if feel and feel not in ("robot", "chant", "sung"): raise ValueError("--feel is chant (one or two notes, on purpose), robot (the pitch held flat on every note, as an effect) or sung")
@@ -2377,9 +2444,9 @@ def line(song_path, text, who="", as_=None, at=None, bar=None, name=None, level=
             rr = asrange(as_); a_, b_ = rr[0] - ASIN, rr[1] + ASIN; st_ = steady(who_); ia, ib = max(a_, st_[0]), min(b_, st_[1])
             if not reg_ and ib - ia >= 7: a_, b_ = ia, ib
             span_ = (a_ - (.5 if reg_ < 0 else 1.5), b_ + (.5 if reg_ > 0 else 1)); usual_ = (a_ + b_) / 2 + (0 if reg_ else 1); top_ = who_["top"] if a_ + 5 <= who_["top"] <= b_ else None
-        R = lines(text, G["bpm"], G["key"], bars, "chant" if style == "chant" else "sung" if feel == "sung" else None, seed, span_, reg_, chords(G), (b0 - 1) * 16, once=once, usual=usual_, rules=rules, around=who_["around"] or bool(as_), Ld=chords(G, True), top=top_, slow=slow_)
+        R = lines(text, G["bpm"], G["key"], bars, "chant" if style == "chant" else "sung" if feel == "sung" else None, seed, span_, reg_, chords(G), (b0 - 1) * 16, once=once, usual=usual_, rules=rules, around=who_["around"] or bool(as_), Ld=chords(G, True), top=top_, slow=slow_, lang=lang)
     if not spoken: c = R["cands"][0]; syl = R["syl"]; nb = R["bars"]; ph = [phrase(syl, c["steps"], c["notes"], 0, R["feel"], R["slow"])] + ([] if once else [phrase(syl, c["steps"], c["answer"], 4 * nb, R["feel"], R["slow"])]); need = nb * (1 if once else 2)
-    if not spoken: stmt = f"sing {name} voice={who_['spec']}" + (f" as={as_}" if as_ else "") + (f" feel={style}" if style else "") + "".join(f" {k}={v}" for k, v in ctl.items()) + (f" seed={int(seed)}" if int(seed) != 1 else "") + " | " + " ".join(ph) + (f"  # in {TIMES[R['slow']]}" if R["slow"] > 1 else "")
+    if not spoken: stmt = f"sing {name} voice={who_['spec']}" + (f" as={as_}" if as_ else "") + (f" lang={lang}" if lang != "en" else "") + (f" feel={style}" if style else "") + "".join(f" {k}={v}" for k, v in ctl.items()) + (f" seed={int(seed)}" if int(seed) != 1 else "") + " | " + " ".join(ph) + (f"  # in {TIMES[R['slow']]}" if R["slow"] > 1 else "")
     T = open(song_path).read().rstrip("\n").split("\n"); body = lambda l: re.sub(r"(^|\s)#.*", "", l); find_ = lambda w, n=None: [i for i, l in enumerate(T) if body(l).split()[:1] == [w] and (n is None or body(l).split()[1:2] == [n])]
     if old: T[find_(kw, name)[0]] = stmt
     if name in G["tracks"]:
@@ -2416,6 +2483,10 @@ def line(song_path, text, who="", as_=None, at=None, bar=None, name=None, level=
             elif R["slow"] == 1: print(f"  tempo        written in the song's own time as asked (--slow 1), {what_}. At {num(G['bpm'])} BPM an 8th note lasts {30 / G['bpm']:.2f} s, and the writer's lines have read as sung only from {WEAK_S:.2f} s up: the gate will say")
             elif slow is not None: print(f"  tempo        written in {TIMES[R['slow']]} as asked, {what_}")
             else: print(f"  tempo        at {num(G['bpm'])} BPM the line is written in {TIMES[R['slow']]}, {what_}. An 8th note lasts {30 / G['bpm']:.2f} s here, and the writer's lines have read as sung only from {WEAK_S:.2f} s up")
+        if lang != "en":
+            said_ = []; i_ = 0
+            while i_ < len(syl): n_ = syl[i_]["of"]; q_ = syl[i_]["word"].split("/"); said_.append("-".join(a_.upper() if y_["stress"] == 2 else a_ for a_, y_ in zip(q_, syl[i_:i_ + n_])) if len(q_) == n_ else syl[i_]["word"]); i_ += n_
+            print(f"  language     {Ln} (lang={lang} on the line): the syllables and the stress come from the rules of {Ln} spelling, {' '.join(said_)} (capitals: stressed), and the voice says them with its own {Ln} sounds")
         for head, rows in (("honoured", who_["ok"]), ("approximated", who_["near"])):
             for r in rows: print(f"  {head:<13}{r}")
         for r in who_["no"]: print(f"! cannot       {r}")
@@ -2445,7 +2516,7 @@ def song_names(T):
 
 
 # ---------------------------------------------------------------- command line
-VALUED = ("--out", "--bpm", "--key", "--swing", "--range", "--song", "--tol", "--engine", "--feel", "--sound", "--bar", "--voice", "--write", "--seed", "--level", "--rounds", "--hold", "--back", "--oct", "--lines", "--takes", "--who", "--bars", "--as", "--at", "--name", "--line", "--repeat", "--slow")
+VALUED = ("--out", "--bpm", "--key", "--swing", "--range", "--song", "--tol", "--engine", "--feel", "--sound", "--bar", "--voice", "--write", "--seed", "--level", "--rounds", "--hold", "--back", "--oct", "--lines", "--takes", "--who", "--bars", "--as", "--at", "--name", "--line", "--repeat", "--slow", "--lang")
 
 
 def args(a):
@@ -2486,7 +2557,7 @@ def main(a):
     elif c == "click" and len(pos) >= 4: click(find(pos[0]), pos[1], pos[2], pos[3], find(o["song"], ("songs", "starters")) if o.get("song") else None)
     elif c == "prove": prove(pos[0] if pos else "neural", o.get("voice"), tuple(int(b) for b in o.get("bpm", "128,140").split(",")), int(o.get("oct", 0)), int(o["lines"]) if o.get("lines") else None, int(o.get("takes", 1)))
     elif c == "say" and pos: say(pos[0], o.get("who") or "", find(o["song"], ("songs", "starters")) if o.get("song") else None, o.get("bar"), o.get("bpm"), o.get("key"), int(o["bars"]) if o.get("bars") else None, o.get("feel") if o.get("feel") is not True else None, int(o.get("seed", 1)), int(o.get("takes", 3)), bool(o.get("sing")), o.get("out"), bool(o.get("once")), bool(o.get("rules")), o.get("engine", "neural"), o.get("voice"))
-    elif c == "line" and len(pos) >= 2: line(find(pos[0], ("songs",)), pos[1], o.get("who") or "", o.get("as"), o.get("at"), o.get("bar"), o.get("name"), o.get("level"), o.get("voice"), int(o["bars"]) if o.get("bars") else None, o.get("feel") if o.get("feel") is not True else None, int(o.get("seed", 1)), bool(o.get("once")), bool(o.get("rules")), bool(o.get("spoken")), o.get("repeat"), o.get("slow"), bool(o.get("slower")))
+    elif c == "line" and len(pos) >= 2: line(find(pos[0], ("songs",)), pos[1], o.get("who") or "", o.get("as"), o.get("at"), o.get("bar"), o.get("name"), o.get("level"), o.get("voice"), int(o["bars"]) if o.get("bars") else None, o.get("feel") if o.get("feel") is not True else None, int(o.get("seed", 1)), bool(o.get("once")), bool(o.get("rules")), bool(o.get("spoken")), o.get("repeat"), o.get("slow"), bool(o.get("slower")), o.get("lang") if o.get("lang") is not True else None)
     elif c == "lines" and len(pos) >= 2: sung(pos[0], pos[1], bool(o.get("draft")))
     elif c == "placed" and pos:  # for `./nightingale audition line`: NAME, first bar, bars it lasts, seconds a bar, who sings ("tiger as m1"), and the voice alone as it was made (tab-separated)
         import json
