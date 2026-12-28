@@ -6,6 +6,7 @@
     python3 tools/gather.py ccmixter          one source; safe to run again, skips what the record holds
     python3 tools/gather.py queue             rewrite data-record/queue.jsonl (order for the data agent)
     python3 tools/gather.py voices            table of voices by sex, language and accent (counts and hours)
+    python3 tools/gather.py forecast          what is left per lane, the measured rate, when each part ends
     python3 tools/gather.py plan              the order `all` uses
     python3 tools/gather.py setup             make models/gather/.venv (only SoundCloud needs it)
 
@@ -68,9 +69,9 @@ TEXT_EXT = {'txt', 'md', 'lrc', 'rtf'}
 # `all` runs the lanes side by side, each lane's sources one after another. The numbers add up to 4:
 # every host here answers slowly, so the lanes do not take speed from each other.
 LANES = [
-    ('voices', 1, ['ccmixter']),
-    ('tracks', 1, ['packs', 'jamendo']),
-    ('stems', 1, ['gtsinger-more', 'sets', 'stems', 'archive']),
+    ('voices', 3, ['ccmixter']),
+    ('tracks', 1, ['jamendo', 'archive']),
+    ('stems', 1, ['speech', 'sets', 'gtsinger-more', 'stems', 'packs']),
 ]
 MINE = ('ccmixter', 'packs', 'gtsinger-more', 'speech', 'sets', 'stems', 'jamendo', 'archive', 'fma', 'soundcloud')   # record files this tool owns
 
@@ -92,7 +93,12 @@ def now():
 _log_lock = threading.Lock()
 
 
+QUIET = [False]
+
+
 def log(*a):
+    if QUIET[0]:
+        return
     line = time.strftime('%m-%d %H:%M:%S ') + ' '.join(str(x) for x in a)
     with _log_lock:
         print(line, flush=True)
@@ -136,6 +142,9 @@ HOST_RULES = {                     # host suffix: (connections at once, seconds 
     'zenodo.org': (2, 0.5),
     'archive.org': (3, 0.4),
     'huggingface.co': (3, 0.2),
+    'openslr.elda.org': (2, 0.3),
+    'openslr.trmal.net': (2, 0.3),
+    'openslr.org': (2, 0.5),
     'musicradar.com': (2, 0.3),
     'cambridge-mt.com': (2, 0.6),
     'jamendo.com': (3, 0.4),
@@ -624,7 +633,8 @@ def run_source(source, tasks, args, workers=3):
         t.start()
     stopped = ''
     try:
-        for key, label, fn in tasks:
+        for item in tasks:
+            key, label, fn = item[:3]
             if STOP.is_set() or os.path.exists(os.path.join(REC, 'STOP')):
                 stopped = 'stop asked'
                 break
@@ -723,8 +733,11 @@ def cc_ids(tags):
         return [int(x) for x in f.read().strip().split(';') if x.strip().isdigit()]
 
 
+CC_BANDS = ['language or regional style tag, house, dance, 120 to 130 BPM', 'electronic, pop, soul', 'other sung', 'rap']
+
+
 def cc_order():
-    """All sung acapella uploads, the house and dance ones first, rap last."""
+    """All sung acapella uploads with the band each belongs to (0 is wanted most)."""
     every = cc_ids('acappella')
     spoken = set(cc_ids('acappella+spoken_word'))
     rank = {}
@@ -737,17 +750,17 @@ def cc_order():
     last = set()
     for tag in CC_LAST:
         last |= set(cc_ids('acappella+' + tag))
-    pos = {u: i for i, u in enumerate(every)}          # the site lists newest first
-    sung = [u for u in every if u not in spoken]
-
-    def key(u):
-        if u in last and not -1 < rank.get(u, 99) <= 12 and rank.get(u) != -1:
-            return (200, pos[u])
-        return (rank.get(u, 100), pos[u])
-    sung.sort(key=key)
-    return sung, {'all': len(every), 'spoken_word': len(spoken), 'sung': len(sung),
-                  'accent_tags': sum(1 for u in sung if rank.get(u) == -1),
-                  'first_tiers': sum(1 for u in sung if u in rank), 'rap_last': sum(1 for u in sung if key(u)[0] == 200)}
+    house_until = CC_FIRST.index('electronic')
+    band = {}
+    for u in every:
+        if u in spoken:
+            continue
+        r = rank.get(u, 100)
+        band[u] = 0 if r < house_until else 3 if u in last else 1 if r < 100 else 2
+    sung = [u for u in every if u in band]                # the site lists newest first
+    return sung, band, rank, {'all': len(every), 'spoken_word': len(spoken), 'sung': len(sung),
+                              'accent_tags': sum(1 for u in sung if rank.get(u) == -1),
+                              'band0': sum(1 for u in sung if band[u] == 0), 'rap_last': sum(1 for u in sung if band[u] == 3)}
 
 
 class CcDetails:
@@ -774,6 +787,39 @@ class CcDetails:
                     f.write(json.dumps(r, ensure_ascii=False) + '\n')
             self.missing |= set(chunk) - set(r['upload_id'] for r in rows)
         return [self.have[u] for u in ids if u in self.have]
+
+    def prefetch(self, ids, workers):
+        """Details of every upload, a few requests at a time, before any ordering by uploader."""
+        need = [u for u in ids if u not in self.have and u not in self.missing]
+        chunks = [need[i:i + 20] for i in range(0, len(need), 20)]
+        lock, todo, err = threading.Lock(), list(chunks), []
+
+        def work():
+            while todo and not err and not STOP.is_set():
+                with lock:
+                    chunk = todo.pop() if todo else None
+                if not chunk:
+                    return
+                try:
+                    rows = json.loads(fetch('%s?ids=%s&f=js' % (CC_API, ','.join(map(str, chunk))), timeout=180))
+                except (ValueError, Permanent, SourceDown) as e:
+                    err.append(e)
+                    return
+                with lock:
+                    with open(self.path, 'a') as f:
+                        for r in rows:
+                            self.have[r['upload_id']] = r
+                            f.write(json.dumps(r, ensure_ascii=False) + '\n')
+                    self.missing |= set(chunk) - set(r['upload_id'] for r in rows)
+                PROG.set(note='listing uploads: %d of %d requests left' % (len(todo), len(chunks)))
+                PROG.write()
+        threads = [threading.Thread(target=work, daemon=True) for _ in range(max(1, workers))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        if err:
+            raise SourceDown('ccMixter listing: %s' % err[0])
 
 
 def cc_meta(up):
@@ -893,16 +939,17 @@ def cc_pick(up, big=False):
 
 
 def cc_tasks(args):
-    order, counts = cc_order()
-    log('ccmixter: %(all)d acapella uploads, %(spoken_word)d spoken word left out, %(sung)d sung; '
-        '%(accent_tags)d with a language or regional style tag go first, %(first_tiers)d in the first tiers in all, %(rap_last)d rap last' % counts)
+    sung, band, rank, counts = cc_order()
+    log('ccmixter: %(all)d acapella uploads, %(spoken_word)d spoken word left out, %(sung)d sung; %(band0)d with a language '
+        'or regional style tag (%(accent_tags)d) or in the house, dance and 120-130 BPM tiers; %(rap_last)d rap last' % counts)
     PROG.set(candidates=counts)
     details = CcDetails()
+    if not getattr(args, 'forecast', False):
+        details.prefetch(sung, JOB_CONNECTIONS)
     base = os.path.join(TEMP, 'ccmixter')
 
     def cheap(p):
-        # hours of singing per byte: compressed audio first, lossless files and larger zips after
-        # every upload has been visited once (the site gives 10 to 20 KB a second per connection)
+        # compressed audio first; lossless files and larger zips after everything else
         size = p['size'] or 0
         if p['kind'] == 'text':
             return True
@@ -912,25 +959,55 @@ def cc_tasks(args):
             return False
         return not p['secs'] or size / max(p['secs'], 1) <= 45e3
 
-    for phase, i in [(ph, i) for ph in (1, 2) for i in range(0, len(order), 20)]:
-        for up in details.get(order[i:i + 20]):
-            meta = cc_meta(up)
-            picks = cc_pick(up, args.big)
-            group_has_mix = any(p['kind'] == 'stems' for p in picks)
-            for p in picks:
-                f = p['f']
-                url = f.get('download_url')
-                if not url or cheap(p) != (phase == 1):
-                    continue
-                folder = os.path.join(base, str(up['upload_id']))
-                dest = os.path.join(folder, safe_name(f.get('file_name') or os.path.basename(url)))
-                common = dict(meta, key=url, file_url=url, file_id=f.get('file_id'), file_label=f.get('file_nicname'),
-                              group='ccmixter:%s' % up['upload_id'], has_voice='yes',
-                              voice_only=p['sure'] if p['role'] == 'voice' else 'no',
-                              site_sha1=((f.get('file_extra') or {}).get('sha1') if isinstance(f.get('file_extra'), dict) else None))
-                yield url, 'ccmixter %s %s' % (up['upload_id'], f.get('file_name')), \
-                    (lambda p=p, url=url, dest=dest, common=common, ref=meta['page_url'], folder=folder, gm=group_has_mix:
-                     cc_fetch(p, url, dest, common, ref, folder, gm))
+    # Breadth before depth: the uploader is usually the singer, so every uploader's first acapella
+    # (smallest compressed voice file of their best upload) comes before anybody's second one.
+    ups = []
+    for u in sung:
+        up = details.have.get(u)
+        if not up:
+            if getattr(args, 'forecast', False):
+                yield ('ccmixter-upload:%d' % u, 'not listed yet', None, 0, 'uploads not listed yet')
+            continue
+        picks = cc_pick(up, args.big)
+        leads = sorted([p for p in picks if p['kind'] == 'acapella' and cheap(p) and (p['secs'] or 99) >= 20],
+                       key=lambda p: p['size'] or 1e12)
+        ups.append({'up': up, 'picks': picks, 'lead': leads[0] if leads else None, 'band': band[u], 'rank': rank.get(u, 100),
+                    'who': up.get('user_name')})
+    nth = {}
+    for x in sorted(ups, key=lambda x: (x['band'], x['rank'], (x['lead'] or {}).get('size') or 1e12)):
+        if x['lead']:
+            k = (x['band'], x['who'])
+            nth[k] = nth.get(k, 0) + 1
+            x['nth'] = nth[k]
+    PROG.set(candidates=dict(counts, uploaders=len({x['who'] for x in ups}),
+                             uploaders_in_band0=len({x['who'] for x in ups if x['band'] == 0})))
+    plan = []
+    for x in ups:
+        for p in x['picks']:
+            if p is x['lead']:
+                part = '%s: %s acapella of each uploader' % (CC_BANDS[x['band']], 'first' if x['nth'] == 1 else 'further')
+                plan.append(((0, x['band'], x['nth'], x['rank'], p['size'] or 0), x, p, part))
+            elif cheap(p):
+                plan.append(((1, x['band'], x.get('nth', 99), x['rank'], p['size'] or 0), x, p, 'more files of the same uploads (other takes, small zips, text)'))
+            else:
+                plan.append(((2, x['band'], x.get('nth', 99), x['rank'], p['size'] or 0), x, p, 'lossless files and larger zips'))
+    plan.sort(key=lambda t: t[0])
+    for _, x, p, part in plan:
+        up, f = x['up'], p['f']
+        url = f.get('download_url')
+        if not url:
+            continue
+        meta = cc_meta(up)
+        group_has_mix = any(q['kind'] == 'stems' for q in x['picks'])
+        folder = os.path.join(base, str(up['upload_id']))
+        dest = os.path.join(folder, safe_name(f.get('file_name') or os.path.basename(url)))
+        common = dict(meta, key=url, file_url=url, file_id=f.get('file_id'), file_label=f.get('file_nicname'),
+                      group='ccmixter:%s' % up['upload_id'], has_voice='yes',
+                      voice_only=p['sure'] if p['role'] == 'voice' else 'no',
+                      site_sha1=((f.get('file_extra') or {}).get('sha1') if isinstance(f.get('file_extra'), dict) else None))
+        yield (url, 'ccmixter %s %s' % (up['upload_id'], f.get('file_name')),
+               (lambda p=p, url=url, dest=dest, common=common, ref=meta['page_url'], folder=folder, gm=group_has_mix:
+                cc_fetch(p, url, dest, common, ref, folder, gm)), p['size'] or 0, part)
 
 
 def cc_fetch(p, url, dest, common, referer, folder, group_has_mix):
@@ -1001,6 +1078,11 @@ JAM_NEAR = ['electropop', 'synthpop', 'pop', 'rnb', 'soul', 'funk', 'electronic'
             'downtempo', 'easylistening', 'popfolk', 'poprock', 'indie', 'alternative', 'jazz', 'reggae', 'latin']
 
 
+JAM_BANDS = ['regional styles and house family with a voice tag, reggaeton, dancehall', 'house, voice unknown',
+             'nearby styles with a voice tag', 'dance, club, disco, trance, voice unknown', 'other styles with a voice tag',
+             'house family tagged with instruments but no voice']
+
+
 def jam_table(name):
     path = os.path.join(CACHE, 'jamendo', name)
     if not os.path.exists(path):
@@ -1057,13 +1139,22 @@ def jam_order():
             continue
         m = names.get(p[0], [None] * 8)
         rows.append(((tier, fam if tier != 1 else near, p[0]), {
+            'artist_id': p[1], 'band': {-2: 0, -1: 0, 0: 0, 3: 1, 1: 2, 4: 3, 2: 4, 5: 5}[tier],
             'id': int(p[0].split('_')[1]), 'seconds_listed': float(p[4]), 'tags': genres + inst + moods,
             'title': m[3], 'artist': m[4], 'album': m[5], 'released': m[6], 'page_url': m[7],
             'has_voice': 'likely' if voice else 'unknown', 'tier': tier,
             'accent_hint': '; '.join(hints) + ' (from the tags)' if hints else None,
             'voice_note': ('tagged with a voice' if voice else 'no instrument tags' if not inst else 'instrument tags without a voice')}))
     rows.sort(key=lambda x: x[0])
-    return [r for _, r in rows]
+    rows = [r for _, r in rows]
+    nth = {}                      # breadth before depth: every artist's first track before anybody's second
+    for r in rows:
+        k = (r['band'], r['artist_id'])
+        nth[k] = nth.get(k, 0) + 1
+        r['nth'] = nth[k]
+    order = {id(r): i for i, r in enumerate(rows)}
+    rows.sort(key=lambda r: (r['band'], r['nth'], order[id(r)]))
+    return rows
 
 
 def jam_tasks(args):
@@ -1082,7 +1173,8 @@ def jam_tasks(args):
     for r in rows:
         url = JAM_FILE % r['id']
         dest = os.path.join(TEMP, 'jamendo', '%02d' % (r['id'] % 100), '%d.mp3' % r['id'])
-        yield url, 'jamendo %d' % r['id'], (lambda r=r, url=url, dest=dest: jam_fetch(r, url, dest))
+        yield (url, 'jamendo %d' % r['id'], (lambda r=r, url=url, dest=dest: jam_fetch(r, url, dest)),
+               r['seconds_listed'] * 24000, JAM_BANDS[r['band']] + (': first track of each artist' if r['nth'] == 1 else ': further tracks'))
 
 
 def jam_fetch(r, url, dest):
@@ -1182,6 +1274,22 @@ class RemoteZip:
         """Fetch one member to dest and check it against the zip's own checksum."""
         if e['method'] not in (0, 8, 12):
             raise Permanent('zip member packed with method %d' % e['method'])
+        if e['csize'] <= 4 << 20:                  # small member: header and data in one request, checked in memory
+            blob = self.read(e['offset'], min(30 + 1200 + e['csize'], self.total - e['offset']))
+            if blob[:4] != b'PK\x03\x04':
+                raise Permanent('zip member header not where the directory says')
+            nlen, elen = struct.unpack('<HH', blob[26:30])
+            raw = blob[30 + nlen + elen:30 + nlen + elen + e['csize']]
+            if len(raw) == e['csize']:
+                data = zlib.decompress(raw, -15) if e['method'] == 8 else bz2.decompress(raw) if e['method'] == 12 else raw
+                if zlib.crc32(data) & 0xFFFFFFFF != e['crc'] or len(data) != e['usize']:
+                    raise Permanent('checksum of the zip member does not match')
+                PROG.add_bytes(len(blob))
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with open(dest + '.tmp', 'wb') as out:
+                    out.write(data)
+                os.replace(dest + '.tmp', dest)
+                return
         head = self.read(e['offset'], 30)
         if head[:4] != b'PK\x03\x04':
             raise Permanent('zip member header not where the directory says')
@@ -1255,7 +1363,8 @@ def musdb_tasks(args):
                'voice_only': 'stated' if fname == 'vocals.wav' else 'no',
                'has_mix': fname == 'vocals.wav' and (args.big or subset == 'test'),
                'group': 'musdb18hq:%s/%s' % (subset, song)}
-        yield key, 'stems musdb %s/%s' % (subset, fname), (lambda e=e, dest=dest, rec=rec: (rz.get(e, dest), [finish_file(dest, rec)])[1])
+        yield (key, 'stems musdb %s/%s' % (subset, fname), (lambda e=e, dest=dest, rec=rec: (rz.get(e, dest), [finish_file(dest, rec)])[1]),
+               e['usize'], 'test half, voice and mix' if subset == 'test' else 'train half, voice')
 
 
 def src_stems(args):
@@ -1299,7 +1408,8 @@ def packs_tasks(args):
                    'bpm': float(m.group(1)) if m and 60 <= float(m.group(1)) <= 200 else None, 'bpm_from': 'file name' if m else None,
                    'language': None, 'sex': sex, 'notes': None, 'has_voice': 'yes', 'kind': 'acapella', 'role': 'voice',
                    'voice_only': 'stated', 'group': 'packs:%s/%s' % (name, parts[1])}
-            yield key, 'packs %s' % parts[-1], (lambda e=e, dest=dest, rec=rec, rz=rz: (rz.get(e, dest), [finish_file(dest, rec)])[1])
+            yield (key, 'packs %s' % parts[-1], (lambda e=e, dest=dest, rec=rec, rz=rz: (rz.get(e, dest), [finish_file(dest, rec)])[1]),
+                   e['usize'], 'house, disco and trance phrases' if parts[1] in ('house - disco', 'trance') else 'other styles and ad-libs')
 
 
 def src_packs(args):
@@ -1337,7 +1447,7 @@ def sets_tasks(args):
         if rank == 0:
             rec['notes'] = 'phone timings made by hand are in the .txt beside it; word timings in whisper_align/%s/sing/%s.json' % (
                 singer, parts[3].rsplit('.', 1)[0])
-        yield url, 'sets nus48e %s' % path, (lambda url=url, dest=dest, rec=rec: (download(url, dest), [finish_file(dest, rec)])[1])
+        yield url, 'sets nus48e %s' % path, (lambda url=url, dest=dest, rec=rec: (download(url, dest), [finish_file(dest, rec)])[1]), size, 'NUS-48E'
 
 
 def src_sets(args):
@@ -1401,6 +1511,9 @@ def archive_tasks(args):
             if ident in seen:
                 continue
             seen.add(ident)
+            if getattr(args, 'forecast', False) and not os.path.exists(os.path.join(CACHE, 'archive', 'items', safe_name(ident) + '.json')):
+                yield ('archive-release:' + ident, 'release not listed yet', None, 0, 'releases not looked at yet')
+                continue
             try:
                 m = ia_meta(ident)
             except Permanent:
@@ -1433,7 +1546,8 @@ def archive_tasks(args):
                        'notes': None, 'has_voice': voice, 'voice_note': 'the release is tagged vocal' if tier == 0 else 'not stated',
                        'kind': 'track', 'role': 'mix', 'group': 'archive:' + ident, 'tier': tier, 'site_sha1': f.get('sha1'),
                        'site_format': f.get('format')}
-                yield url, 'archive %s %s' % (ident, f['name'][:40]), (lambda url=url, dest=dest, rec=rec: archive_fetch(url, dest, rec))
+                yield (url, 'archive %s %s' % (ident, f['name'][:40]), (lambda url=url, dest=dest, rec=rec: archive_fetch(url, dest, rec)),
+                       size, 'releases tagged vocal' if tier == 0 else 'house of every kind')
 
 
 def archive_fetch(url, dest, rec):
@@ -1486,11 +1600,12 @@ def gts_tasks(args):
             sex = 'female' if voice_type in ('Soprano', 'Alto', 'Mezzo') else 'male' if voice_type in ('Tenor', 'Bass', 'Baritone') else None
             # Spanish women, Spanish men, then men of every language taking turns, then the remaining women
             tier = (0 if sex == 'female' else 1) if code == 'es' else 2 if sex == 'male' else 3
-            rows.append(((tier, seen[singer] if tier >= 2 else 0, singer, seen[singer]), fn, items[fn], singer, sex, code))
+            more = seen[singer] - GTS_OTHER_CAP
+            rows.append((((more - 1) // 60, tier, singer, more), fn, items[fn], singer, sex, code))
     rows.sort(key=lambda r: r[0])
     per = {}
     for r in rows:
-        k = (r[0][0], r[3])
+        k = (r[0][1], r[3])
         per[k] = per.get(k, 0) + 1
     log('gtsinger-more: %d clips beyond the %d per singer already taken by the model\'s downloader: %s' % (
         len(rows), GTS_OTHER_CAP, ', '.join('%s %d' % (k[1], v) for k, v in sorted(per.items()))))
@@ -1506,7 +1621,8 @@ def gts_tasks(args):
                'accent': 'not stated', 'tags': ['gtsinger', 'studio', singer] + [str(it.get(k)) for k in ('singing_method', 'emotion', 'pace', 'range') if it.get(k)] + tech,
                'bpm': None, 'has_voice': 'yes', 'kind': 'acapella', 'role': 'voice', 'voice_only': 'stated', 'group': 'gtsinger:' + singer,
                'notes': 'phonemes, timings and notes of this clip are in the dataset\'s processed/%s/metadata.json under its item name' % [k for k, v in GTS_LANGS.items() if v == code][0]}
-        yield url, 'gtsinger %s' % fn[-60:], (lambda url=url, dest=dest, rec=rec: gts_fetch(url, dest, rec))
+        yield (url, 'gtsinger %s' % fn[-60:], (lambda url=url, dest=dest, rec=rec: gts_fetch(url, dest, rec)),
+               sum(it.get('ph_durs') or []) * 132000, 'Spanish singers' if code == 'es' else 'men of other languages' if sex == 'male' else 'women of other languages')
 
 
 def gts_fetch(url, dest, rec):
@@ -1520,6 +1636,135 @@ def gts_fetch(url, dest, rec):
 
 def src_gtsinger(args):
     return run_source('gtsinger-more', gts_tasks(args), args, workers=JOB_CONNECTIONS)
+
+
+# ---------------------------------------------------------------- speech: accents with labels, as extra real voices
+
+SLR_MIRRORS = ['https://openslr.elda.org/resources/', 'https://openslr.trmal.net/resources/', 'https://www.openslr.org/resources/']
+SLR_LICENCE = 'CC BY-SA 4.0, as the resource page states'
+L2_REPO = 'https://huggingface.co/datasets/chikingsley/l2-arctic-release-v5.0/resolve/main/'
+# (address, dataset, accent as the source states it, sex, language, hours wanted at most, page)
+SPEECH_SETS = [
+    (L2_REPO + 'MBMPS.zip', 'L2-ARCTIC', 'Spanish first language, speaking English', 'female', 'en', 5, None),
+    (L2_REPO + 'NJS.zip', 'L2-ARCTIC', 'Spanish first language, speaking English', 'female', 'en', 5, None),
+    (L2_REPO + 'EBVS.zip', 'L2-ARCTIC', 'Spanish first language, speaking English', 'male', 'en', 5, None),
+    (L2_REPO + 'ERMS.zip', 'L2-ARCTIC', 'Spanish first language, speaking English', 'male', 'en', 5, None),
+    ('70/en_ng_male.zip', 'OpenSLR 70', 'Nigerian English', 'male', 'en', 5, 'https://www.openslr.org/70/'),
+    ('70/en_ng_female.zip', 'OpenSLR 70', 'Nigerian English', 'female', 'en', 5, 'https://www.openslr.org/70/'),
+    ('83/southern_english_male.zip', 'OpenSLR 83', 'Southern English (England)', 'male', 'en', 5, 'https://www.openslr.org/83/'),
+    ('83/southern_english_female.zip', 'OpenSLR 83', 'Southern English (England)', 'female', 'en', 5, 'https://www.openslr.org/83/'),
+    ('83/northern_english_male.zip', 'OpenSLR 83', 'Northern English (England)', 'male', 'en', 5, 'https://www.openslr.org/83/'),
+    ('83/northern_english_female.zip', 'OpenSLR 83', 'Northern English (England)', 'female', 'en', 5, 'https://www.openslr.org/83/'),
+    ('83/midlands_english_male.zip', 'OpenSLR 83', 'Midlands English (England)', 'male', 'en', 5, 'https://www.openslr.org/83/'),
+    ('83/midlands_english_female.zip', 'OpenSLR 83', 'Midlands English (England)', 'female', 'en', 5, 'https://www.openslr.org/83/'),
+    ('83/welsh_english_male.zip', 'OpenSLR 83', 'Welsh English', 'male', 'en', 5, 'https://www.openslr.org/83/'),
+    ('83/welsh_english_female.zip', 'OpenSLR 83', 'Welsh English', 'female', 'en', 5, 'https://www.openslr.org/83/'),
+    ('83/scottish_english_male.zip', 'OpenSLR 83', 'Scottish English', 'male', 'en', 5, 'https://www.openslr.org/83/'),
+    ('83/scottish_english_female.zip', 'OpenSLR 83', 'Scottish English', 'female', 'en', 5, 'https://www.openslr.org/83/'),
+    ('83/irish_english_male.zip', 'OpenSLR 83', 'Irish English', 'male', 'en', 5, 'https://www.openslr.org/83/'),
+    ('72/es_co_female.zip', 'OpenSLR 72', 'Colombian Spanish', 'female', 'es', 1, 'https://www.openslr.org/72/'),
+    ('73/es_pe_female.zip', 'OpenSLR 73', 'Peruvian Spanish', 'female', 'es', 1, 'https://www.openslr.org/73/'),
+    ('75/es_ve_female.zip', 'OpenSLR 75', 'Venezuelan Spanish', 'female', 'es', 1, 'https://www.openslr.org/75/'),
+    ('74/es_pr_female.zip', 'OpenSLR 74', 'Puerto Rican Spanish', 'female', 'es', 1, 'https://www.openslr.org/74/'),
+    ('71/es_cl_female.zip', 'OpenSLR 71', 'Chilean Spanish', 'female', 'es', 1, 'https://www.openslr.org/71/'),
+    ('61/es_ar_female.zip', 'OpenSLR 61', 'Argentinian Spanish', 'female', 'es', 1, 'https://www.openslr.org/61/'),
+    ('72/es_co_male.zip', 'OpenSLR 72', 'Colombian Spanish', 'male', 'es', 1, 'https://www.openslr.org/72/'),
+    ('73/es_pe_male.zip', 'OpenSLR 73', 'Peruvian Spanish', 'male', 'es', 1, 'https://www.openslr.org/73/'),
+    ('75/es_ve_male.zip', 'OpenSLR 75', 'Venezuelan Spanish', 'male', 'es', 1, 'https://www.openslr.org/75/'),
+    ('71/es_cl_male.zip', 'OpenSLR 71', 'Chilean Spanish', 'male', 'es', 1, 'https://www.openslr.org/71/'),
+    ('61/es_ar_male.zip', 'OpenSLR 61', 'Argentinian Spanish', 'male', 'es', 1, 'https://www.openslr.org/61/'),
+]
+
+
+def _remote_size(urls):
+    """The first address that answers, and the file's size."""
+    err = None
+    for url in urls:
+        try:
+            with Slot(url):
+                with _open(url, method='HEAD', timeout=40) as r:
+                    return url, int(r.headers['Content-Length'])
+        except NET_ERRORS as e:
+            err = e
+    raise SourceDown('no mirror answers: %s' % err)
+
+
+def speech_tasks(args):
+    """Per accent and sex: every speaker's first clips before anybody's later ones, up to the hours
+    wanted. First twenty minutes of every set, then the rest, so all accents arrive early."""
+    sets = []
+    for addr, dataset, accent, sex, lang, cap, page in SPEECH_SETS:
+        name = addr.rsplit('/', 1)[-1][:-4]
+        cache = 'speech/%s.entries.json' % name
+        where = os.path.join(CACHE, 'speech', name + '.where.json')
+        try:
+            if os.path.exists(where) and os.path.exists(os.path.join(CACHE, cache)):
+                with open(where) as f:
+                    url, size = json.load(f)
+            else:
+                url, size = _remote_size([addr] if addr.startswith('http') else [m + addr for m in SLR_MIRRORS])
+                os.makedirs(os.path.dirname(where), exist_ok=True)
+                with open(where, 'w') as f:
+                    json.dump([url, size], f)
+            rz = RemoteZip([(url, size)], cache)
+            entries = rz.entries()
+        except (SourceDown, Permanent) as e:
+            log('speech: %s could not be listed: %s' % (name, e))
+            continue
+        by = {}
+        texts = []
+        for e in entries:
+            base = e['name'].rsplit('/', 1)[-1]
+            if '__MACOSX' in e['name'] or base.startswith('.'):
+                continue
+            if ext_of(base) == 'wav' and '/annotation/' not in '/' + e['name']:
+                speaker = name if dataset == 'L2-ARCTIC' else '_'.join(base.split('_')[:2])
+                by.setdefault(speaker, []).append(e)
+            elif base.lower() in ('line_index.csv', 'line_index.tsv', 'license', 'readme.md', 'readme.txt') or base.startswith('line_index'):
+                texts.append(e)
+        for files in by.values():
+            files.sort(key=lambda e: e['name'])
+        picked, secs, i = [], 0.0, 0
+        while secs < cap * 3600 and any(i < len(v) for v in by.values()):
+            for speaker in sorted(by):
+                if i < len(by[speaker]) and secs < cap * 3600:
+                    e = by[speaker][i]
+                    est = e['usize'] / (88200.0 if dataset == 'L2-ARCTIC' else 96000.0)
+                    picked.append((secs, speaker, e))
+                    secs += est
+            i += 1
+        sets.append((name, dataset, accent, sex, lang, page, url, rz, picked, texts, len(by)))
+        log('speech: %s, %s %s: %d speakers, %d clips wanted, about %.1f hours' % (dataset, accent, sex, len(by), len(picked), secs / 3600))
+    for phase in (0, 1):
+        for name, dataset, accent, sex, lang, page, url, rz, picked, texts, n_speakers in sets:
+            group = 'speech:%s' % name
+            base = {'file_url': url, 'page_url': page or 'https://huggingface.co/datasets/chikingsley/l2-arctic-release-v5.0',
+                    'dataset': dataset, 'licence': SLR_LICENCE if dataset.startswith('OpenSLR') else 'CC BY-NC 4.0, as the copy states',
+                    'language': lang, 'sex': sex, 'accent': accent, 'tags': ['speech', dataset], 'bpm': None, 'group': group}
+            part = '%s: %s' % ('accented English' if lang == 'en' else 'Latin American Spanish', 'first 20 minutes of each accent and sex' if phase == 0 else 'the rest, up to the hours wanted')
+            if phase == 0:
+                for e in texts:
+                    dest = os.path.join(TEMP, 'speech', name, safe_name(e['name'].replace('/', '_')))
+                    rec = dict(base, key=url + '#' + e['name'], member=e['name'], title=e['name'], kind='text', role='text', has_voice=None, voice_only='no')
+                    yield (rec['key'], 'speech %s %s' % (name, e['name'][-30:]), (lambda e=e, dest=dest, rec=rec, rz=rz: (rz.get(e, dest), [finish_file(dest, rec)])[1]), e['usize'], part)
+            for at, speaker, e in picked:
+                if (at < 1200) != (phase == 0):
+                    continue
+                dest = os.path.join(TEMP, 'speech', name, safe_name(e['name'].replace('/', '_')))
+                rec = dict(base, key=url + '#' + e['name'], member=e['name'], title=e['name'].rsplit('/', 1)[-1], artist=None,
+                           speaker='%s:%s' % (dataset, speaker), kind='speech', role='voice', has_voice='yes', voice_only='stated',
+                           notes='spoken, not sung; the words are in the line index or prompt list fetched beside it')
+                yield (rec['key'], 'speech %s %s' % (name, e['name'][-30:]), (lambda e=e, dest=dest, rec=rec, rz=rz: (rz.get(e, dest), [finish_file(dest, rec)])[1]), e['usize'], part)
+    if not args.dry or getattr(args, 'forecast', False):
+        url = L2_REPO + 'PROMPTS'
+        dest = os.path.join(TEMP, 'speech', 'l2arctic_PROMPTS.txt')
+        rec = {'key': url, 'file_url': url, 'page_url': 'https://huggingface.co/datasets/chikingsley/l2-arctic-release-v5.0', 'dataset': 'L2-ARCTIC',
+               'title': 'PROMPTS', 'licence': 'CC BY-NC 4.0, as the copy states', 'language': 'en', 'kind': 'text', 'role': 'text', 'group': 'speech:l2arctic'}
+        yield url, 'speech l2arctic prompts', (lambda: (download(url, dest), [finish_file(dest, rec)])[1]), 77059, 'accented English: first 20 minutes of each accent and sex'
+
+
+def src_speech(args):
+    return run_source('speech', speech_tasks(args), args, workers=JOB_CONNECTIONS)
 
 
 # ---------------------------------------------------------------- queue and status
@@ -1548,16 +1793,16 @@ def build_queue():
     seen = set()
     for name in ['%s.jsonl' % m for m in MINE]:
         for r in read_jsonl(os.path.join(REC, name)):
-            if not r.get('path') or r.get('kind') not in ('acapella', 'stems', 'track') or r.get('key') in seen:
+            if not r.get('path') or r.get('kind') not in ('acapella', 'speech', 'stems', 'track') or r.get('key') in seen:
                 continue
             seen.add(r.get('key'))
-            kind_rank = {'acapella': 0, 'stems': 1, 'track': 2}[r['kind']]
+            kind_rank = {'acapella': 0, 'speech': 1, 'stems': 2, 'track': 3}[r['kind']]
             voice_rank = {'yes': 0, 'likely': 1, 'unknown': 2}.get(r.get('has_voice'), 2)
             sure_rank = {'stated': 0, 'named': 1}.get(r.get('voice_only'), 2) if r['kind'] == 'acapella' else 0
             rap = 1 if any(t in ('rap', 'hip_hop') for t in (r.get('tags') or [])) else 0
             wide = 0 if (r.get('accent_hint') or r.get('accent', 'not stated') != 'not stated' or r.get('sex') == 'male'
                          or r.get('language') not in (None, 'not stated', 'en')) else 1
-            rows.append(((kind_rank, wide, voice_rank if kind_rank == 2 else 0, rap, r.get('tier', 9) if kind_rank == 2 else 0,
+            rows.append(((kind_rank, wide, voice_rank if kind_rank == 3 else 0, rap, r.get('tier', 9) if kind_rank == 3 else 0,
                           style_rank(r), sure_rank), r))
     rows.sort(key=lambda x: x[0])
     tmp = os.path.join(REC, 'queue.jsonl.tmp')
@@ -1677,7 +1922,8 @@ def voices():
             accent = r.get('accent') if r.get('accent', 'not stated') != 'not stated' else (
                 'hint: ' + r['accent_hint'].replace(' (from the tags)', '') if r.get('accent_hint') else None)
             add({'gtsinger-more': 'GTSinger, fetched here', 'sets': 'NUS-48E', 'packs': 'sample packs',
-                 'stems': 'MUSDB18-HQ voices'}.get(name, name), r.get('sex'), r.get('language'), accent, who, r.get('seconds'))
+                 'stems': 'MUSDB18-HQ voices', 'speech': 'speech: %s' % r.get('dataset')}.get(name, name),
+                r.get('sex'), r.get('language'), accent, who, r.get('seconds'))
     print('| Where | Sex | Language | Accent | Singers or speakers | Hours |')
     print('| --- | --- | --- | --- | --- | --- |')
     for k in sorted(table, key=lambda k: (k[0], k[2], k[1], k[3])):
@@ -1685,9 +1931,68 @@ def voices():
         print('| %s | %s | %s | %s | %d | %.1f |' % (k[0], k[1], k[2], k[3], len(people), secs / 3600))
 
 
+def recent_rate(source):
+    """Bytes a second over the source's last twenty minutes of work, from the record's own times."""
+    rows = []
+    for r in read_jsonl(os.path.join(REC, source + '.jsonl')):
+        if r.get('fetched') and r.get('path'):
+            try:
+                rows.append((time.mktime(time.strptime(r['fetched'], '%Y-%m-%dT%H:%M:%S')), r.get('bytes') or 0))
+            except ValueError:
+                pass
+    if len(rows) < 3:
+        return None
+    rows.sort()
+    win = [x for x in rows if x[0] >= rows[-1][0] - 1200]
+    span = win[-1][0] - win[0][0]
+    return sum(b for _, b in win[1:]) / span if span >= 120 else None
+
+
+def forecast():
+    """What is left per lane and when it ends at the rate measured over the last twenty minutes."""
+    class A:
+        limit, dry, retry, big, nolock, forecast = 0, True, False, False, True, True
+    QUIET[0] = True
+    failed = Failed()
+    print('| Lane | Source | Part | Files left | GB left | Rate now | Done by |')
+    print('| --- | --- | --- | --- | --- | --- | --- |')
+    grand = 0
+    for lane, conns, sources in LANES:
+        t = time.time()
+        for src in sources:
+            if src not in TASKS:
+                continue
+            rec = Record(src)
+            parts = {}
+            try:
+                for item in TASKS[src](A):
+                    if rec.has(item[0]) or failed.count.get(item[0], 0) >= 2:
+                        continue
+                    part = item[4] if len(item) >= 5 else src
+                    c = parts.setdefault(part, [0, 0])
+                    c[0] += 1
+                    c[1] += item[3] if len(item) >= 5 else 0
+            except (SourceDown, Permanent, OSError) as e:
+                print('| %s | %s | could not be listed: %s | | | | |' % (lane, src, str(e)[:60]))
+                continue
+            rate = recent_rate(src)
+            for part, (files, size) in parts.items():
+                grand += size
+                if rate and size:
+                    t += size / rate
+                    when = time.strftime('%m-%d %H:%M', time.localtime(t))
+                else:
+                    when = 'not sized' if not size else 'no rate measured yet'
+                print('| %s (%d) | %s | %s | %d | %.1f | %s | %s |' % (
+                    lane, conns, src, part, files, size / 1e9, '%.2f MB/s' % (rate / 1e6) if rate else '', when))
+    print('| all | | | | %.1f | | |' % (grand / 1e9))
+
+
 # ---------------------------------------------------------------- main
 
-SOURCES = {'ccmixter': src_ccmixter, 'jamendo': src_jamendo, 'stems': src_stems, 'packs': src_packs, 'sets': src_sets, 'archive': src_archive, 'gtsinger-more': src_gtsinger}
+TASKS = {'ccmixter': cc_tasks, 'jamendo': jam_tasks, 'stems': musdb_tasks, 'packs': packs_tasks, 'sets': sets_tasks,
+         'archive': archive_tasks, 'gtsinger-more': gts_tasks, 'speech': speech_tasks}
+SOURCES = {'ccmixter': src_ccmixter, 'jamendo': src_jamendo, 'stems': src_stems, 'packs': src_packs, 'sets': src_sets, 'archive': src_archive, 'gtsinger-more': src_gtsinger, 'speech': src_speech}
 
 
 def take_lock():
@@ -1765,6 +2070,8 @@ def main():
         return print(json.dumps(LANES))
     if args.what == 'voices':
         return voices()
+    if args.what == 'forecast':
+        return forecast()
     if args.what == 'queue':
         return print('queue.jsonl:', build_queue(), 'files')
     if args.what == 'setup':
