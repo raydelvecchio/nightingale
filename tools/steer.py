@@ -1683,7 +1683,7 @@ EXPR = .3  # how much of the singer's own pitch style a line in a track keeps un
 CHAIN = "lead tone=auto,air:8"  # the vocal chain every sung line goes through unless it says dry=1 or chain=NAME: the booth's `lead` (rumble out, de-ess, level, tone toward a finished lead, a little
 # warmth, a plate and a quarter-note delay under the voice: the chain of the chanted hook he rated 4 in the house drop) with 8 dB of air from 10 kHz, because the singer's own top measures
 # 12 dB under a released lead's (-31 dB of the voice above 8 kHz, against -17 to -19)
-PRES = (-8., -10.)  # a voice whose 2-8 kHz is more than the first number (dB of its whole) after the chain is cut there to the second: released leads have -11 (-14.4 to -6.9), and the two
+PRES = (-11.5, -12.)  # a voice whose 2-8 kHz is more than the first number (dB of its whole) after the chain is cut there to the second: released leads have -11 (-14.4 to -6.9), and the two
 # takes rated 2 for sounding cheaper than the track poked 5 and 7 dB over the band there (a re-recorded voice measured -8.2 where the singer's own has -12)
 CHAINV = "1"  # raise it when tools/booth.py would make the same chain sound different: everything kept in build/chained is then made again
 RV = ["seed-big", 30, .7, 0]  # the re-recording exactly as rated: Seed-VC through its own sound stage, 30 steps, guidance 0.7, seed 0 (tools/skin.py)
