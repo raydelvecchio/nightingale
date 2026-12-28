@@ -974,7 +974,8 @@ HABITS = f"{ROOT}/models/steer/lines.json"; LABELS = f"{ROOT}/TEMPORARY/steer/la
 def spell(w, n):
     """A written word cut into n parts for the score (to/night). A singer only needs the count; the cuts are for reading."""
     w = re.sub(r"[^A-Za-z']", "", w).lower(); g = [m.start() for m in re.finditer(r"[aeiouy]+", w)]
-    cuts = sorted({(a - 1 if w[a - 1] not in "aeiouy" and a > 1 else a) for a in g[1:]} - {0, len(w)})
+    back = lambda a: 2 if a > 2 and w[a - 1] in "lr" and w[a - 2] in "bcdfgkpt" and w[a - 3] not in "aeiouy" else 1 if a > 1 and w[a - 1] not in "aeiouy" else 0  # un/der/ground: gr starts the next part
+    cuts = sorted({a - back(a) for a in g[1:]} - {0, len(w)})
     while len(cuts) > n - 1: cuts.pop()
     k = 1
     while len(cuts) < n - 1 and k < len(w):
@@ -1023,15 +1024,18 @@ def rate(syl, o, sp, feel, L, table=None):
     return out
 
 
-def tune(syl, feel, allowed, rng, last, like=None):
+def tune(syl, feel, allowed, rng, last, like=None, semi=None):
     """Scale steps from the home note for each syllable. A chant sits on the home note and lifts its stressed syllables; a sung line moves by step and leans on the notes of the home chord."""
     N = len(syl); near = lambda k: min(allowed, key=lambda a: (abs(a - k), a < k)); d = []
     if like:  # the answer: the same tune, its peak moved for a sung line, ending where it was told to
         d = list(like); top = max(d)
         if feel == "sung" and near(top + 1) != top and rng.random() < .7: d = [near(top + 1) if x == top else x for x in d]
     elif feel == "chant":
-        lift = near(int(rng.choice([2, 2, 2, 4, 3])))
-        for i, y in enumerate(syl): d.append((lift if rng.random() < .6 else near(0)) if y["stress"] == 2 else near(0) if rng.random() < .7 else near(-1) if rng.random() < .5 else d[-1] if d else near(0))
+        semi = semi or {k: 2 * k for k in allowed}; ups = [k for k in allowed if semi[k] >= 3] or [k for k in allowed if semi[k] >= 2]; dn = max((k for k in allowed if semi[k] <= -2), default=None)  # a chant lifts by a third or more, never by a semitone
+        lift = min(ups, key=lambda k: abs(k - int(rng.choice([2, 2, 2, 4, 3])))) if ups else None
+        for i, y in enumerate(syl):
+            if lift is not None: d.append((lift if rng.random() < .6 else 0) if y["stress"] == 2 else 0 if rng.random() < .7 or dn is None else dn if rng.random() < .5 else d[-1] if d else 0)
+            else: d.append(0 if y["stress"] == 2 or dn is None or rng.random() < .4 else dn)  # no room above: the weak syllables drop instead
     else:
         cur = near(int(rng.choice([0, 2, 4])))
         for i, y in enumerate(syl):
@@ -1068,8 +1072,8 @@ def lines(text, bpm, key, bars=2, feel=None, seed=1, span=(57., 69.), reg=0, C=N
     if home_ is None: raise ValueError(f"no note of {key} lies in this singer's range")
     allowed = [k for k in range(-3, 7) if lo <= degree(home_, k, key) <= hi]
     if reg and usual:  # low or high was asked: every note stays under (or over) where this singer usually sings
-        keep = [k for k in allowed if (degree(home_, k, key) <= usual - 1 if reg < 0 else degree(home_, k, key) >= usual)]; allowed = keep if len(keep) >= 2 and 0 in keep else allowed
-    first = next((i for i, y in enumerate(syl) if y["stress"] == 2), 0); R = {}
+        keep = [k for k in allowed if (degree(home_, k, key) <= round(usual) - 1 if reg < 0 else degree(home_, k, key) >= round(usual))]; allowed = keep if len(keep) >= 2 and 0 in keep else allowed
+    semi = {k: degree(home_, k, key) - home_ for k in allowed}; first = next((i for i, y in enumerate(syl) if y["stress"] == 2), 0); R = {}
     for _ in range(n):
         o = [0] * N; o[first] = int(rng.choice([0, 0, 0, 0, 0, 2, 4, -1, 8]))
         for i in range(first - 1, -1, -1): o[i] = o[i + 1] - int(rng.choice([1, 2, 2, 2] if feel == "chant" else [2, 2, 4]))
@@ -1086,9 +1090,9 @@ def lines(text, bpm, key, bars=2, feel=None, seed=1, span=(57., 69.), reg=0, C=N
     for o in sorted(R, key=lambda o: -wr(R[o]))[:40]:
         best = None
         for _ in range(8):
-            last = int(rng.choice([2, 4, 1] if 2 in allowed else [allowed[-1]])) if not once else 0; d = tune(syl, feel, allowed, rng, last); notes = [degree(home_, k, key) for k in d]; q = rate_tune(syl, o, d, notes, C, at, min(allowed, key=lambda a: abs(a - last)))
+            last = int(rng.choice([k for k in allowed if 2 <= semi[k] <= 7] or [allowed[-1]])) if not once else 0; d = tune(syl, feel, allowed, rng, last, semi=semi); notes = [degree(home_, k, key) for k in d]; q = rate_tune(syl, o, d, notes, C, at, min(allowed, key=lambda a: abs(a - last)))
             if best is None or q > best[0]: best = (q, d, notes)
-        q, d, notes = best; d2 = tune(syl, feel, allowed, rng, 0, like=d); r = dict(R[o], tune=q); tot = (.75 if "records" not in r else .8) * wr(r) + (.25 if "records" not in r else .2) * q
+        q, d, notes = best; d2 = tune(syl, feel, allowed, rng, 0, like=d, semi=semi); r = dict(R[o], tune=q); tot = (.75 if "records" not in r else .8) * wr(r) + (.25 if "records" not in r else .2) * q
         out.append(dict(score=round(100 * tot), parts={k: round(100 * v) for k, v in r.items()}, steps=o, notes=notes, answer=None if once else [degree(home_, k, key) for k in d2]))
     out.sort(key=lambda c: -c["score"]); return dict(syl=syl, feel=feel, home=home_, homeis=what, bars=int(bars), learned=bool(table and table.get("pos")), table=table, cands=out)
 

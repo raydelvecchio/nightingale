@@ -6,6 +6,7 @@
     python3 tools/gather.py ccmixter          one source; safe to run again, skips what the record holds
     python3 tools/gather.py queue             rewrite data-record/queue.jsonl (order for the data agent)
     python3 tools/gather.py voices            table of voices by sex, language and accent (counts and hours)
+    python3 tools/gather.py people            the short count: different people with a voice-only file on disk
     python3 tools/gather.py forecast          what is left per lane, the measured rate, when each part ends
                                               (--write puts it, the status and the voices table into the notes)
     python3 tools/gather.py SOURCE:TEXT       only the parts of a source whose name, as the forecast prints it, holds TEXT
@@ -2121,6 +2122,110 @@ def status():
             pass
 
 
+def people_lines():
+    """The short count for the top of the notes: how many different people have a voice-only file on
+    disk, by sex, language and accent as the sources state them. Counts, no names."""
+    who, order = {}, []
+
+    def add(row, person, sex, lang, accent, hint, secs):
+        if row not in order:
+            order.append(row)
+        p = who.setdefault((row, person), {'sex': set(), 'lang': set(), 'accent': set(), 'hint': set(), 'secs': 0.0})
+        p['sex'] |= {x for x in str(sex or '').split('+') if x in ('female', 'male')}
+        p['lang'] |= {x for x in str(lang or '').split('+') if x and x not in ('not stated', 'la')}   # 'la' was the latin style tag
+        if accent and accent != 'not stated':
+            p['accent'].add(accent)
+        p['hint'] |= {x.strip() for x in str(hint or '').replace(' (from the tags)', '').split(';') if x.strip()}
+        p['secs'] += secs or 0
+
+    names = {'ccmixter': 'Sung: ccMixter (uploaders; the uploader is usually the singer)',
+             'stems': 'Sung: MUSDB18-HQ (the artist of each song; many are bands)',
+             'packs': 'Sung: sample packs (how many singers is not stated)',
+             'gtsinger-more': 'Sung: GTSinger clips fetched here (singers the model already has)'}
+    seen, tracks, track_artists = set(), 0, set()
+    for name in MINE:
+        for r in read_jsonl(os.path.join(REC, name + '.jsonl')):
+            if r.get('key') in seen or not r.get('path'):
+                continue
+            seen.add(r.get('key'))
+            if r.get('kind') == 'track':
+                tracks += 1
+                track_artists.add((name, r.get('artist') or r.get('uploader') or r.get('group')))
+            if r.get('role') != 'voice':
+                continue
+            person = None if name == 'packs' else (r.get('singer') or r.get('speaker') or r.get('uploader') or r.get('artist') or r.get('group'))
+            row = names.get(name) or ('Spoken: accented speech sets' if name == 'speech' else 'Sung: %s' % (r.get('dataset') or name))
+            add(row, person, r.get('sex'), r.get('language'), r.get('accent'), r.get('accent_hint'), r.get('seconds'))
+
+    def sexes(people):
+        f = sum(1 for p in people if p['sex'] == {'female'})
+        m = sum(1 for p in people if p['sex'] == {'male'})
+        b = sum(1 for p in people if len(p['sex']) == 2)
+        return f, m, b, len(people) - f - m - b
+
+    old = names['gtsinger-more']
+    out = ['Made %s; the job rewrites this every 15 minutes (by hand: `python3 tools/gather.py forecast --write`). Different people with a '
+           'voice-only file on disk, as the sources state them. Nothing here was listened to.' % time.strftime('%m-%d %H:%M'), '',
+           '| Voice-only material on disk | Different people | Women | Men | Both on one upload | Sex not stated | Hours |',
+           '| --- | --- | --- | --- | --- | --- | --- |']
+    total = [0, 0, 0, 0, 0, 0.0]
+    # most people first; the packs (no count) and the singers the model already has last
+    order.sort(key=lambda row: (row == old, row == names['packs'], -sum(1 for (r, _) in who if r == row), row))
+    for row in order:
+        people = [p for (r, person), p in who.items() if r == row]
+        hours = sum(p['secs'] for p in people) / 3600
+        if row == names['packs']:
+            out.append('| %s | not stated | | | | | %.1f |' % (row, hours))
+            total[5] += hours
+            continue
+        f, m, b, n = sexes(people)
+        out.append('| %s | %d | %d | %d | %d | %d | %.1f |' % (row, len(people), f, m, b, n, hours))
+        if row != old:
+            total = [total[0] + len(people), total[1] + f, total[2] + m, total[3] + b, total[4] + n, total[5] + hours]
+    out.append('| **All that the model did not have** | **%d** | %d | %d | %d | %d | %.1f |' % tuple(total))
+    new = [p for (r, person), p in who.items() if r not in (old, names['packs'])]
+    langs = {}
+    for p in new:
+        for x in p['lang']:
+            langs[x] = langs.get(x, 0) + 1
+    out += ['', 'Language stated: %s; not stated for %d. A person with files in two languages counts in both.' % (
+        ', '.join('%s %d' % (k, v) for k, v in sorted(langs.items(), key=lambda x: (-x[1], x[0]))) or 'for nobody',
+        sum(1 for p in new if not p['lang']))]
+    acc = {}
+    for p in new:
+        for x in p['accent']:
+            a = acc.setdefault(x, [0, 0, 0])
+            a[0 if p['sex'] == {'female'} else 1 if p['sex'] == {'male'} else 2] += 1
+    out.append('Accent stated (speakers only; no source states the accent of a singer): %s.' % (
+        '; '.join('%s: %d women, %d men%s' % (k, v[0], v[1], ', %d not stated' % v[2] if v[2] else '') for k, v in sorted(acc.items())) or 'for nobody yet'))
+    hints = {}
+    for p in new:
+        for x in p['hint']:
+            h = hints.setdefault(x, [0, 0, 0])
+            h[0 if p['sex'] == {'female'} else 1 if p['sex'] == {'male'} else 2] += 1
+    out.append('Accent hints (a style or language tag on a sung upload, not a statement about the singer): %s.' % (
+        '; '.join('%s: %d people (%d women, %d men)' % (k, sum(v), v[0], v[1]) for k, v in sorted(hints.items(), key=lambda x: -sum(x[1]))) or 'none yet'))
+    held = []
+    g = {}
+    for r in read_jsonl(os.path.join(REC, 'gtsinger.jsonl')):         # the model agent's records, read only
+        singer = r.get('singer') or ''
+        kind = singer.split('-')[1] if singer.count('-') else ''
+        g[singer] = 'f' if kind in ('Soprano', 'Alto') else 'm' if kind in ('Tenor', 'Bass') else '?'
+    if g:
+        held.append('GTSinger %d singers (%d women, %d men)' % (len(g), sum(1 for v in g.values() if v == 'f'), sum(1 for v in g.values() if v == 'm')))
+    v = set()
+    for r in read_jsonl(os.path.join(REC, 'vocalset.jsonl')):
+        m = re.search(r'/(female|male)(\d+)/', r.get('file') or '')
+        if m:
+            v.add((m.group(1), m.group(2)))
+    if v:
+        held.append('VocalSet %d singers (%d women, %d men)' % (len(v), sum(1 for x in v if x[0] == 'female'), sum(1 for x in v if x[0] == 'male')))
+    if held:
+        out.append('Held by the model before, fetched by its own downloader and not counted above: %s.' % ', '.join(held))
+    out.append('Not counted: %d full tracks by %d artists on disk. Who sings on them is unknown until the voice is taken out.' % (tracks, len(track_artists)))
+    return out
+
+
 def voices():
     """Voices by sex, language and accent: how many singers or speakers and how many hours. Voice-only
     files only (full tracks are not counted: nobody knows yet who sings on them). Counts, no names."""
@@ -2318,6 +2423,7 @@ def forecast(write=False):
         import io
         import contextlib
         write_block('forecast', lines)
+        write_block('people', people_lines())
         for name, fn in (('status', status), ('voices', voices)):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
@@ -2420,6 +2526,8 @@ def main():
         return print(json.dumps(LANES))
     if args.what == 'voices':
         return voices()
+    if args.what == 'people':
+        return print('\n'.join(people_lines()))
     if args.what == 'forecast':
         return forecast(args.write)
     if args.what == 'queue':

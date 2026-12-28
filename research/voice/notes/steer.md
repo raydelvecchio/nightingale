@@ -1,6 +1,6 @@
 # Steering sung vocals (`tools/steer.py`)
 
-Running notes. A fresh agent can continue from this file alone. Last update: 2026-12-27 23:25.
+Running notes. A fresh agent can continue from this file alone. Last update: 2026-12-28 01:50.
 
 ## Ask in words, get a sung line (`steer.py say`)
 
@@ -17,6 +17,32 @@ What it does, in order:
 4. **`--sing`** has the own model sing every candidate, runs `check` (vowel starts against the beat, notes in cents, words heard), prints one `result` line per take and ends with `could not honour: ...`.
 
 Once `steer.py study` has run on the labels, 15% of the score is how close the rhythm is to the records' own habits (where in the bar syllables start, how far apart). Only counts are kept; no line of a record is ever stored or written into a score.
+
+### Proof without ears (28 Dec, 01:30 to 01:46; own model at acoustic step 17,000)
+
+Ten new house lines by three descriptions, one take each, each sung twice (line and answer): 160 syllables. The same numbers are in `research/voice/LOG.md`.
+
+| description | singer chosen | words heard per line | notes (cents off, middle case) | vowel starts | sung at |
+| --- | --- | --- | --- | --- | --- |
+| a latina woman, soft and breathy (4 lines, 128 BPM A minor) | first English alto | 78, 67, 80, 67% | 13 to 24; 50 of 70 within 30 | mean miss 9 to 11 ms; 63 of 70 timed | 331 to 389 Hz |
+| a low husky man (3 lines, 126 BPM F minor) | English tenor | 77, 100, 100% | 9 to 21; 30 of 44 within 30 | mean miss 4 to 9 ms; 35 of 44 timed | 295 to 309 Hz, under his usual 328 |
+| a woman belting, bright (3 lines, on the house starter, 130 BPM, swing 53) | first English alto | 67, 100, 100% | 8 to 12; 36 of 46 within 30 | mean miss 8 to 21 ms; 40 of 46 timed | 336 to 362 Hz |
+
+All together: words 83% on average (5 of 10 lines at 80% or more), 116 of 160 notes within 30 cents, vowels -1 ms from the beat on average with a mean miss of 10 ms, 138 of 160 timed, every line written inside its singer's range, sex as asked every time. The person's own sentence with a plain voice ("a latina woman", 128 BPM, A minor): words 100%, vowels 0 ms on average, mean miss 9 ms, 20 of 20 timed, 15 of 20 notes within 30 cents.
+
+What the proof does and does not show: that the chosen singer is the sex asked for comes from that real singer's own recordings (their card), and the take's pitch only shows the line was written where that singer sings. Nobody has heard these takes.
+
+Found on the way, and now built in: with `tension` over 1.5 no word is understood (0, 0 and 31% on three lines, against 67, 100, 100% at 1.5), so tension and energy are held at 1.5 and the output says so. The model's built-in `belt` voice (second English alto, same settings) gave 0% on the one line tried: for the own-model agent. Soft and breathy cost words (67 to 80% against 100% plain).
+
+### Not done, or weak
+
+- Latina, Spanish and every accent cannot be honoured with the checkpoint in use: it has no Spanish singer and no accents. The output says so in a `! cannot yet` line. "Low" for a man is only the notes written low (one man with a known range).
+- Nothing is learned from the listener's records yet: `TEMPORARY/steer/labels/library.jsonl` was still empty at 01:46. `steer.py study` was tried on made-up lines only (then removed). When real labels exist: run it, append a `[steering]` line to the log with its counts, and re-run a few lines. Today only where syllables start and how far apart they are feed the score; the distance from the grid, scale steps, leaps and repeats are counted and printed but not yet used by the writer or by `lock --feel`.
+- The ranking is by rule and nobody has listened: the three candidates differ mostly in rhythm (pushed against square), and the score cannot tell which a person prefers.
+- Tunes are simple on purpose (a chant on one note with a lift; a sung line by step). No melisma, no rests inside a line, one answer shape.
+- Words the dictionary does not know (Spanish words, slang) stop the command with a request to spell their sounds in braces, one syllable per pair.
+- Short weak syllables (a 16th at 128 BPM is 117 ms) are often off pitch (up to 359 cents on "to") though the words are understood.
+- Scores go to `songs/`, not `scores/`, because `scores/` is committed to the public repo and a person's sentence should not be; `--out scores/NAME.txt` puts one there.
 
 ## What this is for
 

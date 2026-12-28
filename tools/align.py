@@ -145,18 +145,42 @@ def lattice(phs, flex=True):
     return seq, opt
 
 
-def align(y, words, path=None, lp=None, flex=True):
+# every sound swapped for another of its kind (vowel for a far vowel, consonant for a far consonant): the yardstick for "do these words fit at all"
+SWAP = {**{v: VOWS[(i + 5) % len(VOWS)] for i, v in enumerate(VOWS)}, **{c_: CONS[(i + 9) % len(CONS)] for i, c_ in enumerate(CONS)}}
+
+
+PAD = float(os.environ.get("ALIGN_PAD", ".3"))   # how far (s) a word's sounds may lie from where speech-to-text heard the word
+MIND = (int(os.environ.get("ALIGN_MINV", "4")), int(os.environ.get("ALIGN_MINC", "2")))   # the least frames (11.6 ms each) a vowel and a consonant last
+
+
+def align(y, words, path=None, lp=None, flex=True, swap=False, match=False, pad=None, mind=None):
     """y: mono 44.1 kHz. words: [(text, start s or None, end s or None)]. Returns dict: ph, starts, ends (seconds), word (index per phoneme, -1 for gaps),
     sure (0-1, mean probability along the path over sung frames), unknown (words the dictionary lacks), heard (sounds that were sung differently from
-    the dictionary: [index, dictionary sound, sound heard]), or None when no word could be said."""
-    lp = posteriors(y, path) if lp is None else lp; T = len(lp); seq = [(PID["SP"], PID["AP"])]; opt = [True]; wi = [-1]; win = [None]; unknown = []
-    for i, (w, a, b) in enumerate(words):
-        p = say(w)
-        if p is None: unknown.append(w); continue
-        sq, op = lattice(p, flex); seq += sq; opt += op; wi += [i] * len(sq); win += [None if a is None else (int((a - .7) * FPS), int((b + .7) * FPS))] * len(sq)
-        seq.append((PID["SP"], PID["AP"])); opt.append(True); wi.append(-1); win.append(None)
+    the dictionary: [index, dictionary sound, sound heard]), or None when no word could be said.
+    match=True adds `match`: sure divided by the sure of the same words with every sound swapped for another of its kind. Near 1 the listener cannot
+    tell these words from nonsense of the same shape (wrong words, or a voice it cannot read); it does not depend on how bold the listener's numbers are."""
+    lp = posteriors(y, path) if lp is None else lp; T = len(lp); pad = PAD if pad is None else pad; mind = MIND if mind is None else mind; vset = {PID[v] for v in VOWS}
+    def build(mind):
+        seq = [(PID["SP"], PID["AP"])]; opt = [True]; wi = [-1]; win = [None]; grp = [0]; unknown = []; g = 0
+        for i, (w, a, b) in enumerate(words):
+            p = say(w)
+            if p is None: unknown.append(w); continue
+            if swap: p = [SWAP.get(x, x) for x in p]
+            sq, op = lattice(p, flex and not swap); ww = None if a is None else (int((a - pad) * FPS), int((b + pad) * FPS))
+            for cl, o in zip(sq, op):  # a sound that must be sung lasts a few frames at least: it is laid out as that many states in a row
+                g += 1; first = next(iter(cl)) if isinstance(cl, dict) else cl[0]; k = 1 if o else mind[0] if first in vset else mind[1]
+                seq += [cl] * k; opt += [o] * k; wi += [i] * k; win += [ww] * k; grp += [g] * k
+            g += 1; seq.append((PID["SP"], PID["AP"])); opt.append(True); wi.append(-1); win.append(None); grp.append(g)
+        return seq, opt, wi, win, grp, unknown
+    seq, opt, wi, win, grp, unknown = build(mind)
+    if T < len(seq): seq, opt, wi, win, grp, unknown = build((1, 1))   # sung faster than that: no least lengths
     if len(seq) < 3 or T < len(seq): return None
-    st, score = viterbi(lp, seq, opt, win); ph = []; S = []; E = []; W = []; ps = []; heard = []
+    st0, score = viterbi(lp, seq, opt, win); st = []; sq2 = []; wi2 = []; j = 0
+    while j < len(seq):  # the states of one sound become one stretch again
+        k = j
+        while k + 1 < len(seq) and grp[k + 1] == grp[j]: k += 1
+        st.append((st0[j][0], st0[k][1])); sq2.append(seq[j]); wi2.append(wi[j]); j = k + 1
+    seq, wi = sq2, wi2; ph = []; S = []; E = []; W = []; ps = []; heard = []
     for (a, b), cl, w in zip(st, seq, wi):
         if b <= a: continue
         if isinstance(cl, dict):
@@ -167,7 +191,10 @@ def align(y, words, path=None, lp=None, flex=True):
         else: nm = "AP" if lp[a:b, PID["AP"]].mean() > lp[a:b, PID["SP"]].mean() and b - a >= 8 else "SP"
         if ph and ph[-1] == nm and nm in ("SP", "AP") and W[-1] == -1: E[-1] = b / FPS; continue
         ph.append(nm); S.append(a / FPS); E.append(b / FPS); W.append(w)
-    return dict(ph=ph, starts=[round(float(x), 4) for x in S], ends=[round(float(x), 4) for x in E], word=W, sure=round(float(np.mean(ps)) if ps else 0., 3), unknown=unknown, heard=heard)
+    out = dict(ph=ph, starts=[round(float(x), 4) for x in S], ends=[round(float(x), 4) for x in E], word=W, sure=round(float(np.mean(ps)) if ps else 0., 3), unknown=unknown, heard=heard)
+    if match:  # like against like: the dictionary's sounds only, against the swapped ones
+        a0 = out if not flex else align(y, words, path, lp, False, pad=pad, mind=mind); o = align(y, words, path, lp, False, swap=True, pad=pad, mind=mind); out["match"] = round(a0["sure"] / max(1e-4, o["sure"]), 2) if a0 and o else None
+    return out
 
 
 # ---------------------------------------------------------------- words by speech-to-text

@@ -1146,7 +1146,7 @@ GATE = dict(
     # because the voice's own reverb and delay are split between the stem and the rest and move in step: the stem the listener called "pretty good"
     # read -28. So this bar is set by that ear, not by the truth test.
     wet=dict(leak=-24., sub=-15.),
-    words=.55, sure_dry=.5, sure_wet=.35, flat=.45, jumps=.8,
+    words=.55, sure_dry=.5, sure_wet=.35, match_wet=1.3, match_dry=2., flat=.45, jumps=.8,   # match: on 60 library clips the words heard read 2.9 (5% under 1.15), another clip's words 1.5
     ramp=12., top=3000., sweep=1.6, thin=-25.)   # a fade over the phrase (dB), the voice's top (Hz), a moving filter (octaves), a missing bottom (dB)
 LANGS = ("en", "es", "it", "de", "fr", "zh", "ja", "ko", "ru")  # what the own model has a place for
 
@@ -1167,7 +1167,10 @@ def grade(m, al=None, wp=None, lang="en", prod=None):
     if al is None: drop.append("words could not be placed")
     elif al is not False:
         if al.get("unknown"): drop.append("a word the dictionary does not have")
-        if al.get("sure", 0) < g["sure_wet"]: drop.append("sounds do not match the words")
+        if al.get("match") is not None:  # how much better the words fit than nonsense of the same shape: does not depend on how bold the aligner's numbers are
+            if al["match"] < g["match_wet"]: drop.append("sounds do not match the words")
+            elif al["match"] < g["match_dry"]: why.append("sounds match the words only loosely")
+        elif al.get("sure", 0) < g["sure_wet"]: drop.append("sounds do not match the words")
         elif al.get("sure", 0) < g["sure_dry"]: why.append("sounds match the words only loosely")
     if wp is not None and wp < g["words"]: why.append("speech-to-text unsure of the words")
     for k, lim in g["wet"].items():
@@ -1289,7 +1292,7 @@ def label_clip(c, y, ctx):
     import align
     if not os.path.exists(align.CK): c["labels"] = "pending"; return c
     if c["lang"] != "en": c["labels"] = "waiting: no way yet to place the sounds of this language"; return c   # kept on disk with its voice; labelled when a recogniser for it exists
-    fc = np.asarray(c["f0"], "f4"); al = align.align(y, [(w, s_, e_) for w, s_, e_, _ in c["heard"]]); c["tier"], c["why"] = grade(c["checks"], al, c["words_sure"], c["lang"], c.get("prod")); c["labels"] = "none"
+    fc = np.asarray(c["f0"], "f4"); al = align.align(y, [(w, s_, e_) for w, s_, e_, _ in c["heard"]], match=True); c["match"] = (al or {}).get("match"); c["tier"], c["why"] = grade(c["checks"], al, c["words_sure"], c["lang"], c.get("prod")); c["labels"] = "none"
     if al is None or c["tier"] is None: return c
     tune = c.get("tuning_cents", 0) / 100; ph, durs, notes, widx, syl = notes_of(al, fc, tune); durs[-1] = round(max(0., durs[-1] + (len(y) / SR - sum(durs))), 4)
     st = align.state(); c.update(ph=ph, ph_durs=durs, notes=notes, words=widx, sure=al["sure"], syllables=syl, labels="done", labels_by=f"aligner after {st.get('steps')} steps", labels_ok=st.get("passed"))
@@ -1307,7 +1310,7 @@ def regrade(src="library"):
     for js in sorted(glob.glob(f"{H}/{src}/*/c[0-9]*.json")):
         c = jload(js)
         if not c: continue
-        al = dict(sure=c.get("sure", 0), unknown=[]) if c.get("labels") == "done" else False; old = c.get("tier"); c["tier"], c["why"] = grade(c["checks"], al, c["words_sure"], c["lang"], c.get("prod"))
+        al = dict(sure=c.get("sure", 0), match=c.get("match"), unknown=[]) if c.get("labels") == "done" else False; old = c.get("tier"); c["tier"], c["why"] = grade(c["checks"], al, c["words_sure"], c["lang"], c.get("prod"))
         if c["tier"] != old: moved[(old, c["tier"])] = moved.get((old, c["tier"]), 0) + c["seconds"]; jsave(js, c)
         n += 1
     for (a, b), sec in sorted(moved.items(), key=lambda q: -q[1]): log(f"  {sec / 60:5.1f} min moved from {a or 'dropped'} to {b or 'dropped'}")
@@ -1581,7 +1584,7 @@ def export(src="library", confirmed=None):
         sg = _singer_id(c, os.path.dirname(js), S, bar); o = f"{dst}/{sg}/{c['id']}"; os.makedirs(os.path.dirname(o), exist_ok=True)
         j = dict(ph=c["ph"], ph_durs=c["ph_durs"], notes=c["notes"], words=c["words"], source=c.get("style", "house"), origin="web" if str(c["origin"]).startswith("web") else "library", tier=c["tier"], lang=c["lang"], clip=c["id"], chain=c["chain"],
                  labels_by=c.get("labels_by", "aligner"), labels_ok=bool(c.get("labels_ok")))   # labels_ok false: the aligner was under its bar when it placed these sounds (the best available; fit for timing statistics, weak for tone)
-        for k in ("bpm", "beat0", "key", "first_bar", "lang_sure", "accent_hint", "why", "sure"):
+        for k in ("bpm", "beat0", "key", "first_bar", "lang_sure", "accent_hint", "why", "sure", "match"):
             if c.get(k) is not None: j[k] = c[k]
         if c.get("sex") in ("f", "m"): j["sex"] = "woman" if c["sex"] == "f" else "man"; j["sex_from"] = c.get("sex_from", "voiceprint")   # the source's word, or the voiceprint when it is clear (97% right on known voices)
         if c.get("accent") not in (None, "unknown", "not stated"): j["accent"] = c["accent"]   # only what a source states
