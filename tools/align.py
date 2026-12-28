@@ -82,11 +82,49 @@ def listener(path=None):
     return _M[path]
 
 
-def posteriors(y, path=None):
-    """log probability of each sound for each frame of mono 44.1 kHz audio."""
+SPEECH = f"{C}/charsiu"   # charsiu/en_w2v2_fc_10ms: a wav2vec 2.0 that names the English sound in every 10 ms of speech. It never heard singing, but it has heard
+                          # a thousand hours of people, so it knows a new voice where the studio's own listener (three singers) loses its way
+MIX = float(os.environ.get("CORPUS_MIX", "1.0"))    # the studio's own listener's share when the two are put together; 1 = alone (as before 12-28 03:00)
+LAG = float(os.environ.get("CORPUS_LAG", "0.0"))    # seconds the speech model's frames are moved later before the two are put together (measured, see notes/data.md)
+
+
+def with_speech(): return MIX < 1 and os.path.exists(f"{SPEECH}/pytorch_model.bin")
+
+
+def labels_by():
+    """What placed the sounds, for a clip's record."""
+    st = state(); return f"aligner after {st.get('steps')} steps" + (" with the speech recogniser" if with_speech() else "")
+
+
+def speech_posteriors(y):
+    """log probability of each sound per frame from the speech model, on this tool's frames and in its order of sounds. It has no breath: its
+    silence stands for both silence and breath. Long audio goes through in pieces of 20 s (its cost grows with the square of the length)."""
+    import torch
+    from scipy.signal import resample_poly
+    if "speech" not in _M:
+        from transformers import Wav2Vec2Config, Wav2Vec2Model
+        torch.set_num_threads(int(THREADS)); sd = torch.load(f"{SPEECH}/pytorch_model.bin", map_location="cpu"); cfg = Wav2Vec2Config.from_pretrained(SPEECH); w2 = Wav2Vec2Model(cfg); head = torch.nn.Linear(cfg.hidden_size, cfg.vocab_size)
+        w2.load_state_dict({k[9:]: v for k, v in sd.items() if k.startswith("wav2vec2.")}, strict=False); head.load_state_dict(dict(weight=sd["lm_head.weight"], bias=sd["lm_head.bias"]))
+        V = json.load(open(f"{SPEECH}/vocab.json")); _M["speech"] = (w2.eval(), head.eval(), np.array([V["[SIL]"], V["[SIL]"]] + [V[q] for q in PH[2:]]))
+    w2, head, order = _M["speech"]; z = resample_poly(np.asarray(y, "f4"), 160, 441).astype("f4"); z = (z - z.mean()) / (z.std() + 1e-9); P = 20 * 16000; O = 16000; out = []; a = 0
+    while a < len(z):
+        b = min(len(z), a + P + O)
+        with torch.no_grad(): lg = torch.log_softmax(head(w2(torch.from_numpy(z[a:b])[None]).last_hidden_state)[0], -1).numpy()
+        if a: lg = lg[O // 320:]          # the first half of the overlap belongs to the piece before
+        if b < len(z): lg = lg[:len(lg) - O // 320]
+        out.append(lg); a = b - O if b < len(z) else b
+    lg = np.concatenate(out); n = int(len(y) / SR * FPS) + 1; idx = np.clip(np.round((np.arange(n) / FPS - LAG) * 100).astype(int), 0, len(lg) - 1); return lg[idx][:, order]
+
+
+def posteriors(y, path=None, both=None):
+    """log probability of each sound for each frame of mono 44.1 kHz audio: the studio's own listener, put together with the speech model when it is
+    there (a weighted mean of the two in the log, made to sum to one again)."""
     import torch
     m = listener(path); x = torch.from_numpy(norm(melspec(np.asarray(y, "f4"))))[None]
-    with torch.no_grad(): return torch.log_softmax(m(x)[0], -1).numpy()
+    with torch.no_grad(): lp = torch.log_softmax(m(x)[0], -1).numpy()
+    if with_speech() if both is None else both:
+        c = speech_posteriors(y); n = min(len(lp), len(c)); lp = MIX * lp[:n] + (1 - MIX) * c[:n]; lp = lp - np.logaddexp.reduce(lp, 1, keepdims=True)
+    return lp
 
 
 # ---------------------------------------------------------------- the best path through a known order of sounds

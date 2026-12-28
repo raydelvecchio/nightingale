@@ -159,23 +159,27 @@ so we all | you and me we | oh we all go | if you do it we | so if you are in to
 FILL = [c.split() for c in "oh | oh oh | na na | na na na | la la | hey | yeah | oh na na | la la la | yeah yeah | hey you | oh yeah".split("|")]
 NOUNS = """floor night beat bass light sound heat club room sky sun fire groove drum crowd dark top edge stage bridge wave rush air ground street zone moon mood funk truth soul heart mind life time love dream
 world rain star flame smoke haze glow flash pulse flow dance track tune song voice noise bell wall door roof hall town block booth deck kick clap snare hat synth bounce sweat skin hands hips feet lips eyes
-breath touch move shake thing waist weight speed lights sounds beats nights""".split()
+breath touch move shake thing waist weight speed lights sounds beats nights blood blues boom cruise face fruit glue june shoes vibe""".split()
 VERBS = """move feel shake dance jump bounce rock ride burn shine rise fall fly glow breathe touch need want know see go stay sweat work spin turn slide glide clap stomp sing ring swing bring lose give live
-leave reach push rush crash wish watch catch change drop pump freak groove wind grind lift hold roll rave""".split()
+leave reach push rush crash wish watch catch change drop pump freak groove wind grind lift hold roll rave choose whine play come""".split()
+ADJ = """blue cool smooth true new sweet wild good free deep dark hot cold loud slow fast hard soft raw pure real whole strange young long strong funky juicy crazy dirty easy moody pretty sexy spicy super little
+beautiful electric""".split()
 MULTI = """body baby lady party city music record speaker rhythm feeling moving shaking dancing higher deeper louder faster closer harder booty disco volume ocean water people energy melody memory radio
-tonight alive again around away inside alone control forever together electric underground nobody everybody anybody""".split()
+tonight alive again around away inside alone control forever together underground nobody everybody anybody avenue honey money moonlight power sugar voodoo""".split()
 PAIRS = [c.split() for c in """up and down | left and right | in and out | high and low | on and off | round and round | back and forth | side to side | day and night | hot and cold | front to back | left to right
 top to the floor | hands to the sky | feet on the ground | body to body | heart to heart | wall to wall | beat by beat | night by night""".replace("\n", " | ").split("|")]
 
 
+THINGS = set(NOUNS) | set("""step drop hope sleep trip tribe vibe globe web job road side blind break rock dog bag leg beach watch change age page leaf laugh half faith earth mouth youth north kiss place face peace
+days skies ways crash wish garage mirage massage home name calm line rain sun thing ring string call smile star""".split())  # words a phrase can end on after "the" or "my"
+
+
 def lend():
-    """The training agent's list of club phrases (the own model understood new club words half as often as words its singers sang): its phrases join the hooks, its words the words runs land on."""
+    """The training agent's list of club phrases (the own model understood new club words half as often as words its singers sang) joins the hooks of the general lines."""
     try: ph = [h.strip() for l in open(f"{ROOT}/models/own/words/house_hooks.txt") if not l.startswith("#") for h in l.split("|") if h.strip()]
     except OSError: return
     global HOOKS
     HOOKS += " | " + " | ".join(h for h in ph if all(known(w) for w in h.split()))
-    for w in sorted({w for h in ph for w in h.split() if known(w) and w not in FUNC and len(w) > 2}):
-        (NOUNS if known(w) == 1 else MULTI).append(w) if w not in NOUNS and w not in MULTI and w not in VERBS else None
 
 
 def table():
@@ -220,7 +224,7 @@ def runs(n):
         k = list(w); p = np.array([max(1e-6, w[x]) for x in k]); return k[int(rng.choice(len(k), p=p / p.sum()))]
     def words(j):
         """One phrase of club talk: light words running into a word that lands. Its last word ends on the consonant whose turn it is."""
-        t = rng.random(); land = lambda pool: pick(pool) if rng.random() < .75 else pick(MULTI)
+        t = rng.random(); land = lambda pool: " ".join(([pick(ADJ)] if rng.random() < .2 else []) + [pick(pool) if rng.random() < .75 else pick(MULTI)])
         if t < .30: w = pick(RUN_B) + [pick(VERBS)] + pick(RUN_A) + [land(NOUNS)]
         elif t < .50: w = (pick(FILL) if rng.random() < .5 else []) + pick(RUN_A) + [land(NOUNS)]
         elif t < .65: w = pick(RUN_B) + [pick(VERBS)] + [pick(["the", "my", "a", "it to the", "it in the", "it on the", "to the", "in the"])] + [land(NOUNS)]
@@ -228,7 +232,10 @@ def runs(n):
         elif t < .90: w = pick(RUN_A) + [pick(NOUNS)] + pick(RUN_A) + [land(NOUNS)]
         else: w = (pick(RUN_B) + [pick(VERBS)] if rng.random() < .5 else []) + pick(PAIRS)
         w = " ".join(w).split()
-        if rng.random() < .6 and t < .90: w[-1] = pick(ENDS[cons[(n + j) % len(cons)]].split())  # every final consonant, many times
+        if rng.random() < .6 and t < .90:  # every final consonant, many times: on a thing where the phrase ends on a thing, else the phrase ends on the doing ("let me see you breathe")
+            pool = ENDS[cons[(n + j) % len(cons)]].split(); things = [x for x in pool if x in THINGS]
+            if things: w[-1] = pick(things)
+            else: w = " ".join(pick(RUN_B)).split() + [pick(pool)]
         return [x for x in w if known(x)]
     root = int(rng.integers(0, 12)); mode = "minor" if rng.random() < .7 else "major"; deg = T["steps"][mode]; leap = {int(k): float(w) for k, w in T["leaps"].items()}; mid = int(lo + rng.beta(1.6, 2.2) * (hi - lo)); note = None
     nm = lambda m: NOTE[m % 12] + str(m // 12 - 1)
