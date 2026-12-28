@@ -443,12 +443,13 @@ def arrivals(x, sr, notes):
     """How far each written note ARRIVES from its pitch on a recorded sound, in cents (nan: not read), and how many whole octaves the take sits from the score. notes: (start, length,
     midi), in seconds. The recipe of research/voice/notes/fast.md ("One definition: where a note ARRIVES"): the pitch every 5 ms; for each note, from 30 ms before its start to its
     end, the longest run of frames that all have a pitch and each lie less than 100 cents from the frame before (the tracker gives f, t, k and s a pitch too, and those jump by
-    hundreds of cents: the tracker's voiced flag alone is not to be trusted); a run under 30 ms is not read; then `arrives` on that run."""
+    hundreds of cents: the tracker's voiced flag alone is not to be trusted); a run under 30 ms is not read; then `arrives` on that run. arrivals.read: the seconds of each note's
+    run, which is what `judged` asks about."""
     import numpy as np, warnings
     from scipy.signal import resample_poly
     warnings.filterwarnings("ignore"); import pyworld
     x = x.mean(1) if x.ndim > 1 else x; g = math.gcd(16000, int(sr)); y = resample_poly(x, 16000 // g, int(sr) // g).astype("f8"); f0, t = pyworld.harvest(y, 16000, f0_floor=60, f0_ceil=1200, frame_period=5); f0 = pyworld.stonemask(y, f0, t, 16000)
-    p = np.where(f0 > 0, 69 + 12 * np.log2(np.maximum(f0, 1e-6) / 440), np.nan); out = []
+    p = np.where(f0 > 0, 69 + 12 * np.log2(np.maximum(f0, 1e-6) / 440), np.nan); out = []; runs = []
     for a, d, m in notes:
         i0, i1 = max(0, int(round((a - .03) / .005))), min(len(p), int(round((a + d) / .005))); best = (0, 0); s0 = None
         for i in range(i0, i1 + 1):
@@ -457,8 +458,8 @@ def arrivals(x, sr, notes):
             elif not ok and s0 is not None:
                 if i - s0 > best[1] - best[0]: best = (s0, i)
                 s0 = i if i < i1 and np.isfinite(p[i]) else None
-        out.append(100 * arrives(p[best[0]:best[1]], m, .005) if best[1] - best[0] >= 6 else np.nan)
-    out = np.array(out); oc = int(np.round(np.nanmedian(out) / 1200)) if np.isfinite(out).any() else 0; return out - 1200 * oc, oc
+        out.append(100 * arrives(p[best[0]:best[1]], m, .005) if best[1] - best[0] >= 6 else np.nan); runs.append((best[1] - best[0]) * .005)
+    arrivals.read = runs; out = np.array(out); oc = int(np.round(np.nanmedian(out) / 1200)) if np.isfinite(out).any() else 0; return out - 1200 * oc, oc
 
 
 def pitches(x, sr, notes):
@@ -727,6 +728,24 @@ def stressof(syl):
     return out
 
 
+PITCH_S = .3  # the key check's floor, in seconds of written length: a stressed, held or phrase-ending note is held to the strict rules of `sour` only when it lasts this long. By time, not
+# by the class of the word: the hooks rated 5 sing 'let' on B4 for half a beat (0.23 s at 128 BPM, 0.21 at 140), a stressed word on a note outside the five, between C5 and A4, and
+# their shortest stressed notes that carry a pitch last 0.43 to 0.47 s. The floor sits between the two; a shorter note is a passing note. The writer (settle) keeps the strict rule.
+
+
+def judged(read_s, floor=.55):
+    """Whether a sung note is JUDGED for its pitch: only when the unbroken sung part that was read (`arrivals`) lasts 0.55 s or more. One rule in the studio: the off-pitch `!` here
+    and the gate's count of notes off their pitch (tools/ear.py lifts this function from this file's text, as both lift `arrives` from tools/neural.py: keep it free of anything else
+    in this file). Why by time: from 0.55 s `arrives` takes the middle of the note, which a slide in, a fall away and vibrato do not move; a shorter part is read at its calmest
+    58 ms, and on the hooks rated 5 that is the top of an arch or a small shelf: 'don't' (0.47 s) reads +74 while it rises through its note and falls back (plain middle -15), 'go'
+    (0.70 s written, 0.47 s read) +107 while its first 0.4 s sits on the note; his 4s have 'hold' +84 and 'close' +67 the same way. No note read over 0.55 s or more is beyond 50
+    cents in any take rated 4 or 5. Shorter notes are counted and reported, with no `!`."""
+    return read_s >= floor - 1e-9
+
+
+JUDGE_S = judged.__defaults__[0]
+
+
 def laid(syl, at, stress=None):
     """A phrase as the key check reads it: one row per sung note with its word, note, first and last 16th step of the song, stress, and whether it ends the phrase. at: the song step of
     the line's beat 0."""
@@ -737,17 +756,19 @@ def laid(syl, at, stress=None):
     return Y
 
 
-def sour(Y, i, H, Ld, key):
+def sour(Y, i, H, Ld, key, sec=None):
     """Why the note of row i of a line (see laid) does not agree with the song under it: a list of (kind, words), empty when it agrees. H: chords(song), Ld: chords(song, leads=True).
     The rules: (1) a note of the key; (2) never a semitone or a tritone from a bass or chord note that sounds under it (for a stressed or held syllable also the last one heard before
     it), nor a semitone from a lead note under a stressed or held syllable; (3) a stressed or held syllable sings one of the key's five main notes or a note the track plays there, and
-    a weak one leaves those only as a short passing note, by step."""
-    y = Y[i]; m = y["m"]; pc = m % 12; t, mode = tonic(key); sc = scale(key); ln = y["b"] - y["a"]; strong = y["stress"] == 2 or ln >= 4 - 1e-6 or y["end"]; out = []
+    a weak one leaves those only as a short passing note, by step. sec: the seconds one 16th step lasts, given by the check that judges a written line (`clashes`): a note is then
+    stressed or held only when it also lasts PITCH_S or more, and a weak note is read against the bass only from that length; without it (the writer drawing notes) every stressed
+    syllable counts, so the writer stays the stricter of the two."""
+    y = Y[i]; m = y["m"]; pc = m % 12; t, mode = tonic(key); sc = scale(key); ln = y["b"] - y["a"]; long_ = sec is None or ln * sec >= PITCH_S - 1e-9; strong = (y["stress"] == 2 or ln >= 4 - 1e-6 or y["end"]) and long_; out = []
     if "_c" not in y:
         snd, during = under(H or {}, y["a"], y["b"]); ls = under(Ld or {}, y["a"], y["b"], 0)[0] if Ld else set(); y["_c"] = (snd, during, {n % 12 for n in snd}, ls)
     snd, during, pcs, ls = y["_c"]
     if pc not in sc: out.append(("key", f"{note(m)} is not a note of {key}"))
-    if pc not in pcs and (strong or (during and ln >= 2 - 1e-6)):
+    if pc not in pcs and (strong or (during and ln >= 2 - 1e-6 and long_)):
         hit = next((n for n in sorted(snd) if (pc - n) % 12 in APART), None)
         if hit is not None: out.append(("clash", f"{note(m)} over {'a bass' if hit < 48 else 'a chord note'} {NAMES[hit % 12]}, {APART[(pc - hit) % 12]} apart"))
     if strong and pc not in pcs and pc not in {n % 12 for n in ls}:
@@ -804,7 +825,7 @@ def clashes(song_path, only=None):
             for p, s in enumerate(ln["syl"]):
                 Y = laid(s, at)
                 for i, y in enumerate(Y):
-                    f = sour(Y, i, H, Ld, G["key"]); got |= {n % 12 for n in y["_c"][0]}
+                    f = sour(Y, i, H, Ld, G["key"], 15 / G["bpm"]); got |= {n % 12 for n in y["_c"][0]}
                     if f: out.append(dict(line=ln["name"], no=ln["no"], bar=bar, section=sn, word=y["word"], note=note(y["m"]), kind=f[0][0], says="; ".join(x[1] for x in f), better=[note(m) for m in agree(Y, i, H, Ld, G["key"], pool)[:2]], phrase=p, row=i, placed=k is not None))
             clashes.read[ln["name"]] = clashes.read.get(ln["name"], []) + [(bar, sn, sorted(got), k is not None)]
     clashes.spoken = {}
@@ -1820,7 +1841,7 @@ TUNE = "vowel"  # the tuning a line gets unless it says tune=. vowel: the singer
 # the score). ONE SETTING TO FLIP: if the person rates the two takes sung at 0.2 over the two with no correction, this goes back to .2 and nothing else changes
 LATE_MS, SPREAD_MS = 30, 35  # a sung line whose vowels open further from the beat than this on average, or more scattered, gets a `!`. Lines sung so far measure -18 to -3 ms and 11 to 21; the
 # person has not called a sung line off the beat yet, so this is a warning and not a proven limit (the gate has no beat check: this is the one)
-OFFCENTS = 50.  # a stressed or held note that ARRIVES further than this from its written pitch gets a `!` (`arrivals`: the reading that leaves the slide into a note out). The other notes are counted and get none: both hooks rated 5 have two half-beat unstressed syllables 74 to 258 cents off
+OFFCENTS = 50.  # a JUDGED note (`judged`: sung through for JUDGE_S or more) that ARRIVES further than this from its written pitch gets a `!`. The shorter notes are counted and get none: on both hooks rated 5 one or two of them read 74 to 192 cents off
 CHAIN = "lead tone=auto,air:8"  # the vocal chain every sung line goes through unless it says dry=1 or chain=NAME: the booth's `lead` (rumble out, de-ess, level, tone toward a finished lead, a little
 # warmth, a plate and a quarter-note delay under the voice: the chain of the chanted hook he rated 4 in the house drop) with 8 dB of air from 10 kHz, because the singer's own top measures
 # 12 dB under a released lead's (-31 dB of the voice above 8 kHz, against -17 to -19)
@@ -2022,23 +2043,26 @@ def gate(wav, song_path=None, name=None, kind="sung", ctx=""):
     """What the gate says about one file: a row dict(check, says, proven) for every check that failed ([] when it passes), or None when the gate is not there or could not run (the
     line then goes on unchecked, quietly). proven False is a warning: it is printed and blocks nothing. check "key" is this file's own clash check (`steer.py check`), which the gate
     runs when it is given the song and the line; "robotic" is its guard on who sings. The answer is kept beside the file (NAME.asked.json) under the file's checksum, the line's
-    text and what the song plays under it (ctx), the gate's own file, the ratings and the singers' ranges: when none of those changed, nothing is started."""
+    text and what the song plays under it (ctx), the gate's own file, the ratings and the singers' ranges: when none of those changed, nothing is started. gate.arrive[FILE]: where
+    each note of the line arrives in that file, as the gate read it ([word, cents or None, judged] per note; None when it did not read them): `off` takes it from here, so the pitch
+    of a file is tracked once, by the gate."""
     import hashlib, json, subprocess, time
-    if not hasattr(gate, "there"): gate.there = os.path.exists(GATE) and bool(re.search(r"""["']gate["']""", open(GATE).read())); gate.took = 0.
+    if not hasattr(gate, "there"): gate.there = os.path.exists(GATE) and bool(re.search(r"""["']gate["']""", open(GATE).read())); gate.took = 0.; gate.arrive = {}
     if not gate.there: return None
     t0 = time.time(); st_ = lambda f: (lambda q: f"{q.st_mtime_ns} {q.st_size}")(os.stat(f)) if os.path.exists(f) else "-"; kf = wav[:-4] + ".asked.json"
     stamp = hashlib.sha1(json.dumps([hashlib.sha1(open(wav, "rb").read()).hexdigest(), kind, name, ctx, st_(GATE), st_(f"{ROOT}/auditions/ratings.json"), st_(f"{ROOT}/build/revoiced/ranges.json")]).encode()).hexdigest()
     try: K = json.load(open(kf)); K = K if isinstance(K.get("asked"), dict) else dict(asked={})
     except (OSError, ValueError): K = dict(asked={})
+    A = K.get("arrive") if isinstance(K.get("arrive"), dict) else {}; gate.arrive[os.path.abspath(wav)] = A.get(stamp)
     if ctx and stamp in K["asked"]: return K["asked"][stamp]
     ask = lambda more: subprocess.run([sys.executable, GATE, "gate", wav] + more + ["--kind", kind, "--json"], capture_output=True, text=True, cwd=ROOT)
     r = ask(["--song", song_path, "--line", name] if song_path and name else [])
     if r.returncode not in (0, 1) and kind == "spoken": r = ask([])  # a gate that does not know the chant statement yet still listens to the file (the notes are read by the clash check here either way)
     gate.took += time.time() - t0
     if r.returncode not in (0, 1): return None
-    try: d = json.loads(r.stdout[r.stdout.index("{"):]); rows = [dict(check=str(q.get("check") or q.get("name") or "check"), says=str(q.get("says") or q.get("name") or "").lstrip("! "), proven=bool(q.get("proven", True))) for q in d.get("fails", []) if not q.get("ok", False)]
+    try: d = json.loads(r.stdout[r.stdout.index("{"):]); A[stamp] = gate.arrive[os.path.abspath(wav)] = (d.get("numbers") or {}).get("arrive"); rows = [dict(check=str(q.get("check") or q.get("name") or "check"), says=str(q.get("says") or q.get("name") or "").lstrip("! "), proven=bool(q.get("proven", True))) for q in d.get("fails", []) if not q.get("ok", False)]
     except (ValueError, AttributeError, TypeError): return [dict(check="check", says=l[1:].strip(), proven=True) for l in r.stdout.splitlines() if l.startswith("!")] if r.returncode == 1 else []
-    if ctx: K["asked"][stamp] = rows; json.dump(dict(asked=dict(list(K["asked"].items())[-8:])), open(kf, "w"))  # the last few sounds this name held (as re-recorded, after the level ride, ...)
+    if ctx: K["asked"][stamp] = rows; json.dump(dict(asked=dict(list(K["asked"].items())[-8:]), arrive={k: v for k, v in list(A.items())[-8:] if v}), open(kf, "w"))  # the last few sounds this name held (as re-recorded, after the level ride, ...)
     return rows
 
 
@@ -2088,23 +2112,26 @@ def sung(song_path, outdir, draft=False):
         return time.time() - t0
 
     told = {}
-    def passes(ln, wav, what, quiet=False):  # the gate on one file: prints each failed check once per line (a clash of notes is printed once for the whole song, below) and returns the rows
+    def passes(ln, wav, what, quiet=False):  # the gate on one file: prints each failed check once per line (a clash of notes is printed once for the whole song, below; its count of long notes off their pitch, key_notes, is printed note by note by `off`, from the same reading) and returns the rows
         rows = gate(wav, song_path, ln["name"], ln["kind"], made(ln["no"])) or []
         for r in rows:
             k = (ln["name"], r["check"], r["says"] if r["proven"] else "")  # a warning is said once for a line, whatever its number is after the next step
-            if not quiet and r["check"] != "key" and k not in told: told[k] = 1; print(f"! {ln['name']} ({what}): {r['says'] or r['check']}" + ("" if r["proven"] else " (a warning: this check is not proven on rated takes yet)"))
+            if not quiet and r["check"] not in ("key", "key_notes") and k not in told: told[k] = 1; print(f"! {ln['name']} ({what}): {r['says'] or r['check']}" + ("" if r["proven"] else " (a warning: this check is not proven on rated takes yet)"))
         return rows
     again = lambda rows: [r for r in rows if r["proven"] and r["check"] not in ("key", "robotic")]  # what another performance could cure: not the notes, and not who sings
     new = lambda rows, before: [r for r in rows if r["proven"] and r["check"] not in {q["check"] for q in before}]  # the checks a later step fails that the sound before it passed
 
-    def off(ln, f=None):  # how far each sung note of a line ARRIVES from its written pitch, in cents (`arrivals`): dict(cents, strong: which notes are stressed, held a beat or more, or end a phrase; words; far: [(word, cents)] the strong ones more than OFFCENTS off; others: how many of the rest are; read: how many notes could be read)
-        x, sr = sf.read(f or f"{outdir}/{ln['name']}.sung.wav", dtype="float32"); rows = []
+    def off(ln, f=None):  # how far each sung note of a line ARRIVES from its written pitch, in cents: dict(cents, strong: which notes are JUDGED (`judged`: sung through for JUDGE_S or more); words; far: [(word, cents)] the judged ones more than OFFCENTS off; others: how many of the rest are; read: how many notes could be read). The reading is the gate's when it has listened to this file (gate.arrive: the pitch of a file is tracked once), else `arrivals` here
+        f = f or f"{outdir}/{ln['name']}.sung.wav"; rows = []
         for s in ln["syl"]:
-            for y, st in zip(s, stressof(s)):
+            for y in s:
                 for j, m in enumerate(y["midi"]):
-                    a_, b_ = (BARLEAD + warp(y["edges"][j])) * b, (BARLEAD + warp(y["edges"][j + 1])) * b; rows.append((word(y["word"]).split("/")[min(y["k"], word(y["word"]).count("/"))], a_, b_ - a_, m, (st == 2 and j == 0) or y["edges"][j + 1] - y["edges"][j] >= 1 or y is s[-1]))
-        c, _ = arrivals(x, sr, [(a_, d_, m) for _, a_, d_, m, _ in rows]); read_ = int(sum(v == v for v in c)); c = [float(v) if v == v else 0. for v in c]; strong = [r[4] for r in rows]
-        return dict(cents=c, strong=strong, words=[r[0] for r in rows], far=[(r[0], v) for r, v in zip(rows, c) if r[4] and abs(v) > OFFCENTS], others=sum(abs(v) > OFFCENTS and not r[4] for r, v in zip(rows, c)), read=read_, mean=float(np.mean(np.abs(c))) if c else 0.)
+                    a_, b_ = (BARLEAD + warp(y["edges"][j])) * b, (BARLEAD + warp(y["edges"][j + 1])) * b; rows.append((word(y["word"]).split("/")[min(y["k"], word(y["word"]).count("/"))], a_, b_ - a_, m))
+        g = getattr(gate, "arrive", {}).get(os.path.abspath(f))
+        if g and len(g) == len(rows): c = [float("nan") if q[1] is None else float(q[1]) for q in g]; strong = [bool(q[2]) for q in g]
+        else: x, sr = sf.read(f, dtype="float32"); c, _ = arrivals(x, sr, [(a_, d_, m) for _, a_, d_, m in rows]); strong = [judged(r) for r in arrivals.read]
+        read_ = int(sum(v == v for v in c)); c = [float(v) if v == v else 0. for v in c]
+        return dict(cents=c, strong=strong, words=[r[0] for r in rows], far=[(r[0], v) for r, v, k in zip(rows, c, strong) if k and abs(v) > OFFCENTS], others=sum(abs(v) > OFFCENTS and not k for v, k in zip(c, strong)), read=read_, mean=float(np.mean(np.abs(c))) if c else 0., by="the gate" if g and len(g) == len(rows) else "here")
     stamp = lambda ln: sha(SUNGV, ln["voice"], sorted(ln["ctl"].items()), ln["seed"], ln["phrases"], bpm, sw, gr, ln["feel"] == "robot") if ln["kind"] == "sung" else sha(SUNGV, CHANTV, "chant", ln["who"], ln["words"], ln["repeat"], ln["seed"], bpm, sw, gr, chantnotes(G, ln, song_path)["notes"])
     for ln in L: ln["stamp"] = stamp(ln)
     stale = [ln for ln in L if not os.path.exists(f"{outdir}/{ln['name']}.sung.wav") or was(f"{outdir}/{ln['name']}.sung.txt") != ln["stamp"]]
@@ -2119,7 +2146,7 @@ def sung(song_path, outdir, draft=False):
     with_ = lambda ln, t, tag="": dict(ln, name=ln["name"] + tag, ctl=dict(ln["ctl"], tune=t if isinstance(t, str) else num(t)))
     if [ln for ln in stale if ln["kind"] == "sung"]:
         # The singer's own pitch style is kept (every take rated 4 or 5 has it), with the tuning at TUNE: its own intonation, and the singer itself moves a note that arrives too far
-        # from its written pitch. Each line is sung once; then every note of the new performance is read where it arrives (`off`): a stressed or held one beyond OFFCENTS gets a `!`,
+        # from its written pitch. Each line is sung once; then every note of the new performance is read where it arrives (`off`): a long one (`judged`) beyond OFFCENTS gets a `!`,
         # the others are counted. A line that says tune= or feel=robot keeps what it says. (Until 28 Dec a line was sung up to three more times to search for a tuning amount.)
         ss = [ln for ln in stale if ln["kind"] == "sung"]; dt = perform([with_(ln, TUNE) if free(ln) else ln for ln in ss])
         print(f"sung    {len(ss)} line{'s' * (len(ss) != 1)} ({', '.join(ln['name'] for ln in ss)}) in {dt:.1f} s, singer loaded once; {sum(l['kind'] == 'sung' for l in L) - len(ss)} played from what was already sung")
@@ -2133,8 +2160,8 @@ def sung(song_path, outdir, draft=False):
                 if again(r2) and k == 2: os.replace(keep, src)
             os.path.exists(src[:-4] + ".first.wav") and os.remove(src[:-4] + ".first.wav")
             m = off(ln)
-            for w, v in m["far"]: print(f"! {nm}: '{w}' arrives {abs(v):.0f} cents {'sharp' if v > 0 else 'flat'} of its written note (stressed and held notes: {OFFCENTS:.0f} at most): the singer did not settle on this note here. Change the note or the ones around it, or try seed=2 on the line")
-            if m["others"]: print(f"pitch   {nm}: {m['others']} of its {len(m['cents']) - sum(m['strong'])} short unstressed notes arrive{'s' * (m['others'] == 1)} more than {OFFCENTS:.0f} cents from the written pitch; its stressed and held notes are what is judged (both hooks rated 5 have two such notes)")
+            for w, v in m["far"]: print(f"! {nm}: '{w}' arrives {abs(v):.0f} cents {'sharp' if v > 0 else 'flat'} of its written note (a long note, sung through for {JUDGE_S:g} s or more: {OFFCENTS:.0f} at most): the singer did not settle on this note here. Change the note or the ones around it, or try seed=2 on the line")
+            if m["others"]: print(f"pitch   {nm}: {m['others']} of its {len(m['cents']) - sum(m['strong'])} shorter notes read{'s' * (m['others'] == 1)} more than {OFFCENTS:.0f} cents from the written pitch; only a note sung through for {JUDGE_S:g} s or more is judged, because a shorter one is read at its calmest moment (both hooks rated 5 have one or two such notes)")
             if nm in beat and beat[nm] and (abs(beat[nm][0]) > LATE_MS or beat[nm][1] > SPREAD_MS): print(f"! {nm}: off the beat: its vowels open {beat[nm][0]:+d} ms from the beat on average, spread {beat[nm][1]} ms (lines that sat well: within {LATE_MS} and {SPREAD_MS}). Try seed=2 on the line, or longer notes (a warning: no rated take sets this limit yet)")
             ln["bad"] = [r for r in passes(ln, src, "as sung") if r["proven"]]
     for ln in stale:
@@ -2192,7 +2219,7 @@ def sung(song_path, outdir, draft=False):
                     src = rv; sang = sg; passes(ln, rv, f"re-recorded {how}")
                     if T:  # a moved performance was never read against the written notes: the re-recording is, and it alone decides whether the line is held
                         bad = [r for r in rows if r["proven"]]; first = list(bad)
-                        for w, v in off(ln, rv)["far"]: print(f"! {nm} (re-recorded as {sg}): '{w}' arrives {abs(v):.0f} cents {'sharp' if v > 0 else 'flat'} of its written note (stressed and held notes: {OFFCENTS:.0f} at most). Change the note or the ones around it")
+                        for w, v in off(ln, rv)["far"]: print(f"! {nm} (re-recorded as {sg}): '{w}' arrives {abs(v):.0f} cents {'sharp' if v > 0 else 'flat'} of its written note (a long note, sung through for {JUDGE_S:g} s or more: {OFFCENTS:.0f} at most). Change the note or the ones around it")
                     print(f"voiced  {nm}: re-recorded as {sg} on try {k + 1}, {time.time() - t_as:.1f} s for the re-recording in all; kept, so it is not made again until the line changes" + (f". ! It is {sg}, not the {ln['as_']} the line names: write as={sg} on the line to keep it, or change the line" if sg != ln["as_"] else "")); break
                 said = said or f_
             else:

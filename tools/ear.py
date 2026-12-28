@@ -33,7 +33,7 @@ def _row(id, name, words=None, n=None, side=">", lim=None, src="", proof="unprov
 FAULTS = [
     _row("key", "wrong key", r"\bkey\b|out of tune|mismatch|sour|pitchy", n="clash", lim=0, rule=True, kinds=("sung",), proof="proven", src="a rule, not a tuned number: no sung note a semitone or a tritone from what the track plays under it, held notes on the notes the key leans on",
          do="other notes: change them in the song, or let `tools/steer.py check SONG.song --fix` do it. Singing the same notes again changes nothing"),
-    _row("key_notes", "wrong key", of="key", proof="partly", n="far_share", lim=.25, kinds=("sung",), src="more than a quarter of them; his 4s and 5s with a known score have 2 in 8 at most", say="{far_says}", do="another performance (seed=N on the line), or change the note the singer leans away from, or the ones around it"),
+    _row("key_notes", "wrong key", of="key", proof="unproven", n="far_share", lim=0, kinds=("sung",), src="any long note, sung through for 0.55 s or more; his 4s and 5s with a known score have none that far off, and no take he called off key has a long note that is", say="{far_says}", do="another performance (seed=N on the line), or change the note the singer leans away from, or the ones around it"),
     _row("bleed", "music or another voice in the file", r"in the background|background (sound|song|music|noise|voice)|bleed|isolat", proof="partly", n="low", lim=-16, src="real singers: -18 at most", say="there is music under the voice: the sound below 60 Hz is {v:.0f} dB of it",
          do="use the voice alone: a line the studio sang, or a cleaner separation"),
     _row("bleed_wide", "music or another voice in the file", of="bleed", proof="proven", n="sep", lim=.03, loose=True, src="one dry voice: 0", say="left and right differ by {v:.2f} of the sound, so this is not one dry voice: other sound is left in it",
@@ -202,7 +202,7 @@ def gate(argv, listen=False):
     try: K = json.load(open(kp))
     except (OSError, ValueError): K = {}
     if K.get("v") != GATEV or K.get("sha") != sha: K = dict(v=GATEV, sha=sha, audio={}, clash={}, words={})
-    akey = hashlib.sha1(repr((o["kind"], sc and (sc["text"], sc["bpm"], sc["key"], sc["swing"], sc["groove"]))).encode()).hexdigest()[:16]; N = K["audio"].get(akey); kept = N is not None
+    akey = hashlib.sha1(repr((o["kind"], sc and (sc["text"], sc["bpm"], sc["key"], sc["swing"], sc["groove"], "judged by time"))).encode()).hexdigest()[:16]; N = K["audio"].get(akey); kept = N is not None
     wkey = hashlib.sha1(" ".join(sc["words"]).encode()).hexdigest()[:16] if sc and sc["words"] else None; W = K["words"].get(wkey) if wkey else None
     if (N is None or (o.get("words") and wkey and W is None)) and not listen: return None
     sung = sc is not None and sc["text"].startswith("sing ") and o["kind"] == "sung"; skey = hashlib.sha1(open(song, "rb").read()).hexdigest()[:16] + " " + o["line"] if sung else None; C = K["clash"].get(skey) if skey else None; ask = None
@@ -473,18 +473,20 @@ def arrive(x, sr, sc):
     check in tools/steer.py, step for step, so both print one number. The pitch every 5 ms (harvest, then stonemask, on the sound at 16 kHz, 60 to 1200 Hz); for each note, from
     30 ms before its start to its end, the longest run of frames that each have a pitch and lie less than 100 cents from the frame before (the tracker gives f, t, k and s a pitch
     too, and those jump); a run under 30 ms is not read; then `arrives`, taken from tools/neural.py's own text: the middle of a long note, the calm stretch nearest the written
-    pitch on a short one, so a slide into a note is not counted against it. Whole octaves between the take and the score are taken off. strong: the first note of a stressed
-    syllable, a note of a beat or more, and the last syllable of a phrase. Only those are judged: both hooks rated 5 hold short weak syllables far from their notes."""
+    pitch on a short one, so a slide into a note is not counted against it. Whole octaves between the take and the score are taken off. strong: the note is JUDGED, which is
+    `judged` of tools/steer.py, lifted from that file's text (one rule, so the two tools cannot drift): the run that was read lasts 0.55 s or more, so the reading is the middle of
+    the note. By time, not by the class of the word: a shorter note is read at its calmest 58 ms, and on both hooks rated 5 that is 74 to 192 cents off on one or two notes
+    ('don't', 'let', 'go'); it is counted, not judged."""
     import warnings
     with warnings.catch_warnings(): warnings.simplefilter("ignore"); import pyworld
     ns = dict(np=np); exec(re.search(r"^def arrives\(.*?(?=^\S)", open(f"{ROOT}/tools/neural.py").read(), re.S | re.M).group(0), ns); arrives = ns["arrives"]
+    exec(re.search(r"^def judged\(.*?(?=^\S)", open(f"{ROOT}/tools/steer.py").read(), re.S | re.M).group(0), ns); judged = ns["judged"]
     m = x.astype("f4"); m = m.mean(1) if m.ndim > 1 else m; g = int(np.gcd(16000, int(sr))); y = resample_poly(m, 16000 // g, int(sr) // g).astype("f8")
     f0, t = pyworld.harvest(y, 16000, f0_floor=60, f0_ceil=1200, frame_period=5); f0 = pyworld.stonemask(y, f0, t, 16000); p = np.where(f0 > 0, 69 + 12 * np.log2(np.maximum(f0, 1e-6) / 440), np.nan)
     b = 60 / sc["bpm"]; at0 = steptime(0, sc["bpm"], sc["swing"], sc["groove"]); T = lambda beat: (sc.get("lead", LEAD) + (steptime(4 * beat, sc["bpm"], sc["swing"], sc["groove"]) - at0) / b) * b
-    last = {q[4]: (q[5], q[1]) for q in sc["syl"]}; out = []; st = {}
+    out = []
     for (_, beat, beats, mid, _), (tok, k, of, j, ph, wi) in zip(sc["notes"], sc["syl"]):
-        if wi not in st: st[wi] = stress(tok, of)
-        ws = tok.strip("{}").rstrip("!?").replace("_", " ").split("/"); a = T(beat); d = T(beat + beats) - a; strong = (st[wi][k] == 2 and j == 0) or beats >= 1 or last[ph] == (wi, k); c = np.nan
+        ws = tok.strip("{}").rstrip("!?").replace("_", " ").split("/"); a = T(beat); d = T(beat + beats) - a; strong = False; c = np.nan
         if mid is not None:
             i0, i1 = max(0, int(round((a - .03) / .005))), min(len(p), int(round((a + d) / .005))); best = (0, 0); s0 = None
             for i in range(i0, i1 + 1):
@@ -494,6 +496,7 @@ def arrive(x, sr, sc):
                     if i - s0 > best[1] - best[0]: best = (s0, i)
                     s0 = i if i < i1 and np.isfinite(p[i]) else None
             if best[1] - best[0] >= 6: c = 100 * arrives(p[best[0]:best[1]], mid, .005)
+            strong = judged((best[1] - best[0]) * .005)
         out.append([ws[min(k, len(ws) - 1)], c, bool(strong)])
     cs = np.array([q[1] for q in out]); oc = int(np.round(np.nanmedian(cs) / 1200)) if np.isfinite(cs).any() else 0
     return [(w, float(c - 1200 * oc) if np.isfinite(c) else None, s) for w, c, s in out]
@@ -504,7 +507,7 @@ def numbers(x, sr, sc=None):
     sep: how far left and right differ. clip: moments stuck at the file's top level. low: sound under 60 Hz against the voice. dip6: drops of 6 dB or more that come back inside
     one stretch of voice, in each second of it. still: the share of the voice whose pitch stays inside a fifth of a semitone for a tenth of a second. holes: drops of 9 dB shorter than 40 ms. roll99: the frequency 99% of the sound lies under. top8: the share above 8 kHz. high and
     note: the top and the middle of the pitch, as note numbers. tail: how far the level has fallen 0.2 s after a phrase ends. on_notes: the share of the voice that holds a pitch
-    for 0.15 s (inside 80 cents, vibrato smoothed out). far: how many of the line's stressed or held notes ARRIVE more than half a semitone from their written pitch (`arrive`;
+    for 0.15 s (inside 80 cents, vibrato smoothed out). far: how many of the line's judged notes (sung through for 0.55 s or more) ARRIVE more than half a semitone from their written pitch (`arrive`;
     far_of: how many of them could be read, far_share: the one over the other, which is what is judged, far_worst: the furthest, in cents, far_others: how many of the other notes are that far, far_s: the seconds the reading took). The
     rest are `measure`'s. arrive: every note of the line as [word, cents from its written pitch or None, judged or not], for a tool that wants the reading without making it again."""
     N = {}; raw = x.mean(1) if x.ndim > 1 else x; pk = float(np.abs(raw).max()) if len(raw) else 0.
@@ -539,13 +542,14 @@ def numbers(x, sr, sc=None):
         i = next((k for k, (a, b, w) in enumerate(W) if a <= at < b), None)
         if i is not None and dips:
             a, b, w = W[i]; N["dip_where"] = f"{dd:.0f} dB " + (f"between '{W[i - 1][2]}' and '{w}'" if at - a < .06 and i and W[i - 1][2] != w else f"between '{w}' and '{W[i + 1][2]}'" if b - at < .06 and i + 1 < len(W) and W[i + 1][2] != w else f"inside '{w}'")
-        try:  # where the line's stressed and held notes arrive: read where the pitch is made, on a voice in one channel (the vocal chain adds a room and changes no pitch), and on any file for `prove`
+        try:  # where the line's notes arrive (the long ones are judged): read where the pitch is made, on a voice in one channel (the vocal chain adds a room and changes no pitch), and on any file for `prove`
             if not (sc.get("arrive") or N["sep"] <= .03): return N
             t1 = time.time(); R = arrive(x, sr, sc); N["arrive"] = [[w, None if v is None else round(v, 1), s] for w, v, s in R]; S = [(w, v) for w, v, s in R if s]; rd = [(w, v) for w, v in S if v is not None]; how = lambda v: f"{abs(v):.0f} cents {'sharp' if v > 0 else 'flat'}"
+            N["far_others"] = float(sum(v_ is not None and abs(v_) > 50 for _, v_, s in R if not s))
             if rd and len(rd) >= len(S) / 2:
                 far = [(w, v) for w, v in rd if abs(v) > 50]; w, v = max(rd, key=lambda q: abs(q[1])); N["far"] = float(len(far)); N["far_of"] = float(len(rd)); N["far_share"] = len(far) / len(rd); N["far_worst"] = float(abs(v))
-                N["far_others"] = float(sum(v_ is not None and abs(v_) > 50 for _, v_, s in R if not s)); N["far_s"] = round(time.time() - t1, 2)
-                N["far_says"] = (f"{len(far)} of the {len(rd)} stressed or held notes arrive more than half a semitone from their written pitch: " + ", ".join(f"'{w_}' {how(v_)}" for w_, v_ in far)) if far else f"none of the {len(rd)} stressed or held notes arrives more than half a semitone from its written pitch: the furthest, '{w}', is {how(v)}"
+                N["far_s"] = round(time.time() - t1, 2)
+                N["far_says"] = (f"{len(far)} of the {len(rd)} long notes (sung through for 0.55 s or more) arrive{'s' * (len(far) == 1)} more than half a semitone from {'its' if len(far) == 1 else 'their'} written pitch: " + ", ".join(f"'{w_}' {how(v_)}" for w_, v_ in far)) if far else f"none of the {len(rd)} long notes (sung through for 0.55 s or more) arrives more than half a semitone from its written pitch: the furthest, '{w}', is {how(v)}"
         except Exception as e: N["far_err"] = f"{type(e).__name__}: {e}"
     return N
 
@@ -571,7 +575,7 @@ def _kept_numbers(job):
     wav, song, line, lead = job; sc = line_of(song, line) if song else None; sha = hashlib.sha1(open(wav, "rb").read()).hexdigest(); kp = keep_path(wav, sha)
     if sc: sc["arrive"] = True
     if sc and lead is not None: sc["lead"] = lead
-    akey = hashlib.sha1(repr(("sung", sc and (sc["text"], sc["bpm"], sc["key"], sc["swing"], sc["groove"], "arrive") + ((lead,) if lead is not None else ()))).encode()).hexdigest()[:16]
+    akey = hashlib.sha1(repr(("sung", sc and (sc["text"], sc["bpm"], sc["key"], sc["swing"], sc["groove"], "arrive, judged by time") + ((lead,) if lead is not None else ()))).encode()).hexdigest()[:16]
     try: K = json.load(open(kp))
     except (OSError, ValueError): K = {}
     if K.get("v") != GATEV or K.get("sha") != sha: K = dict(v=GATEV, sha=sha, audio={}, clash={}, words={})
