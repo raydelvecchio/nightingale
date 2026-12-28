@@ -307,6 +307,11 @@ def truth_measure(stem, voice, band, labels=None):
     D0 = decompose(s, v, np.roll(b, int(7.3 * SR))); qb = (lv < top - 40).reshape(Tn, tb).all(1); pa = D["pv"][actb].sum() / max(1, actb.sum()) + 1e-20
     m["left_floor"] = dB(D0["leak"].sum() / pv); m["left_net"] = dB(max(0., D["leak"].sum() - D0["leak"].sum()) / pv + 1e-10)
     m["under_net"] = dB(max(0., D["leak"][actb].sum() - D0["leak"][actb].sum()) / (D["pv"][actb].sum() + 1e-20) + 1e-10)
+    # the same question asked the way these separators work: each one turns every point of time and pitch of the mix up or down. How far it turned
+    # each point is known (stem over mix), and how much band the mix had there is known, so the band that came through is their product. No chance floor.
+    S_, V_, B_ = spec(s), spec(v), spec(b); X2 = np.abs(V_ + B_) ** 2; M2 = np.minimum(np.abs(S_) ** 2 / (X2 + 1e-10), 4.); lb = M2 * np.abs(B_) ** 2; pvf = np.abs(V_) ** 2; fa = np.repeat(actb, tb)[:len(lb)]; fq = np.repeat(qb, tb)[:len(lb)]
+    m["mask_left"] = dB(lb.sum() / (pvf.sum() + 1e-20)); m["mask_under"] = dB(lb[:len(fa)][fa].sum() / (pvf[:len(fa)][fa].sum() + 1e-20))
+    if fq.sum() >= 16: m["mask_between"] = dB(lb[:len(fq)][fq].sum() / fq.sum() / (pvf[:len(fa)][fa].sum() / max(1, fa.sum()) + 1e-20) + 1e-12)
     if qb.sum() >= 4: m["between"] = dB(max(0., D["leak"][qb].sum() - D0["leak"][qb].sum()) / qb.sum() / pa + 1e-10)  # band left where the voice is silent or only ringing
     for k, (lo, hi) in BANDS.items(): m[f"net_{k}"] = dB(max(0., D["leak"][:, (hz >= lo) & (hz < hi)].sum() - D0["leak"][:, (hz >= lo) & (hz < hi)].sum()) / pv + 1e-10)
     a = float(np.dot(s, v) / (np.dot(v, v) + 1e-20)); m["sdr"] = dB(np.dot(v, v) * a * a / (np.sum((s - a * v) ** 2) + 1e-20))
@@ -351,17 +356,18 @@ def truth_remeasure():
 
 def truth_report():
     S = {s["id"]: s for s in jload(f"{T}/set.json", [])}; rows = []
-    cols = ["left_net", "under_net", "between", "gap", "net_kick", "net_bass", "net_mid", "net_hat", "lost", "cons_kept", "breath_kept", "art", "sdr", "left", "left_floor"]
+    cols = ["mask_under", "mask_between", "left_net", "under_net", "between", "gap", "net_kick", "net_bass", "net_mid", "net_hat", "lost", "cons_kept", "breath_kept", "art", "sdr", "left", "left_floor"]
     for f in sorted(glob.glob(f"{T}/stems/*/result.json")):
         R = jload(f); nm = os.path.basename(os.path.dirname(f))
         if len(R) < len(S): nm += f" ({len(R)}/{len(S)})"
         med = lambda c, q=50: (lambda v: float(np.percentile(v, q)) if v else float("nan"))([r[c] for r in R.values() if r.get(c) is not None])
         sp = sum(S[i]["seconds"] for i in R if i in S) / max(1e-9, sum(r["time"] for r in R.values()))
-        rows.append((med("left_net"), nm, [med(c) for c in cols], med("left_net", 90), med("between", 90), sp))
+        rows.append((med("mask_under"), nm, [med(c) for c in cols], med("mask_under", 90), med("mask_between", 90), sp))
     log("Truth test: what each separator leaves of the band and takes from the voice (median over the mixes, dB).")
-    log("left_net, under_net (while the voice sounds), between (where it is silent), kick, bass, mid, hat: band left in the stem, dB under the voice (more negative = cleaner), above what chance gives (left_floor).")
+    log("mask_under, mask_between: band that came through while the voice sings / where it is silent, dB under the voice (more negative = cleaner), from how far the separator turned each point of the mix up or down.")
+    log("left_net, under_net, between, kick, bass, mid, hat: the same by least squares against voice and band, above what chance gives (left_floor); cannot read below about -30.")
     log("gap: everything left where the true voice is silent. lost: voice removed. kept: consonants and breaths that survive (0 = all). art: sound that is neither voice nor band.")
-    log(f"{'chain':28s}" + "".join(f"{c.replace('left_', 'l_').replace('net_', '').replace('breath_', 'br_').replace('under_', 'u_'):>8s}" for c in cols) + "   net90   btw90  x real time")
+    log(f"{'chain':28s}" + "".join(f"{c.replace('left_', 'l_').replace('net_', '').replace('breath_', 'br_').replace('under_', 'u_').replace('mask_', 'm_').replace('between', 'btw'):>8s}" for c in cols) + "    90th   btw90  x real time")
     for _, nm, v, l90, g90, sp in sorted(rows): log(f"{nm:28s}" + "".join(f"{x:8.1f}" for x in v) + f"{l90:8.1f}{g90:8.1f}{sp:8.1f}")
     return rows
 
@@ -423,7 +429,7 @@ class Looker:
         s.low = S[:, (fr > 25) & (fr < 300)].sum(1)
         ph = fr[None, :] / np.maximum(f0, 1)[:, None]; ih = (np.abs(ph - np.round(ph)) > .3) & (fr[None, :] > 150) & (fr[None, :] < 5000)
         s.between = (S * ih).sum(1); s.onh = (S * (~ih & (fr[None, :] > 150) & (fr[None, :] < 5000))).sum(1)                 # between the harmonics, and on them
-        s.tb = tb = 40; s.nb = nb = Tn // tb; s.lk = s.lk0 = s.lkg = s.lkg0 = None
+        s.tb = tb = 40; s.nb = nb = Tn // tb; s.lk = s.lk0 = s.lkg = s.lkg0 = s.ride = None
         # how much of the rest of the track shows up in the stem. Where the voice is absent (between phrases, under its pitch, between its harmonics)
         # the stem should hold nothing that moves in step, wave for wave, with the rest; what does is band. Phases are compared, so a voice that
         # merely sings in time with the band does not count. The gain found there is applied to the whole block to estimate the band under the voice.
@@ -432,18 +438,29 @@ class Looker:
             free = gap[:, None] | (v[:, None] & ((np.abs(ph - np.round(ph)) > .3) | (fr[None, :] < lim[:, None]))); free[:, :3] = False
             e = [3]
             while e[-1] < S.shape[1]: e.append(min(S.shape[1], max(e[-1] + 8, int(e[-1] * 1.3))))
-            ker = np.ones(7); fb = free[:nb * tb]; gb = gap[:nb * tb, None]; Sb = Sc[:nb * tb]
+            ker = np.ones(7); cv = lambda q: np.convolve(q, ker, "same"); fv = (free & v[:, None])[:nb * tb]; gb = gap[:nb * tb, None]; vb = v[:nb * tb, None]; Sb = Sc[:nb * tb]
             def est(Rx):
                 lk = np.zeros(nb); lkg = np.zeros(nb); PRx = np.abs(Rx) ** 2; Xr = (Sb * np.conj(Rx)).real
                 for a_, b_ in zip(e[:-1], e[1:]):
-                    f_ = fb[:, a_:b_]; num = (Xr[:, a_:b_] * f_).reshape(nb, -1).sum(1); den = (PRx[:, a_:b_] * f_).reshape(nb, -1).sum(1); allp = PRx[:, a_:b_].reshape(nb, -1).sum(1)
-                    # the band's gain in the stem, averaged over about 3 s so chance agreement cancels; where little of the band falls outside the voice the gain is pulled to zero, not guessed
-                    h = np.clip(np.convolve(num, ker, "same") / (np.convolve(den, ker, "same") + .1 * np.convolve(allp, ker, "same") + 1e-20), 0, 1)
-                    lk += h ** 2 * allp; lkg += h ** 2 * (PRx[:, a_:b_] * gb).reshape(nb, -1).sum(1)
+                    P = PRx[:, a_:b_]; X = Xr[:, a_:b_]
+                    # while the voice sings: the band's gain in the stem from the points the voice leaves free (between its harmonics, under its pitch), averaged
+                    # over about 3 s so chance agreement cancels; where little of the band falls outside the voice the gain is pulled to zero, not guessed
+                    num = (X * fv[:, a_:b_]).reshape(nb, -1).sum(1); den = (P * fv[:, a_:b_]).reshape(nb, -1).sum(1); allv = (P * vb).reshape(nb, -1).sum(1)
+                    h = np.clip(cv(num) / (cv(den) + .1 * cv(allv) + 1e-20), 0, 1); lk += h ** 2 * allv
+                    # between phrases everything is free
+                    numg = (X * gb).reshape(nb, -1).sum(1); deng = (P * gb).reshape(nb, -1).sum(1); hg = np.clip(cv(numg) / (1.1 * cv(deng) + 1e-20), 0, 1); lkg += hg ** 2 * deng
                 return lk, lkg
             s.lk, s.lkg = est(Rc[:nb * tb])
             # the same measurement against the rest moved in time, where nothing can truly agree: what chance alone gives. Only what stands above it counts
             null = [est(np.roll(Rc[:nb * tb], k, 0)) for k in (-61, -37, -17, 13, 29, 53)]; s.lk0 = np.sort([q[0] for q in null], 0)[-2]; s.lkg0 = np.sort([q[1] for q in null], 0)[-2]
+            # what no comparison can see: band under the voice's own harmonics, where the separator had to open up for the voice. How loud the band is
+            # there is read beside each harmonic (the rest of the track between the harmonics, spread over the harmonic); how far the separator opened
+            # is the stem's share of the mix at that point. Their product, summed, is the band that rode through under the voice.
+            from scipy.ndimage import uniform_filter1d
+            PR = np.abs(Rc) ** 2; ihm = (free & v[:, None]).astype("f4"); hb = v[:, None] & ~free & (fr[None, :] > 60); Bh = np.zeros_like(PR)
+            for wd, rows in ((31, v & (f0 < 300)), (63, v & (f0 >= 300))):
+                if rows.any(): Bh[rows] = uniform_filter1d(PR[rows] * ihm[rows], wd, axis=1) / (uniform_filter1d(ihm[rows], wd, axis=1) + 1e-6)
+            s.ride = (S / (S + PR + 1e-20) * Bh * hb).sum(1)
             s.pr = (np.abs(Rc) ** 2).sum(1)
 
     def measure(s, a=0., b=None):
@@ -454,6 +471,7 @@ class Looker:
             m["sub"] = dB(s.under[sl][v].sum() / (pt[v].sum() + 1e-20)); m["between"] = dB(s.between[sl][v].sum() / (s.onh[sl][v].sum() + 1e-20))
         if gap.sum() > 20: m["gap"] = dB(pt[gap].mean() / act); m["low_gap"] = dB(s.low[sl][gap].mean() / act)
         if s.lk is not None:
+            if v.sum() > 20: m["under"] = dB(s.ride[sl][v].sum() / (pt[v].sum() + 1e-20) + 1e-10)
             tb = s.tb; b0 = i0 // tb; b1 = max(b0 + 1, min(s.nb, -(-i1 // tb))); bl = slice(b0, b1); pv_ = s.pt[b0 * tb:b1 * tb][s.v[b0 * tb:b1 * tb]].sum() + 1e-20
             m["leak"] = dB(max(0., s.lk[bl].sum() - s.lk0[bl].sum()) / pv_ + 1e-9); m["leak_floor"] = dB(s.lk0[bl].sum() / pv_ + 1e-9)
             g = s.gap[b0 * tb:b1 * tb].sum()

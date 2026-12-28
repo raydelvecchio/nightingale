@@ -95,7 +95,8 @@ def viterbi(lp, seq, opt, win=None):
     win: per state (first frame, last frame) it may occupy, or None. Returns for each state (start frame, end frame); skipped states get start == end."""
     T, S = len(lp), len(seq); em = np.full((T, S), -1e9, "f4")
     for j, cl in enumerate(seq):
-        e = lp[:, cl[0]] if len(cl) == 1 else np.logaddexp.reduce(lp[:, list(cl)], axis=1)
+        if isinstance(cl, dict): e = np.max(np.stack([lp[:, c] + pen for c, pen in cl.items()]), axis=0)   # the sound the dictionary gives, or (at a price) another one of its kind
+        else: e = lp[:, cl[0]] if len(cl) == 1 else np.logaddexp.reduce(lp[:, list(cl)], axis=1)
         if win and win[j]: a, b = win[j]; e = e.copy(); e[:max(0, a)] = -1e9; e[max(a + 1, b):] = -1e9
         em[:, j] = e
     D = np.full((T, S), -1e18); bp = np.zeros((T, S), "i2"); D[0, 0] = em[0, 0]
@@ -131,27 +132,42 @@ def say(word):
     return None
 
 
-def align(y, words, path=None, lp=None):
+STOPS = set("P B T D K G".split()); VID = [PID[v] for v in VOWS]; PRICE = -3.  # another vowel than the dictionary's must be about 20 times likelier (per frame) to be taken
+
+
+def lattice(phs, flex=True):
+    """The states for one word's sounds. With flex, what was sung may differ from the dictionary's American pronunciation: a vowel may be heard as another
+    vowel when the sound says so clearly, and a stop at the end of the word may be left out (singin', las' night)."""
+    seq = []; opt = []
+    for k, q in enumerate(phs):
+        if flex and q in VOWS: seq.append({PID[q]: 0., **{v: PRICE for v in VID if v != PID[q]}}); opt.append(False)
+        else: seq.append((PID[q],)); opt.append(bool(flex and k == len(phs) - 1 and q in STOPS and len(phs) > 2))
+    return seq, opt
+
+
+def align(y, words, path=None, lp=None, flex=True):
     """y: mono 44.1 kHz. words: [(text, start s or None, end s or None)]. Returns dict: ph, starts, ends (seconds), word (index per phoneme, -1 for gaps),
-    sure (0-1, mean probability along the path over sung frames), unknown (words the dictionary lacks), or None when no word could be said."""
+    sure (0-1, mean probability along the path over sung frames), unknown (words the dictionary lacks), heard (sounds that were sung differently from
+    the dictionary: [index, dictionary sound, sound heard]), or None when no word could be said."""
     lp = posteriors(y, path) if lp is None else lp; T = len(lp); seq = [(PID["SP"], PID["AP"])]; opt = [True]; wi = [-1]; win = [None]; unknown = []
     for i, (w, a, b) in enumerate(words):
         p = say(w)
         if p is None: unknown.append(w); continue
-        for q in p:
-            seq.append((PID[q],)); opt.append(False); wi.append(i)
-            win.append(None if a is None else (int((a - .7) * FPS), int((b + .7) * FPS)))
+        sq, op = lattice(p, flex); seq += sq; opt += op; wi += [i] * len(sq); win += [None if a is None else (int((a - .7) * FPS), int((b + .7) * FPS))] * len(sq)
         seq.append((PID["SP"], PID["AP"])); opt.append(True); wi.append(-1); win.append(None)
     if len(seq) < 3 or T < len(seq): return None
-    st, score = viterbi(lp, seq, opt, win); ph = []; S = []; E = []; W = []; ps = []
+    st, score = viterbi(lp, seq, opt, win); ph = []; S = []; E = []; W = []; ps = []; heard = []
     for (a, b), cl, w in zip(st, seq, wi):
         if b <= a: continue
-        if len(cl) == 1: nm = PH[cl[0]]
+        if isinstance(cl, dict):
+            best = max(cl, key=lambda c: lp[a:b, c].mean() + cl[c]); dic = next(c for c, pen in cl.items() if pen == 0.); nm = PH[best]
+            if best != dic: heard.append([len(ph), PH[dic], nm])
+            ps.append(np.exp(lp[a:b, best]).mean())
+        elif len(cl) == 1: nm = PH[cl[0]]; ps.append(np.exp(lp[a:b, cl[0]]).mean())
         else: nm = "AP" if lp[a:b, PID["AP"]].mean() > lp[a:b, PID["SP"]].mean() and b - a >= 8 else "SP"
         if ph and ph[-1] == nm and nm in ("SP", "AP") and W[-1] == -1: E[-1] = b / FPS; continue
         ph.append(nm); S.append(a / FPS); E.append(b / FPS); W.append(w)
-        if len(cl) == 1: ps.append(np.exp(lp[a:b, cl[0]]).mean())
-    return dict(ph=ph, starts=[round(float(x), 4) for x in S], ends=[round(float(x), 4) for x in E], word=W, sure=round(float(np.mean(ps)) if ps else 0., 3), unknown=unknown)
+    return dict(ph=ph, starts=[round(float(x), 4) for x in S], ends=[round(float(x), 4) for x in E], word=W, sure=round(float(np.mean(ps)) if ps else 0., 3), unknown=unknown, heard=heard)
 
 
 # ---------------------------------------------------------------- words by speech-to-text
