@@ -230,3 +230,21 @@ The scratch scripts that ran these were lost in a restart; the hooks in `tools/j
 2. Test the outside judges against all ratings (rank agreement, approach held out); wire in the ones that beat +0.41. The best candidates are embeddings (WavLM, MERT) fed to the ears model and SingMOS.
 3. More real singing from other corpora in `models/judge/data/real/CORPUS/SINGER__name.wav`, then `train`.
 4. After every batch of ratings: `train`, `auditions`, and read the forecast line.
+
+<!-- sweep -->
+## Render settings of the own model's current checkpoint (`judge.py sweep`, 2026-12-27 23:09)
+
+Checkpoint: step 5000 of `models/own/ckpt/acoustic.pt`. Line: `hook` of `scores/grid.txt`, one seed. Each setting was moved alone away from the model's default. Best first: ordered by the sum of ranks on words heard, word endings and harmonics over gaps (mud).
+
+| setting | words heard | word endings | pitch | timing | air | low-mid | harmonics over gaps | judge 1-5 | fools 0-100 | rank sum |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `default` | 60% | 2 of 6 | 15 cents, 91% in tune | -65 ms, ±81 ms | -34 | 8 | 35 | 3.2 | 53 | 4.5 |
+| `depth=0.3` | 90% | 2 of 6 | 16 cents, 91% in tune | -42 ms, ±62 ms | -35 | 8 | 33 | 3.0 | 42 | 4.5 |
+| DiffSinger, the same line (the 4-star bar) | 100% | 4 of 6 | 10 cents, 91% in tune | -48 ms, ±64 ms | -27 | 7 | 45 | 3.7 | 85 |  |
+| the last take of the own model the person rated (early-alto-hook-12k-steps: 2 stars) | 73% | 3 of 6 | 6 cents, 100% in tune | -65 ms, ±82 ms | -35 | 7 | 37 | 2.2 | 36 |  |
+
+Best setting: `default` (file `models/judge/sweep/step5000/hook default.wav`). The default is not beaten by any single setting on the three together.
+Against the last take the person rated on this line: words heard 73% to 60% (worse); word endings 3 of 6 to 2 of 6 (worse); mud (harmonics over the gaps) 37 to 35 dB (worse). Does not beat it on all three: not worth their ears yet.
+
+Read it with care: one seed per setting, so a difference of one word or one word ending between two settings is within chance; trust a setting only when it wins by more, or wins again on the next checkpoint. How the columns are measured is under the progress table.
+<!-- /sweep -->

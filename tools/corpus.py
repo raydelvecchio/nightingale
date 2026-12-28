@@ -374,22 +374,30 @@ def look(stem, rest=None, f0=None, n=4096):
         lim = np.minimum(.72 * f0, f0 - 30); under = (fr[None, :] < lim[:, None]) & (fr[None, :] > 25); m["sub"] = dB((S * under)[v].sum() / (pt[v].sum() + 1e-20))
     if gap.sum() > 20:
         m["gap"] = dB(pt[gap].mean() / act); m["low_gap"] = dB(S[gap][:, (fr > 25) & (fr < 300)].sum(1).mean() / act)
-    # how much of the rest shows up in the stem
+    # how much of the rest of the track shows up in the stem. Where the voice is absent (between phrases, under its pitch, between its harmonics)
+    # the stem should hold nothing that moves in step, wave for wave, with the rest; what does is band. Phases are compared, so a voice that
+    # merely sings in time with the band does not count. The gain found there is applied to the whole block to estimate the band under the voice.
     if rest is not None:
-        r = rest.mean(1) if rest.ndim > 1 else rest; R = np.abs(spec(np.pad(np.asarray(r, "f8"), (n // 2, n // 2)), n, HOPC)) ** 2; R = R[:Tn]
+        r = rest.mean(1) if rest.ndim > 1 else rest; Sc = spec(np.pad(s, (n // 2, n // 2)), n, HOPC)[:Tn]; Rc = spec(np.pad(np.asarray(r, "f8"), (n // 2, n // 2)), n, HOPC)[:Tn]
+        PR = np.abs(Rc) ** 2; X = Sc * np.conj(Rc); ph = fr[None, :] / np.maximum(f0, 1)[:, None]
+        free = gap[:, None] | (v[:, None] & ((np.abs(ph - np.round(ph)) > .3) | (fr[None, :] < np.minimum(.72 * f0, f0 - 30)[:, None]))); free[:, :3] = False
         e = [3]
-        while e[-1] < S.shape[1]: e.append(min(S.shape[1], max(e[-1] + 6, int(e[-1] * 1.35))))
-        def share(Ps, Pr, rows, ref):
-            tot = 0.
-            for a, b in zip(e[:-1], e[1:]):
-                x = Pr[rows, a:b].sum(1); y = Ps[rows, a:b].sum(1)
-                if len(x) < 30 or x.var() < 1e-24: continue
-                g = max(0., float(np.cov(x, y)[0, 1] / x.var())); tot += min(g, float(y.mean() / (x.mean() + 1e-20))) * float(ref[:, a:b].sum(1).mean())
-            return tot
-        if gap.sum() > 40: m["leak_gap"] = dB(share(S, R, gap, R[gap]) / act)
-        if v.sum() > 40:
-            ph = fr[None, :] / np.maximum(f0, 1)[:, None]; ih = (np.abs(ph - np.round(ph)) > .3) & (fr[None, :] > 25); m["leak_voiced"] = dB(share(S * ih, R * ih, v, (R * ih)[v]) / act)
-            m["rest_level"] = dB(R[v].sum(1).mean() / act)
+        while e[-1] < S.shape[1]: e.append(min(S.shape[1], max(e[-1] + 8, int(e[-1] * 1.3))))
+        tb = 40; nb = Tn // tb; ker = np.ones(7); fb = free[:nb * tb]; gb = gap[:nb * tb, None]
+        def est(Rx):
+            lk = np.zeros(nb); lkg = np.zeros(nb); PRx = np.abs(Rx) ** 2; Xr = (Sc[:nb * tb] * np.conj(Rx)).real
+            for a_, b_ in zip(e[:-1], e[1:]):
+                f_ = fb[:, a_:b_]; num = (Xr[:, a_:b_] * f_).reshape(nb, -1).sum(1); den = (PRx[:, a_:b_] * f_).reshape(nb, -1).sum(1)
+                h = np.clip(np.convolve(num, ker, "same") / (np.convolve(den, ker, "same") + 1e-20), 0, 1)  # the band's gain in the stem, averaged over about 3 s so chance agreement cancels
+                lk += h ** 2 * PRx[:, a_:b_].reshape(nb, -1).sum(1); lkg += h ** 2 * (PRx[:, a_:b_] * gb).reshape(nb, -1).sum(1)
+            return lk, lkg
+        lk, lkg = est(Rc[:nb * tb])
+        # the same measurement against the rest moved in time, where nothing can truly agree: what chance alone gives. Only what stands above it counts
+        null = [est(np.roll(Rc[:nb * tb], k, 0)) for k in (14, 23, 39)]; lk0 = np.median([q[0] for q in null], 0); lkg0 = np.median([q[1] for q in null], 0)
+        vb = v[:nb * tb].reshape(nb, tb).sum(1) > 0; pv_ = pt[:nb * tb].reshape(nb, tb)[vb].sum() + 1e-20
+        m["leak"] = dB(max(0., lk[vb].sum() - lk0[vb].sum()) / pv_ + 1e-9); m["leak_floor"] = dB(lk0[vb].sum() / pv_)
+        if gap.sum() > 20: m["leak_gap"] = dB(max(0., lkg.sum() - lkg0.sum()) / gap[:nb * tb].sum() / act + 1e-9); m["leak_gap_floor"] = dB(lkg0.sum() / gap[:nb * tb].sum() / act)
+        m["rest_level"] = dB(PR[v].sum(1).mean() / act) if v.sum() else None
     # how the sound rings after a phrase ends
     lv = 10 * np.log10(pt + 1e-20); tails = []
     for a, b in _runs(v):
@@ -407,7 +415,7 @@ def look(stem, rest=None, f0=None, n=4096):
                 if w.max() - w.min() < .12: still[a + i:a + i + 25] = True
             d = np.abs(x[2:] - x[:-2]); big = np.flatnonzero(d > .9); notes += 1 + int((np.abs(np.diff(np.round(x))) > 0).sum() > 0)
             jumps += len([i for i in big if i >= 5 and i + 7 < len(x) and np.ptp(x[i - 5:i]) < .15 and np.ptp(x[i + 2:i + 7]) < .15])
-        m["flat"] = round(float(still[v].mean()), 3); m["jumps"] = round(jumps / max(1., v.sum() / FPS), 3)
+        m["flat"] = round(float(still[v].mean()), 3); m["jumps"] = round(float(jumps / max(1., v.sum() / FPS)), 3)
     return {k: (round(x, 1) if isinstance(x, float) and k not in ("voiced", "gap_share", "flat", "jumps") else x) for k, x in m.items()}
 
 

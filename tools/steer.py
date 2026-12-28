@@ -1,8 +1,21 @@
-"""Steering: makes a sung vocal follow a track, the way a producer places a voice. It works on score text, rendered takes and song files, so it serves every singer (neural.py, own.py).
+"""Steering: makes a sung vocal follow a track, the way a producer places a voice. It works on score text, rendered takes and song files, so it serves every singer (own.py, neural.py).
 steer.py fit SCORE SONG [--out NEW] [--half] [--straight] [--snap] [--range A3-E5]      a copy of the score on the song's tempo, key, swing and groove
 steer.py fit SCORE --bpm N --key "X minor" [--swing N]                                   the same without a song
+steer.py from AUDIO [--dry]                                 any track (wav, aiff, mp3): tempo, every beat and bar line, key, loud and quiet parts; writes the numbers and a score to start from
+steer.py check SCORE [SET] [SOUND] [--song SONG] [--tol 20] [--fast] [--each]           a sung take against its score: where every vowel opens against the beat (ms), every note (cents), the words heard
+steer.py lock SCORE [--engine own|neural] [--tol 10] [--feel late=12|early=8|human=15] [--sound NAME] [--voice V] [--rounds 4]
+                                                            sing, measure, move each syllable's start (its end stays), sing again, until the vowels open on the beat; writes SCORE_lock
+steer.py harmony SCORE SOUND third|fifth|octave|low [--song SONG] [--bar N]             a second voice that follows the key, and the song's chords when a song is given
+steer.py double SCORE SOUND [--wide]                        the same line sung again a few ms and cents apart, to the side (--wide: one each side)
+steer.py adlibs SCORE [SOUND] [--write]                     the gaps of a beat or more between phrases, where an ad-lib fits; --write adds an empty sound to fill in
+steer.py place SCORE SONG [--bar N] [--write NAME] [--short] [--level -11] [--back A,B]  the track, pattern and section lines the song needs; --write saves a copy of the song with them,
+                                                            renders it and measures the voice inside it (--short: only the section the voice is in)
+steer.py click SCORE SET SOUND OUT.wav [--song SONG]        the take with a click on every beat, to hear whether it is on it
+steer.py prove [own|neural] [--voice V] [--bpm 128,140] [--lines 12] [--takes 2]                   test lines sung once: which sounds make a vowel open early or late against the beat, at each tempo
+steer.py learn [--hold SINGER] [--dry]                      teach the timing ruler from hand-marked real singers and test it on songs it never saw (log every run in research/voice/LOG.md)
 A score is never changed: every command writes a new one (to songs/, which stays on this computer) and says where.
-Numbers are printed with their units; a line that starts with ! is something to fix before the person hears it."""
+Numbers are printed with their units; a line that starts with ! is something to fix before the person hears it. (gradual start) marks a vowel after l r w y h, which no ruler times finely.
+One job at a time and two processor threads at most; it waits when the computer is short of memory."""
 import copy, math, os, re, sys
 
 for _k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS", "NUMEXPR_NUM_THREADS"): os.environ.setdefault(_k, "2")  # this tool is light on purpose: it runs beside training
@@ -659,8 +672,267 @@ def adlibs(path, only=None, write=False, out=None, least=1.):
     return out if made else None
 
 
+# ---------------------------------------------------------------- place: the lines a song needs to play the vocal, and proof that it lands
+def spans(G):
+    """[(section name, first bar counted from 1, bars, which section line it is)]."""
+    out = []; b = 1
+    for k, s in enumerate(G["sections"]): out.append((s["name"], b, s["bars"], k)); b += s["bars"]
+    return out
+
+
+def place(path, song_path, bar=None, write=None, level=-11., lead=None, back=None, short=False):
+    """The track, pattern and section lines that make a song play a sung score from a given bar: the lead in front (lead=1 keeps the master from turning it down), the other sounds
+    6 dB under it, each as one hit that plays the whole take. --write NAME saves a copy of the song with them in (--short: only the section the voice is in), renders it and
+    measures where the vowels land in it."""
+    sc = Score(path); G = song(song_path); st = setname(path); S = sc.sounds(); lead = lead or next(iter(S)); bad = 0
+    backs = back.split(",") if back else [n for n in S if n != lead and n.startswith(lead)]
+    def warn(m):
+        nonlocal bad; bad += 1; print(f"! {m}")
+    for n in [lead, *backs]:
+        if n not in S: raise ValueError(f"{rel(path)} has no sound '{n}'. Sounds: {', '.join(S)}")
+        if not os.path.exists(f"{ROOT}/sounds/{st}/{n}-v1-1.wav"): warn(f"sounds/{st}/{n}-v1-1.wav is not there yet: sing {rel(path)} first")
+    if not re.fullmatch(r"\w{1,31}", st): warn(f"the set name '{st}' has signs a song cannot use: name the score with letters, numbers and _ only")
+    if abs(G["bpm"] - sc.bpm) > .01: warn(f"the score is at {num(sc.bpm)} BPM and the song at {num(G['bpm'])}: the voice would drift off the beat. Fit it first: steer.py fit {rel(path)} {rel(song_path)}")
+    if set(scale(G["key"])) != set(scale(sc.key)): warn(f"the score is in {sc.key} and the song in {G['key']}. Fit it first: steer.py fit {rel(path)} {rel(song_path)}")
+    b0, where = home(G, bar); name, first, bars, k = next(x for x in spans(G) if x[1] <= b0 < x[1] + x[2]); off = b0 - first
+    need = max(math.ceil(y["edges"][-1] / 4 - 1e-6) for n in [lead, *backs] for y in sc.syllables(n)); keep = min(bars, off + need + 1) if short else bars
+    if keep * 16 > 1024: raise ValueError(f"section {name} is {bars} bars: a pattern can be 64 bars at most. Place the voice in a shorter section")
+    free = lambda want, have: next(n for n in [want, *[f"{want}{i}" for i in range(2, 99)]] if n not in have); tl = free("sung", G["tracks"]); tb = free("sungb", [*G["tracks"], tl]); pats = {}
+    for n in [lead, *backs]: pats[n] = free(f"v{n}"[:24], [*G["patterns"], *pats.values()])
+    one = lambda n: " ".join(([f".*{off * 16}"] if off else []) + [n] + ([f".*{keep * 16 - off * 16 - 1}"] if keep * 16 - off * 16 - 1 else []))
+    new = [f"track {tl} kit set={st} lead=1 level={num(level)} vary=0 hum=0"] + ([f"track {tb} kit set={st} level={num(level - 6)} vary=0 hum=0"] if backs else []) + [f"pattern {pats[n]} {tl if n == lead else tb} {one(n)}" for n in [lead, *backs]]
+    print(f"{st} in {rel(song_path)}: beat 0 of the score on bar {b0} (bar {off + 1} of {name}); the takes last {need} bar{'s' * (need != 1)}" + (f" and ring {off + need - bars} bar{'s' * (off + need - bars != 1)} into the next section" if off + need > bars else ""))
+    print("\n".join("  " + l for l in new) + f"\n  section {name} {keep}: add  {' '.join(pats.values())}")
+    print("  vary=0 hum=0 matter: a kit track otherwise plays each hit a little faster or slower, and a long take drifts off the beat")
+    if not write: return None
+    out = write if write.endswith(".song") else f"{ROOT}/songs/{write}.song"
+    if os.path.abspath(out) == os.path.abspath(song_path): raise ValueError("that would overwrite the song: give another name")
+    L = open(song_path).read().rstrip("\n").split("\n"); is_ = lambda w: [i for i, l in enumerate(L) if l.split()[:1] == [w]]; si = is_("section")
+    L[si[k]] = " ".join((lambda w: [w[0], w[1], str(keep), *w[3:]])(re.sub(r"(^|\s)#.*", "", L[si[k]]).split())) + " " + " ".join(pats.values())
+    if short:
+        for i in si: L[i] = L[i] if i == si[k] else None
+        L = [(f"{l} (steer test)" if l.split()[:1] == ["title"] else l) for l in L if l is not None]
+    ti = max(i for i, l in enumerate(L) if l.split()[:1] == ["track"]); L[ti + 1:ti + 1] = [l for l in new if l.startswith("track")]; pi = max(i for i, l in enumerate(L) if l.split()[:1] == ["pattern"]); L[pi + 1:pi + 1] = [l for l in new if l.startswith("pattern")]
+    L.insert(0, f"# made by tools/steer.py from {rel(song_path)}: plays {rel(path)} from bar {b0}" + (", cut down to the section the voice is in" if short else ""))
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True); open(out, "w").write("\n".join(L) + "\n"); print(f"wrote   {rel(out)}")
+    if bad: print("not rendered: fix the lines marked ! first"); return out
+    proof(path, out, 1 if short and not off else (off + 1 if short else b0), lead, backs, tl, tb); return out
+
+
+def render(song_file):
+    """Render a song with its stems into build/NAME/, the way ./nightingale does. Returns the folder and what the renderer said."""
+    import subprocess
+    out = f"{ROOT}/build/{setname(song_file)}"
+    for d in ("stems", "live", "vox"): os.makedirs(f"{out}/{d}", exist_ok=True)
+    if not os.path.exists(f"{ROOT}/bin/tt"): raise ValueError("the renderer is not built yet: run ./nightingale render once")
+    if re.search(r"^voice\s", open(song_file).read(), re.M):
+        v = subprocess.run([f"{ROOT}/.venv/bin/python", "tools/voice.py", "vox", song_file, f"{out}/vox"], cwd=ROOT, capture_output=True, text=True)
+        if v.returncode: raise ValueError(v.stderr.strip())
+    room(); r = subprocess.run(["nice", "-n", "10", "bin/tt", rel(song_file), rel(out), rel(out) + "/vox", "--stems"], cwd=ROOT, capture_output=True, text=True)
+    if r.returncode: raise ValueError(f"the song did not render: {r.stderr.strip()}")
+    return out, r.stdout.strip()
+
+
+def hits(x, sr, when, reach=.04):
+    """Where a drum really hits near each expected time: the moment its sound first reaches a fifth of its peak. Seconds late (+) or early (-), nan where there is no hit."""
+    import numpy as np
+    m = np.abs(x.mean(1) if x.ndim > 1 else x); out = []
+    for t in when:
+        a = int((t - reach) * sr); w = m[max(a, 0):int((t + reach) * sr)]
+        if len(w) < 8 or w.max() < .02 * m.max(): out.append(np.nan); continue
+        out.append((max(a, 0) + int(np.argmax(w >= .2 * w.max()))) / sr - t)
+    return np.array(out)
+
+
+def attacks(y, sr, when, reach=.04):
+    """Where the sharpest attack near each expected time is, in any audio: the moment the sound grows most over 6 ms. Seconds late (+) or early (-), nan where nothing rises."""
+    import numpy as np
+    h = max(1, int(.0015 * sr)); d = np.diff(y, prepend=y[:1]); n = len(d) // h; e = np.log(np.square(d[:n * h]).reshape(n, h).mean(1) + 1e-9); c = np.cumsum(np.r_[0, e]); w = 4
+    r = np.full(n, -9.); r[w:n - w] = (c[2 * w:n] - c[w:n - w]) / w - (c[w:n - w] - c[:n - 2 * w]) / w; out = []
+    for t in when:
+        a = int((t - reach) * sr / h); z = int((t + reach) * sr / h)
+        if a < w or z > n - w or r[a:z].max() < 1.: out.append(np.nan); continue
+        out.append((a + int(np.argmax(r[a:z]))) * h / sr - t)
+    return np.array(out)
+
+
+def proof(path, song_file, bar, lead, backs, tl, tb):
+    """Render the song and measure, on the stems, where the voice's vowels and the song's kick land against the beat the song file describes."""
+    import numpy as np, soundfile as sf
+    sc = Score(path); G = song(song_file); out, said = render(song_file); t0 = steptime(16 * (bar - 1), G["bpm"], G["swing"], G["groove"]); b = 60 / G["bpm"]
+    print(f"rendered {rel(out)}/mix.wav" + (f"\n  {said}" if said else ""))
+    ev = [l.split("\t") for l in open(f"{out}/events.tsv")] if os.path.exists(f"{out}/events.tsv") else []; mine = [float(e[1]) for e in ev if e[0] == tl and e[4].strip() == lead]
+    if mine: print(f"  the renderer starts '{lead}' at step {num(mine[0])} = {mine[0] * 15 / G['bpm']:.4f} s; this tool expected {t0:.4f} s ({(mine[0] * 15 / G['bpm'] - t0) * 1000:+.2f} ms)")
+    kick = next((n for n, t in G["tracks"].items() if t["kind"] == "kick" or n == "kick" or "kick" in t["opts"].get("set", "")), None)
+    if kick and os.path.exists(f"{out}/stems/{kick}.wav"):
+        x, sr = sf.read(f"{out}/stems/{kick}.wav", dtype="float32"); n = int(len(x) / sr / b); d = hits(x, sr, [steptime(4 * i, G["bpm"], G["swing"], G["groove"]) for i in range(n)]) * 1000; d = d[np.isfinite(d)]
+        if len(d): print(f"  beat    the song's own kick ({len(d)} hits) lands {d.mean():+.1f} ms from the beat this tool computes, spread {d.std():.1f} ms: the ruler agrees with the song")
+    for n, t in [(lead, tl)] + [(x, tb) for x in backs[:1]]:
+        f = f"{out}/stems/{t}.wav"
+        if not os.path.exists(f): continue
+        rows = measure(sc, n, f, at=t0) if n == lead or len(backs) == 1 else None
+        if rows:
+            tm = timing(rows); print(f"  {'voice' if n == lead else 'second'}   in the song, {n}: {told(tm)}")
+            for r in rows:
+                if r["ok"] and abs(r["ms"]) > (30 if r["soft"] else 20): print(f"! in the song '{r['word']}' opens {abs(r['ms']):.0f} ms {'late' if r['ms'] > 0 else 'early'}")
+    x, sr = sf.read(f"{out}/stems/{tl}.wav", dtype="float32"); v = x.mean(1); a = int(t0 * sr); z = min(len(v), a + int(max(y["edges"][-1] for y in sc.syllables(lead)) * b * sr)); rest = 0
+    for n in G["tracks"]:
+        if n not in (tl, tb) and os.path.exists(f"{out}/stems/{n}.wav"): rest = rest + sf.read(f"{out}/stems/{n}.wav", dtype="float32")[0].mean(1)[a:z]
+    db = lambda q: 10 * math.log10(float(np.mean(np.square(q))) + 1e-12)
+    if isinstance(rest, np.ndarray) and z > a: print(f"  level   while it sings, the lead is {db(v[a:z]) - db(rest):+.1f} dB against everything else in the song")
+    return out
+
+
+# ---------------------------------------------------------------- click: a take with a click on every beat, for the person's ears
+def click(path, st, sound, out, song_path=None):
+    """The take with a short click on every beat of its score (higher on the first beat of each bar), so a person can hear whether the voice is on it."""
+    import numpy as np, soundfile as sf
+    sc = Score(path); x, sr = sf.read(f"{ROOT}/sounds/{st}/{sound}-v1-1.wav", dtype="float32", always_2d=True); G = song(song_path) if song_path else dict(bpm=sc.bpm, swing=50., groove=[0.] * 16); pk = float(np.abs(x).max()) or 1.
+    t = np.arange(int(.02 * sr)) / sr; y = x.copy()
+    for k in range(int(len(x) / sr / (60 / sc.bpm)) + 1):
+        a = int(steptime(4 * k, G["bpm"], G["swing"], G["groove"]) * sr); c = (np.sin(2 * np.pi * (2000 if k % 4 == 0 else 1200) * t) * np.exp(-t / .004) * pk * .5).astype("f4")[:max(0, len(y) - a)]; y[a:a + len(c)] += c[:, None]
+    y *= min(1., .97 / float(np.abs(y).max())); os.makedirs(os.path.dirname(os.path.abspath(out)) or ".", exist_ok=True); sf.write(out, y, sr, subtype="PCM_24"); print(f"wrote   {out}: {st}/{sound} with a click on every beat at {num(sc.bpm)} BPM")
+
+
+# ---------------------------------------------------------------- from: what a vocal needs to know about any audio track
+PROFILE = dict(major=[6.6, 2.0, 3.5, 2.3, 4.6, 4.0, 2.5, 5.2, 2.4, 3.7, 2.3, 3.4], minor=[6.5, 2.7, 3.5, 5.4, 2.6, 3.5, 2.5, 5.2, 4.0, 2.7, 4.3, 3.2])  # how much each note of the scale is heard in a key, in dance music (Sha'ath, KeyFinder)
+
+
+def track(path, out=None, write=True):
+    """Tempo, beats, bar lines, key and loud parts of any audio file, kept as numbers (JSON) with a score header to start a vocal from. Returns the numbers."""
+    import numpy as np, json, warnings
+    warnings.filterwarnings("ignore"); import librosa
+    y, sr = librosa.load(path, sr=22050, mono=True); dur = len(y) / sr; hop = 128; fps = sr / hop
+    S = np.abs(librosa.stft(y, n_fft=1024, hop_length=hop)); mel = librosa.feature.melspectrogram(S=S ** 2, sr=sr, n_mels=40); o = np.maximum(0, np.diff(np.log1p(100 * mel), axis=1, prepend=0)).sum(0); o[:4] = 0; o -= o.mean(); del mel
+    # ---- tempo: the beat length whose multiples the hits line up on
+    n = len(o); ac = np.fft.irfft(np.abs(np.fft.rfft(o, 2 * n)) ** 2)[:int(4.2 * fps)]; lags = np.arange(int(60 / 185 * fps), int(60 / 78 * fps)); P0 = lags[np.argmax([ac[l] + .5 * ac[2 * l] + .25 * ac[4 * l] for l in lags])]
+    def fold(P, bins=48):
+        h = np.bincount((np.arange(n) % P / P * bins).astype(int), weights=np.maximum(o, 0), minlength=bins); return h
+    Ps = np.linspace(P0 * .97, P0 * 1.03, 481); sc_ = [fold(P).max() for P in Ps]; P = Ps[int(np.argmax(sc_))]; h = fold(P); ph = (np.argmax(h) + .5) / 48 * P
+    # ---- exact beats: find the real attack near every beat, then draw one straight line through them
+    k = np.arange(int((n - ph) / P)); guess = (ph + k * P) / fps; T, t0 = P / fps, ph / fps; res = np.zeros(len(k)); ok = np.zeros(len(k), bool)
+    for reach in (.05, .03):
+        d = attacks(y, sr, guess, reach); ok = np.isfinite(d)
+        for _ in range(4):
+            if ok.sum() < 8: break
+            T, t0 = np.polyfit(k[ok], (guess + d)[ok], 1); res = guess + d - (t0 + k * T); ok = np.isfinite(d) & (np.abs(res) < max(.008, 2.5 * np.nanstd(res[ok])))
+        if ok.sum() < 8: T, t0 = P / fps, ph / fps; res = np.zeros(len(k)); break
+        guess = t0 + k * T
+    bpm = 60 / T; t0 = (t0 + .02) % T - .02; beats = np.maximum(0, t0 + T * np.arange(int((dur - t0) / T) + 1)); half = len(k) // 2; drift = 0.
+    if ok[:half].sum() > 8 and ok[half:].sum() > 8: drift = abs(np.polyfit(k[:half][ok[:half]], (guess + d)[:half][ok[:half]], 1)[0] / np.polyfit(k[half:][ok[half:]], (guess + d)[half:][ok[half:]], 1)[0] - 1)
+    # ---- key: which notes sound most, against how keys are heard; the bass names the home note
+    del S; B = np.abs(librosa.stft(y, n_fft=8192, hop_length=2048)); f = librosa.fft_frequencies(sr=sr, n_fft=8192); fps4 = sr / 2048  # long windows: only they tell neighbouring notes apart in the bass
+    tune = float(librosa.estimate_tuning(S=B, sr=sr, n_fft=8192)); C = librosa.feature.chroma_stft(S=B ** 2, sr=sr, n_fft=8192, tuning=tune); lowS = B[(f > 35) & (f < 180)]; del B
+    y8 = librosa.resample(y, orig_sr=sr, target_sr=2756); Sb = np.abs(librosa.stft(y8, n_fft=2048, hop_length=512)) ** 2; fb = librosa.fft_frequencies(sr=2756, n_fft=2048); pc = np.zeros(12)
+    for i in np.flatnonzero((fb > 36) & (fb < 135)): pc[int(round(12 * np.log2(fb[i] / 440) + 69)) % 12] += Sb[i].sum()
+    cm = C.mean(1); cm = cm / cm.max(); pc = pc / (pc.max() + 1e-12); keys = []
+    for r in range(12):
+        for mode in ("major", "minor"): keys.append((float(np.corrcoef(np.roll(PROFILE[mode], r), cm)[0, 1] + .35 * pc[r]), f"{NAMES[r]} {mode}"))
+    keys.sort(reverse=True); key = keys[0][1]
+    # ---- bars: which beat is the one. Chords and bass change on it, and the big changes of loudness happen on it
+    cb = np.array([C[:, int(a * fps4):max(int(a * fps4) + 1, int(b_ * fps4))].mean(1) for a, b_ in zip(beats, beats[1:])]); lb = np.array([lowS[:, int(a * fps4):max(int(a * fps4) + 1, int(b_ * fps4))].mean(1) for a, b_ in zip(beats, beats[1:])])
+    cos = lambda A: 1 - (A[1:] * A[:-1]).sum(1) / (np.linalg.norm(A[1:], axis=1) * np.linalg.norm(A[:-1], axis=1) + 1e-9); nov = np.r_[0, cos(cb)] + np.r_[0, cos(lb)]
+    e = np.array([10 * np.log10(np.mean(y[int(a * sr):int(b_ * sr)] ** 2) + 1e-10) for a, b_ in zip(beats, beats[1:])]); jump = np.r_[0, np.abs(np.diff(np.convolve(e, np.ones(4) / 4, "same")))]
+    sc4 = np.array([nov[p::4].mean() / (nov.mean() + 1e-9) + jump[p::4].mean() / (jump.mean() + 1e-9) for p in range(4)]); one = int(np.argmax(sc4)); sure = float((np.sort(sc4)[-1] - np.sort(sc4)[-2]) / (np.sort(sc4)[-1] + 1e-9))
+    down = beats[one::4]; bar = 4 * T
+    # ---- loud and quiet parts, bar by bar
+    eb = np.array([10 * np.log10(np.mean(y[int(a * sr):int(min(dur, a + bar) * sr)] ** 2) + 1e-10) for a in down if a + bar * .5 < dur]); top = np.percentile(eb, 90) if len(eb) else 0; parts = []
+    for kind, mask in (("loud", eb > top - 3), ("quiet", eb < top - 9)):
+        i = 0
+        while i < len(eb):
+            j = i
+            while j < len(eb) and mask[j]: j += 1
+            if j - i >= 4: parts.append(dict(kind=kind, bars=[i + 1, j], seconds=[round(float(down[i]), 2), round(float(down[i] + (j - i) * bar), 2)], db=round(float(eb[i:j].mean() - top), 1)))
+            i = max(j, i + 1)
+    parts.sort(key=lambda p: p["bars"][0]); nm = re.sub(r"[^A-Za-z0-9]+", "_", setname(path)).strip("_")
+    J = dict(file=os.path.basename(path), seconds=round(dur, 2), bpm=round(float(bpm), 3), beat_seconds=round(float(T), 6), first_beat=round(float(beats[0]), 4), first_bar=round(float(down[0]), 4), bars=len(eb), key=key, key_other=[k for _, k in keys[1:3]], key_margin=round(keys[0][0] - keys[1][0], 3),
+             beat_scatter_ms=round(float(np.nanstd(res[ok]) * 1000), 1) if ok.sum() > 8 else None, tempo_drift=round(float(drift), 5), bar_sure=round(sure, 2), parts=parts, beats=[round(float(b_), 4) for b_ in beats], downbeats=[round(float(b_), 4) for b_ in down])
+    mmss = lambda s: f"{int(s // 60)}:{int(s % 60):02d}"
+    print(f"{os.path.basename(path)}: {mmss(dur)} long\n  tempo   {bpm:.2f} BPM" + (f"; its hits sit within {J['beat_scatter_ms']:.1f} ms of a steady beat" if J["beat_scatter_ms"] is not None else "") + f"; the first beat is {beats[0]:.3f} s in")
+    if drift > .002: print(f"! the tempo wanders by {drift * 100:.1f}% between the two halves: one tempo will not fit the whole track")
+    print(f"  key     {key} (next guesses: {', '.join(J['key_other'])})")
+    if J["key_margin"] < .05: print(f"! the key is a close call between {key} and {J['key_other'][0]}: check by ear before writing a tune")
+    print(f"  bars    bar 1 starts {down[0]:.3f} s in; a bar lasts {bar:.3f} s; {len(eb)} bars" + ("" if sure > .1 else "\n! which beat starts the bar is a close call: if a vocal sounds a beat off, shift it by one beat"))
+    for p in parts: print(f"  {p['kind']:<7} bars {p['bars'][0]} to {p['bars'][1]} ({mmss(p['seconds'][0])} to {mmss(p['seconds'][1])})" + (f", {-p['db']:.0f} dB under the loud parts" if p["kind"] == "quiet" else ""))
+    head = [f"# a vocal for {os.path.basename(path)}: {bpm:.2f} BPM, {key}; measured by tools/steer.py", f"# bar 1 starts {down[0]:.3f} s into the track and a bar lasts {bar:.3f} s. Beat 0 of each sound is the start of the bar it is placed on",
+            *[f"# {p['kind']} part: bars {p['bars'][0]} to {p['bars'][1]}" for p in parts], f"bpm {num(round(float(bpm), 2))}", f"key {key}", "sound hook", "take body=ana", "# @4 word:NOTE:BEATS word:NOTE:BEATS ...   (starts on beat 4, so the take begins one bar before the singing)"]
+    if write:
+        jf = out or f"{ROOT}/songs/{nm}.track.json"; os.makedirs(os.path.dirname(os.path.abspath(jf)), exist_ok=True); json.dump(J, open(jf, "w")); sf_ = jf.replace(".track.json", "").replace(".json", "") + "_vocal.txt"
+        if not os.path.exists(sf_): open(sf_, "w").write("\n".join(head) + "\n")
+        print(f"wrote   {rel(jf)} (every beat and bar line) and {rel(sf_)} (a score to start from)")
+    return J
+
+
+# ---------------------------------------------------------------- prove: the ear against what a singer was told
+LINES = ["hold:A4:1 me:G4:0.5 close:E4:1.5 to/night:G4/A4:0.5/2.5 _:2 don't:C5:1 let:B4:0.5 go:A4:1.5 till:G4:0.5 the:G4:0.5 light:E4:2.5",
+         "life:E4:1 is:D4:0.5 but:C4:0.5 a:B3:0.5 dream:A3:1.5 _:1 when:A3:0.5 you:C4:0.5 wake:E4:1 up:D4:0.5 _:0.5 ev/er/y:C4/D4/D4:0.5/0.25/0.25 morn/ing:E4/A3:0.5/1.5",
+         "run:A3:0.5 a/way:C4/E4:0.5/1 with:D4:0.5 me:C4:1.5 _:1 say:E4:0.5 my:D4:0.5 name:C4:1 real:A3:0.5 slow:G3:2",
+         "ba/by:A4/G4:0.5/0.5 say:E4:1 you:G4:0.5 feel:A4:0.5 the:G4:0.5 same:E4:1.5 _:1 give:C4:0.5 me:D4:0.5 one:E4:1 more:G4:0.5 chance:A4:2",
+         "sha/dows:E4/D4:0.5/0.5 fall:C4:1 and:D4:0.5 voi/ces:E4/G4:0.5/0.5 call:A4:1.5 _:1 pull:A4:0.5 me:G4:0.5 through:E4:1 the:D4:0.5 night:C4:2",
+         "just:A3:0.5 hold:C4:1 on:D4:1.5 _:1 we're:E4:0.5 com/ing:G4/E4:0.5/0.5 home:D4:2.5 _:0.5 take:C4:0.5 the:B3:0.5 long:A3:1 way:C4:1 down:A3:2",
+         "pic/ture:E4/D4:0.5/0.5 per/fect:C4/D4:0.5/0.5 days:E4:1.5 _:1 think:G4:0.5 of:E4:0.5 me:D4:1 and:C4:0.5 nev/er:D4/E4:0.5/0.5 change:A3:2",
+         "danc/ing:A4/G4:0.5/0.5 in:E4:0.5 the:D4:0.5 kitch/en:E4/G4:0.5/0.5 light:A4:1.5 _:1 no/bod/y:G4/E4/D4:0.5/0.5/0.5 knows:C4:1 but:D4:0.5 you:E4:2",
+         "zeal/ous:C4/D4:0.5/0.5 pas/sion:E4/D4:0.5/0.5 burns:C4:1.5 _:1 ver/y:A3/C4:0.5/0.5 shal/low:D4/E4:0.5/0.5 breath/ing:G4/E4:0.5/0.5 now:D4:2",
+         "keep:A3:0.5 the:C4:0.5 flame:D4:1 go/ing:E4/D4:0.5/0.5 strong:C4:1.5 _:1 touch:E4:0.5 the:D4:0.5 sky:C4:1 to/geth/er:D4/E4/D4:0.5/0.5/0.5 child:A3:2",
+         "voic/es:E4/D4:0.5/0.5 jump:C4:0.5 and:D4:0.5 shout:E4:1 a/bove:G4/A4:0.5/1.5 _:1 thou/sand:A4/G4:0.5/0.5 riv/ers:E4/D4:0.5/0.5 join:C4:1 the:D4:0.5 sea:E4:2",
+         "give:A3:0.5 it:C4:0.5 back:D4:1 to:C4:0.5 me:A3:1.5 _:1 I:C4:0.5 can:D4:0.5 feel:E4:1 your:D4:0.5 heart/beat:C4/D4:0.5/0.5 near:A3:2"]
+ASK = dict(own="""import sys, json
+sys.path.insert(0, "tools"); import own, soundfile as sf
+J = json.load(open(sys.argv[1])); out = []
+for k, (bpm, text) in enumerate(J["lines"]):
+    syl = own.phrase(text, bpm); x, lead = own.perform(syl, dict(own.voice(J["voice"] or "ana")), k + 1); tl = own.timeline([dict(s) for s in syl], own._durs(), .45)
+    sf.write(f"{J['dir']}/{k}.wav", own.polish(x), own.SR); out.append(dict(names=[p for a, z, p, i, m in tl["seq"]], start=[float(a) + lead for a, z, p, i, m in tl["seq"]]))
+json.dump(out, open(f"{J['dir']}/fed.json", "w"))""", neural="""import sys, json, onnxruntime as o
+S = o.SessionOptions
+def f():
+    s = S(); s.intra_op_num_threads = 2; s.inter_op_num_threads = 1; return s
+o.SessionOptions = f; sys.path.insert(0, "tools"); import neural, numpy as np, soundfile as sf
+J = json.load(open(sys.argv[1])); out = []
+for k, (bpm, text) in enumerate(J["lines"]):
+    syl = neural.phrase(text, bpm); x, lead = neural.perform(syl, J["voice"] or neural.cast("ana")[0], seed=k + 1, tight=0); P = neural.perform.last
+    sf.write(f"{J['dir']}/{k}.wav", neural.polish(x), neural.SR); out.append(dict(names=list(P["names"]), start=[float(v) for v in np.r_[0, np.cumsum(P["dur"])[:-1]] * P["hop"]]))
+json.dump(out, open(f"{J['dir']}/fed.json", "w"))""")
+
+
+def prove(engine="own", voice=None, bpms=(128, 140), octave=0, lines=None, takes=1):
+    """Test lines are sung once, as the singer times them, and the start of every vowel as the ear hears it is set against the boundary the singer was given, which is the written beat.
+    The ear's own error is known from real singers (`steer.py learn`), so what is left is the singer: which sounds make a vowel open early or late, at each tempo."""
+    import numpy as np, soundfile as sf, json, subprocess, tempfile, shutil
+    if engine not in ASK: raise ValueError("singers: own, neural")
+    py = f"{ROOT}/models/own/.venv/bin/python" if engine == "own" else f"{ROOT}/.venv/bin/python"; d = tempfile.mkdtemp(prefix="steer"); W = ear(); rows = []
+    try:
+        L = [(b, " ".join(t if t.startswith("_") else ":".join([t.split(":")[0], "/".join("~".join(note(midi(n) + 12 * int(octave)) for n in s.split("~")) for s in t.split(":")[1].split("/")), t.split(":")[2]]) for t in x.split())) for b in bpms for x in LINES[:lines] for _ in range(takes)]
+        json.dump(dict(lines=L, dir=d, voice=voice), open(f"{d}/job.json", "w")); room()
+        r = subprocess.run(["nice", "-n", "10", py, "-c", ASK[engine], f"{d}/job.json"], cwd=ROOT, capture_output=True, text=True, env=dict(os.environ, HF_HUB_OFFLINE="1"))
+        if r.returncode or not os.path.exists(f"{d}/fed.json"): raise ValueError(f"{engine} could not sing the test lines: {((r.stderr or r.stdout).strip().splitlines() or ['no message'])[-1]}")
+        for k, ((bpm, _), F) in enumerate(zip(L, json.load(open(f"{d}/fed.json")))):
+            x, sr = sf.read(f"{d}/{k}.wav", dtype="float32"); H = hear(picture(x, sr)); nm = F["names"]; st = F["start"]; v = [i for i, p in enumerate(nm) if p in VOWELS and not (i and nm[i - 1] == p)]
+            gaps = [{KIND[p] for p in nm[(v[j - 1] + 1 if j else 0):i] if p not in VOWELS} for j, i in enumerate(v)] + [{KIND[p] for p in nm[v[-1] + 1:] if p not in VOWELS}]; got, sure = onsets(H, [st[i] for i in v], gaps)
+            for j, (i, g, s) in enumerate(zip(v, got, sure)):
+                c = nm[i - 1] if i and nm[i - 1] not in VOWELS else None
+                if c is None and j: continue
+                rows.append(dict(bpm=bpm, before=c or "SP", ms=(g - st[i]) * 1000 - float(W["bias"][KIND[c or "SP"]]), ok=bool(np.isfinite(g) and s >= .67), soft=c in ("L", "R", "W", "Y", "HH"), fed=(st[i] - st[i - 1]) * 1000 if i else 0))
+    finally: shutil.rmtree(d, ignore_errors=True)
+    tell = lambda e: f"{np.mean(e):+5.0f} ms on average, spread {np.std(e):3.0f} ms, mean miss {np.mean(np.abs(e)):3.0f} ms, worst {max(e, key=abs):+4.0f} ms ({len(e)})"
+    print(f"{engine}{' as ' + voice if voice else ''}: {len(L)} test lines; where each vowel opens against the beat it was written on (+ late, - early)")
+    for b in bpms:
+        R = [r for r in rows if r["bpm"] == b]; ok = [r for r in R if r["ok"]]
+        if not ok: print(f"! at {b} BPM no vowel start was clear enough to time"); continue
+        print(f"  {b} BPM  all vowels: {tell([r['ms'] for r in ok])}; {len(R) - len(ok)} of {len(R)} too unclear to time")
+        for name, pick in (("sharp starts (after p t k b d g, s f, m n ...)", lambda r: not r["soft"]), ("gradual starts (after l r w y h)", lambda r: r["soft"])):
+            e = [r["ms"] for r in ok if pick(r)]
+            if e: print(f"    {name}: {tell(e)}")
+        by = {}
+        for r in ok: by.setdefault(r["before"], []).append(r)
+        print("    by the sound before the vowel (average, spread, how many, how long that sound was sung):")
+        for c, q in sorted(by.items(), key=lambda kv: -abs(np.mean([r["ms"] for r in kv[1]]))):
+            e = [r["ms"] for r in q]; se = np.std(e) / max(1, len(e) - 1) ** .5; real = len(e) >= 4 and abs(np.mean(e)) > max(10, 2.5 * se)
+            print(f"    {'!' if real else ' '} {'silence' if c in ('SP', 'AP') else c:<8}{np.mean(e):+5.0f} ms  ±{np.std(e):3.0f}  ({len(e):2d})  {np.mean([r['fed'] for r in q]):4.0f} ms long" + ("   consistently " + ("late" if np.mean(e) > 0 else "early") if real else ""))
+    return rows
+
+
 # ---------------------------------------------------------------- command line
-VALUED = ("--out", "--bpm", "--key", "--swing", "--range", "--song", "--tol", "--engine", "--feel", "--sound", "--bar", "--voice", "--write", "--seed", "--level", "--rounds", "--hold")
+VALUED = ("--out", "--bpm", "--key", "--swing", "--range", "--song", "--tol", "--engine", "--feel", "--sound", "--bar", "--voice", "--write", "--seed", "--level", "--rounds", "--hold", "--back", "--oct", "--lines", "--takes")
 
 
 def args(a):
@@ -694,6 +966,10 @@ def main(a):
     elif c == "harmony" and len(pos) >= 3: harmony(find(pos[0]), pos[1], pos[2], find(o["song"], ("songs", "starters")) if o.get("song") else None, o.get("bar"), o.get("out"))
     elif c == "double" and len(pos) >= 2: double(find(pos[0]), pos[1], bool(o.get("wide")), o.get("out"), o.get("seed"))
     elif c == "adlibs" and pos: adlibs(find(pos[0]), pos[1] if len(pos) > 1 else None, bool(o.get("write")), o.get("out"))
+    elif c == "place" and len(pos) >= 2: place(find(pos[0]), find(pos[1], ("songs", "starters")), o.get("bar"), o.get("write"), float(o.get("level", -11)), o.get("sound"), o.get("back"), bool(o.get("short")))
+    elif c == "from" and pos: track(pos[0] if os.path.exists(pos[0]) else f"{ROOT}/{pos[0]}", o.get("out"), not o.get("dry"))
+    elif c == "click" and len(pos) >= 4: click(find(pos[0]), pos[1], pos[2], pos[3], find(o["song"], ("songs", "starters")) if o.get("song") else None)
+    elif c == "prove": prove(pos[0] if pos else "own", o.get("voice"), tuple(int(b) for b in o.get("bpm", "128,140").split(",")), int(o.get("oct", 0)), int(o["lines"]) if o.get("lines") else None, int(o.get("takes", 1)))
     elif c == "learn": learn(hold=o.get("hold"), save=not o.get("dry"))
     else: print(__doc__)
 

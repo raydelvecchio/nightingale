@@ -86,6 +86,6 @@ Every DiffSinger take with azure, leona, tiger or canary: 4, including the grid 
 - progress: `TEMPORARY/own/data/teacher/progress.json` (target, written, hours, clips per voice, words understood, clips per hour, last clip, `running`), log beside it in `make.log`
 - stop: `pkill -f "teach.py make"` (safe at any moment)
 - resume, or raise the target: `nohup nice -n 10 .venv/bin/python tools/teach.py make 3000 >> TEMPORARY/own/data/teacher/make.log 2>&1 &`
-- record: `data-record/teacher.jsonl`, one line per clip (voice, score line, tempo, key, seed, settings, seconds, date): enough for `teach.py again` to sing the same set after the data is deleted
+- record: `data-record/teacher.jsonl`, one line per clip (voice, score line, tempo, key, seed, settings, seconds, date): enough for `teach.py again` to sing the same set after the data is deleted (tried on one clip: same sounds, durations and notes, audio within -42 dB of the first)
 - when a run ends it adds its own line to `research/voice/LOG.md` (clips, hours, voices, words understood)
 - run `python tools/own.py prep` (or its loop) to analyse new clips; teach.py does not start it

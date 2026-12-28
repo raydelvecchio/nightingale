@@ -2,9 +2,9 @@
 # the first word falls on beat 4, so each file starts one bar before the singing: play it one bar early
 bpm 140
 # which neural voice sings each body, and how
-# neural ana = chiaki
-# neural wisp = chiaki breath=5 tension=-0.4 energy=-2
-# neural belt = chiaki tension=0.5 energy=3
+# neural ana = azure
+# neural wisp = azure breath=5 tension=-0.4 energy=-2
+# neural belt = azure tension=0.5 energy=3
 # neural leo = tiger
 key C minor
 sound hook

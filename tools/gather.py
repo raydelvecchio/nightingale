@@ -1,0 +1,1110 @@
+#!/usr/bin/env python3
+"""gather.py: fetch sung house and dance vocals that sites offer as downloads, and keep the record.
+
+    python3 tools/gather.py status            what is recorded, what is on disk, is a job running
+    python3 tools/gather.py all               every source in priority order (the one background job)
+    python3 tools/gather.py ccmixter          one source; safe to run again, skips what the record holds
+    python3 tools/gather.py queue             rewrite data-record/queue.jsonl (order for the data agent)
+    python3 tools/gather.py plan              the order `all` uses
+    python3 tools/gather.py setup             make models/gather/.venv (only SoundCloud needs it)
+
+Options: --limit N (stop after N new files), --dry (list what would be fetched), --retry (try failed files again).
+
+Run in the background, low priority, as one job:
+
+    nohup nice -n 10 python3 tools/gather.py all > data-record/gather.out 2>&1 &
+
+Stop it: `touch data-record/STOP` (it finishes the files in flight and exits) or kill the process;
+half-fetched files are kept as `.part` and continued on the next run.
+
+Where things go
+    TEMPORARY/web/SOURCE/...      the audio (deleted when training ends)
+    data-record/SOURCE.jsonl      one line per file: where it came from, licence, tags, size, length, sha1
+    data-record/queue.jsonl       the files in the order the data agent should take them
+    data-record/progress.json     what the running job is doing
+    data-record/failed.jsonl      what could not be fetched, and why
+    data-record/cache/            listings fetched from the sources (no audio)
+
+Rules built in: only files a site offers as a download; no stream recording, no logins; at most
+3 connections from the job (one is left for looking around), a pause between requests, back off on
+errors; stop when TEMPORARY/web reaches 120 GB; archives are unpacked into their own folder and only
+audio and text are kept; nothing downloaded is ever run.
+"""
+import base64
+import hashlib
+import html
+import http.client
+import io
+import json
+import os
+import re
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+import zlib
+from queue import Queue
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TEMP = os.path.join(ROOT, 'TEMPORARY', 'web')
+REC = os.path.join(ROOT, 'data-record')
+CACHE = os.path.join(REC, 'cache')
+VENV = os.path.join(ROOT, 'models', 'gather', '.venv')
+UA = 'nightingale-gather/0.1 (music research collector)'
+CAP_BYTES = 120 * 10**9          # stop when TEMPORARY/web holds this much
+JOB_CONNECTIONS = 3              # the job's share of the 4 allowed connections
+AUDIO_EXT = {'mp3', 'flac', 'wav', 'ogg', 'oga', 'aif', 'aiff', 'm4a', 'opus', 'wma'}
+LOSSLESS = {'flac', 'wav', 'aif', 'aiff'}
+TEXT_EXT = {'txt', 'md', 'lrc', 'rtf'}
+PLAN = ['ccmixter', 'stems', 'jamendo', 'archive', 'fma', 'soundcloud', 'packs']
+
+STOP = threading.Event()
+
+
+class Permanent(Exception):
+    """The file cannot be had (missing, refused): do not retry."""
+
+
+class SourceDown(Exception):
+    """The source keeps failing: stop this source, keep the job."""
+
+
+def now():
+    return time.strftime('%Y-%m-%dT%H:%M:%S')
+
+
+_log_lock = threading.Lock()
+
+
+def log(*a):
+    line = time.strftime('%m-%d %H:%M:%S ') + ' '.join(str(x) for x in a)
+    with _log_lock:
+        print(line, flush=True)
+        try:
+            with open(os.path.join(REC, 'gather.log'), 'a') as f:
+                f.write(line + '\n')
+        except OSError:
+            pass
+
+
+def rel(path):
+    return os.path.relpath(path, ROOT)
+
+
+def safe_name(s, keep=150):
+    s = re.sub(r'[^\w.\-+()\[\] ]+', '_', s, flags=re.UNICODE).strip(' .')
+    s = re.sub(r'\s+', '_', s)
+    if len(s) > keep:
+        stem, dot, ext = s.rpartition('.')
+        s = (stem[:keep - len(ext) - 1] + '.' + ext) if dot and len(ext) < 8 else s[:keep]
+    return s or 'file'
+
+
+def ext_of(name):
+    m = re.search(r'\.([A-Za-z0-9]{2,5})$', name.split('?')[0])
+    return m.group(1).lower() if m else ''
+
+
+def fix_url(url):
+    p = urllib.parse.urlsplit(url)
+    path = urllib.parse.quote(urllib.parse.unquote(p.path), safe="/:@!$&'()*+,;=~-._")
+    query = urllib.parse.quote(p.query, safe="=&%+:,;@/!$'()*~-._")
+    return urllib.parse.urlunsplit((p.scheme, p.netloc, path, query, ''))
+
+
+# ---------------------------------------------------------------- network
+
+_global_sem = threading.BoundedSemaphore(JOB_CONNECTIONS)
+HOST_RULES = {                     # host suffix: (connections at once, seconds between request starts)
+    'ccmixter.org': (2, 0.6),
+    'zenodo.org': (2, 0.5),
+    'archive.org': (3, 0.4),
+    'cambridge-mt.com': (2, 0.6),
+    'jamendo.com': (3, 0.4),
+    'freemusicarchive.org': (2, 0.8),
+    'soundcloud.com': (2, 1.0),
+    'sndcdn.com': (2, 0.5),
+}
+
+
+class Host:
+    def __init__(self, name):
+        conc, gap = 2, 0.6
+        for suffix, rule in HOST_RULES.items():
+            if name == suffix or name.endswith('.' + suffix):
+                conc, gap = rule
+        self.name, self.gap = name, gap
+        self.sem = threading.BoundedSemaphore(conc)
+        self.lock = threading.Lock()
+        self.next_start = 0.0
+        self.sleep_until = 0.0
+        self.bad = 0                # failures in a row
+
+    def wait_turn(self):
+        while True:
+            with self.lock:
+                t = time.time()
+                start = max(self.next_start, self.sleep_until)
+                if start <= t:
+                    self.next_start = t + self.gap
+                    return
+            if STOP.wait(min(5.0, start - t)):
+                raise KeyboardInterrupt
+
+    def failed(self, pause):
+        with self.lock:
+            self.bad += 1
+            self.sleep_until = max(self.sleep_until, time.time() + pause)
+            return self.bad
+
+    def worked(self):
+        self.bad = 0
+
+
+_hosts = {}
+_hosts_lock = threading.Lock()
+
+
+def host_for(url):
+    name = urllib.parse.urlsplit(url).netloc.lower()
+    with _hosts_lock:
+        if name not in _hosts:
+            _hosts[name] = Host(name)
+        return _hosts[name]
+
+
+class Slot:
+    """One connection: counted against the job's total and the host's own limit."""
+
+    def __init__(self, url):
+        self.h = host_for(url)
+
+    def __enter__(self):
+        _global_sem.acquire()
+        self.h.sem.acquire()
+        try:
+            self.h.wait_turn()
+        except BaseException:
+            self.h.sem.release()
+            _global_sem.release()
+            raise
+        return self.h
+
+    def __exit__(self, *a):
+        self.h.sem.release()
+        _global_sem.release()
+
+
+def _open(url, headers=None, timeout=60, method=None):
+    h = {'User-Agent': UA, 'Accept': '*/*'}
+    if headers:
+        h.update(headers)
+    return urllib.request.urlopen(urllib.request.Request(fix_url(url), headers=h, method=method), timeout=timeout)
+
+
+NET_ERRORS = (urllib.error.URLError, socket.timeout, ConnectionError, http.client.HTTPException, TimeoutError, OSError)
+RETRY_CODES = {408, 425, 429, 500, 502, 503, 504, 509, 520, 521, 522, 523, 524}
+
+
+def _backoff(host, n, e, what):
+    """Sleep after a failure. Many in a row on one host means the source is down."""
+    retry_after = 0
+    if isinstance(e, urllib.error.HTTPError):
+        try:
+            retry_after = int(e.headers.get('Retry-After') or 0)
+        except (TypeError, ValueError):
+            retry_after = 0
+    pause = max(retry_after, min(300, 8 * 1.7 ** n))
+    row = host.failed(pause)
+    log('  wait %ds (%s, try %d, %d in a row on %s): %s' % (pause, what, n + 1, row, host.name, str(e)[:120]))
+    if row >= 30:
+        raise SourceDown('%s failed %d times in a row' % (host.name, row))
+    if STOP.wait(pause):
+        raise KeyboardInterrupt
+
+
+def fetch(url, headers=None, timeout=90, tries=8, binary=False, empty_ok=False):
+    """A small request (a listing, a page). Returns text, or bytes with binary=True."""
+    n = 0
+    while True:
+        host = host_for(url)
+        try:
+            with Slot(url):
+                with _open(url, headers, timeout) as r:
+                    data = r.read()
+            if not data and not empty_ok:
+                raise http.client.HTTPException('empty answer')
+            host.worked()
+            return data if binary else data.decode('utf-8', 'replace')
+        except urllib.error.HTTPError as e:
+            if e.code not in RETRY_CODES:
+                raise Permanent('HTTP %d' % e.code)
+            err = e
+        except NET_ERRORS as e:
+            err = e
+        n += 1
+        if n >= tries:
+            raise SourceDown('%s: %s' % (url[:80], err))
+        _backoff(host, n - 1, err, 'listing')
+
+
+def download(url, dest, referer=None, max_bytes=None, headers=None, tries=40):
+    """Fetch url to dest through dest.part, continuing a half-fetched file. Returns bytes."""
+    part = dest + '.part'
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    n = 0
+    while True:
+        if STOP.is_set():
+            raise KeyboardInterrupt
+        have = os.path.getsize(part) if os.path.exists(part) else 0
+        h = dict(headers or {})
+        if referer:
+            h['Referer'] = referer
+        if have:
+            h['Range'] = 'bytes=%d-' % have
+        host = host_for(url)
+        try:
+            with Slot(url):
+                with _open(url, h, 60) as r:
+                    if have and r.status != 206:
+                        have = 0
+                    length = r.headers.get('Content-Length')
+                    total = have + int(length) if length else None
+                    if max_bytes and total and total > max_bytes:
+                        raise Permanent('too big: %d bytes' % total)
+                    ctype = (r.headers.get('Content-Type') or '').lower()
+                    with open(part, 'ab' if have else 'wb') as f:
+                        while True:
+                            chunk = r.read(262144)
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                            PROG.add_bytes(len(chunk))
+                            if STOP.is_set():
+                                raise KeyboardInterrupt
+                            if max_bytes and f.tell() > max_bytes:
+                                raise Permanent('too big: over %d bytes' % max_bytes)
+            size = os.path.getsize(part)
+            if total is not None and size != total:
+                raise http.client.IncompleteRead(b'', total - size)
+            if size == 0:
+                raise Permanent('empty file')
+            host.worked()
+            os.replace(part, dest)
+            return size, ctype
+        except Permanent:
+            if os.path.exists(part):
+                os.remove(part)
+            raise
+        except urllib.error.HTTPError as e:
+            if e.code == 416 and have:           # the part is stale or already whole: start over
+                os.remove(part)
+                err = e
+            elif e.code not in RETRY_CODES:
+                if os.path.exists(part):
+                    os.remove(part)
+                raise Permanent('HTTP %d' % e.code)
+            else:
+                err = e
+        except NET_ERRORS as e:
+            err = e
+        n += 1
+        if n >= tries:
+            raise Permanent('gave up after %d tries: %s' % (n, str(err)[:100]))
+        _backoff(host, n - 1, err, os.path.basename(dest)[:40])
+
+
+# ---------------------------------------------------------------- files
+
+def sha1_of(path):
+    h = hashlib.sha1()
+    with open(path, 'rb') as f:
+        for block in iter(lambda: f.read(1 << 20), b''):
+            h.update(block)
+    return h.hexdigest()
+
+
+_probe_lock = threading.Lock()
+FFPROBE = None
+
+
+def probe(path):
+    """Length and format, read with ffprobe (nothing else is analysed)."""
+    global FFPROBE
+    if FFPROBE is None:
+        FFPROBE = next((p for p in ('/opt/homebrew/bin/ffprobe', '/usr/local/bin/ffprobe', '/usr/bin/ffprobe')
+                        if os.path.exists(p)), '') or 'ffprobe'
+    out = {'seconds': None}
+    with _probe_lock:
+        try:
+            r = subprocess.run([FFPROBE, '-v', 'error', '-threads', '1', '-show_entries',
+                                'format=duration,bit_rate,format_name:stream=codec_type,codec_name,sample_rate,channels,bits_per_raw_sample',
+                                '-of', 'json', path], capture_output=True, text=True, timeout=120)
+            j = json.loads(r.stdout or '{}')
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return out
+    fmt = j.get('format') or {}
+    try:
+        out['seconds'] = round(float(fmt.get('duration')), 2)
+    except (TypeError, ValueError):
+        pass
+    for st in j.get('streams') or []:
+        if st.get('codec_type') == 'audio':
+            out['codec'] = st.get('codec_name')
+            out['sample_rate'] = int(st['sample_rate']) if str(st.get('sample_rate', '')).isdigit() else None
+            out['channels'] = st.get('channels')
+            if str(st.get('bits_per_raw_sample', '')).isdigit():
+                out['bits'] = int(st['bits_per_raw_sample'])
+            break
+    if str(fmt.get('bit_rate', '')).isdigit():
+        out['kbps'] = int(fmt['bit_rate']) // 1000
+    return out
+
+
+def tree_bytes(path):
+    total = 0
+    for d, _, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(d, f))
+            except OSError:
+                pass
+    return total
+
+
+class Budget:
+    """Bytes under TEMPORARY/web. Counted again every few minutes, since the data agent deletes tracks."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.at = 0
+        self.bytes = 0
+
+    def used(self):
+        with self.lock:
+            if time.time() - self.at > 300:
+                self.bytes = tree_bytes(TEMP)
+                self.at = time.time()
+            return self.bytes
+
+    def add(self, n):
+        with self.lock:
+            self.bytes += n
+
+    def full(self):
+        return self.used() >= CAP_BYTES
+
+
+BUDGET = Budget()
+
+
+class Record:
+    """data-record/SOURCE.jsonl: appended to, never rewritten."""
+
+    def __init__(self, source):
+        self.source = source
+        self.path = os.path.join(REC, source + '.jsonl')
+        self.lock = threading.Lock()
+        self.keys = set()
+        for r in read_jsonl(self.path):
+            self.keys.add(r.get('key') or r.get('file_url'))
+
+    def has(self, key):
+        return key in self.keys
+
+    def add(self, rec):
+        rec.setdefault('source', self.source)
+        rec.setdefault('fetched', now())
+        with self.lock:
+            with open(self.path, 'a') as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + '\n')
+            self.keys.add(rec.get('key') or rec.get('file_url'))
+
+
+def read_jsonl(path):
+    if not os.path.exists(path):
+        return
+    with open(path, encoding='utf-8') as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                try:
+                    yield json.loads(line)
+                except ValueError:
+                    continue
+
+
+class Failed:
+    def __init__(self):
+        self.path = os.path.join(REC, 'failed.jsonl')
+        self.lock = threading.Lock()
+        self.count = {}
+        for r in read_jsonl(self.path):
+            self.count[r.get('key')] = self.count.get(r.get('key'), 0) + 1
+
+    def add(self, source, key, why):
+        with self.lock:
+            self.count[key] = self.count.get(key, 0) + 1
+            with open(self.path, 'a') as f:
+                f.write(json.dumps({'source': source, 'key': key, 'why': str(why)[:300], 'when': now()}, ensure_ascii=False) + '\n')
+
+
+class Progress:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.d = {'source': None, 'started': now(), 'new_files': 0, 'skipped': 0, 'failed': 0,
+                  'bytes_this_run': 0, 'candidates': None, 'doing': {}, 'note': ''}
+        self.t0 = time.time()
+        self.last_write = 0
+
+    def add_bytes(self, n):
+        with self.lock:
+            self.d['bytes_this_run'] += n
+
+    def set(self, **kw):
+        with self.lock:
+            self.d.update(kw)
+
+    def bump(self, key, n=1):
+        with self.lock:
+            self.d[key] = self.d.get(key, 0) + n
+
+    def doing(self, name, on=True):
+        with self.lock:
+            if on:
+                self.d['doing'][threading.current_thread().name] = name
+            else:
+                self.d['doing'].pop(threading.current_thread().name, None)
+
+    def write(self, force=False):
+        if not force and time.time() - self.last_write < 5:
+            return
+        self.last_write = time.time()
+        with self.lock:
+            d = dict(self.d)
+            d['doing'] = list(d['doing'].values())
+        d['updated'] = now()
+        d['pid'] = os.getpid()
+        el = max(1.0, time.time() - self.t0)
+        d['MB_per_s'] = round(d['bytes_this_run'] / el / 1e6, 2)
+        d['GB_under_TEMPORARY_web'] = round(BUDGET.bytes / 1e9, 2)
+        tmp = os.path.join(REC, 'progress.json.tmp')
+        try:
+            with open(tmp, 'w') as f:
+                json.dump(d, f, indent=1)
+            os.replace(tmp, os.path.join(REC, 'progress.json'))
+        except OSError:
+            pass
+
+
+PROG = Progress()
+
+
+def finish_file(path, rec):
+    """Fill in size, length, format and sha1 of a fetched file."""
+    rec['bytes'] = os.path.getsize(path)
+    rec['path'] = rel(path)
+    rec['sha1'] = sha1_of(path)
+    if ext_of(path) in AUDIO_EXT:
+        info = probe(path)
+        rec['seconds'] = info.pop('seconds', None)
+        rec['format'] = info
+    return rec
+
+
+def unpack_zip(zpath, outdir, want=None, max_total=6 * 10**9):
+    """Unpack audio and text members of a zip into outdir (flat, safe names). Never runs anything."""
+    kept = []
+    os.makedirs(outdir, exist_ok=True)
+    total = 0
+    with zipfile.ZipFile(zpath) as z:
+        for i, m in enumerate(z.infolist()):
+            name = m.filename
+            base = name.rstrip('/').split('/')[-1]
+            if m.is_dir() or not base or base.startswith('._') or '__MACOSX' in name:
+                continue
+            e = ext_of(base)
+            if e not in AUDIO_EXT and e not in TEXT_EXT:
+                continue
+            if want and not want(name):
+                continue
+            total += m.file_size
+            if total > max_total:
+                raise Permanent('zip unpacks to more than %d bytes' % max_total)
+            out = os.path.join(outdir, '%03d_%s' % (i, safe_name(base)))
+            with z.open(m) as src, open(out, 'wb') as dst:
+                while True:
+                    block = src.read(1 << 20)
+                    if not block:
+                        break
+                    dst.write(block)
+            kept.append((name, out))
+    return kept
+
+
+def run_source(source, tasks, args, workers=3):
+    """tasks: an iterator of (key, label, fn). fn() fetches and returns the record lines to add."""
+    record = RECORDS.setdefault(source, Record(source))
+    failed = Failed()
+    q = Queue(maxsize=workers * 2)
+    PROG.set(source=source, note='')
+    state = {'new': 0, 'down': None}
+
+    def work():
+        while True:
+            item = q.get()
+            try:
+                if item is None:
+                    return
+                if STOP.is_set() or state['down']:
+                    continue
+                key, label, fn = item
+                PROG.doing(label)
+                try:
+                    lines = fn() or []
+                    for r in lines:
+                        record.add(r)
+                        BUDGET.add(r.get('bytes') or 0)
+                    state['new'] += len(lines)
+                    PROG.bump('new_files', len(lines))
+                except Permanent as e:
+                    failed.add(source, key, e)
+                    PROG.bump('failed')
+                    log('  failed', source, label[:60], '|', e)
+                except SourceDown as e:
+                    state['down'] = str(e)
+                except KeyboardInterrupt:
+                    STOP.set()
+                except Exception as e:                      # one bad file must not end the job
+                    failed.add(source, key, 'error: %r' % (e,))
+                    PROG.bump('failed')
+                    log('  error', source, label[:60], '|', repr(e)[:200])
+                finally:
+                    PROG.doing('', False)
+            finally:
+                q.task_done()
+
+    threads = [threading.Thread(target=work, name='w%d' % i, daemon=True) for i in range(workers)]
+    for t in threads:
+        t.start()
+    stopped = ''
+    try:
+        for key, label, fn in tasks:
+            if STOP.is_set() or os.path.exists(os.path.join(REC, 'STOP')):
+                stopped = 'stop asked'
+                break
+            if state['down']:
+                stopped = 'source down: ' + state['down']
+                break
+            if record.has(key):
+                PROG.bump('skipped')
+                continue
+            if failed.count.get(key, 0) >= 2 and not args.retry:
+                PROG.bump('skipped')
+                continue
+            if args.limit and state['new'] + q.qsize() >= args.limit:
+                stopped = 'limit reached'
+                break
+            if BUDGET.full():
+                stopped = 'disk limit of %d GB reached' % (CAP_BYTES // 10**9)
+                break
+            if args.dry:
+                print('would fetch', label)
+                continue
+            while True:
+                try:
+                    q.put((key, label, fn), timeout=2)
+                    break
+                except Exception:
+                    PROG.write()
+                    if STOP.is_set():
+                        break
+            PROG.write()
+    except SourceDown as e:
+        stopped = 'source down: %s' % e
+    except KeyboardInterrupt:
+        STOP.set()
+        stopped = 'interrupted'
+    while q.unfinished_tasks and not STOP.is_set():
+        PROG.write()
+        time.sleep(1)
+    for _ in threads:
+        try:
+            q.put(None, timeout=5)
+        except Exception:
+            pass
+    for t in threads:
+        t.join(timeout=30 if not STOP.is_set() else 5)
+    if state['down'] and not stopped:
+        stopped = 'source down: ' + state['down']
+    PROG.set(note=stopped or 'finished ' + source)
+    PROG.write(True)
+    log(source, 'ended:', stopped or 'finished', '| new files', state['new'])
+    if os.path.exists(os.path.join(REC, 'STOP')):
+        STOP.set()
+    return stopped
+
+
+RECORDS = {}
+
+# ---------------------------------------------------------------- ccMixter
+
+CC_API = 'http://ccmixter.org/api/query'
+CC_FIRST = ['house', 'deep_house', 'dance', 'techno', 'trance', 'club', 'edm', 'electro', 'disco', 'garage',
+            'bpm_120_125', 'bpm_125_130', 'electronic', 'electronica', 'pop', 'soul', 'rnb', 'melody']
+CC_LAST = ['rap', 'hip_hop']
+CC_LANG = {'english': 'en', 'french': 'fr', 'francais': 'fr', 'spanish': 'es', 'espanol': 'es', 'german': 'de',
+           'deutsch': 'de', 'italian': 'it', 'italiano': 'it', 'portuguese': 'pt', 'japanese': 'ja',
+           'russian': 'ru', 'chinese': 'zh', 'korean': 'ko', 'dutch': 'nl', 'swedish': 'sv', 'polish': 'pl',
+           'greek': 'el', 'turkish': 'tr', 'arabic': 'ar', 'hindi': 'hi', 'hebrew': 'he', 'latin': 'la'}
+RE_VOICE = re.compile(r'voc|vox|voice|voix|acap|a[ _-]?cap+el+a|pell|sing|lead|harm|choir|chorus|verse|ad[ _-]?lib|'
+                      r'backing[ _-]?v|\bbv|\bdry\b|\bwet\b|hook|\brap\b|whisper|scat|\bhum|stimme|gesang|\bvo\b', re.I)
+RE_NOT_VOICE = re.compile(r'instr|\binst\b|bass|drum|\bkit\b|synth|guitar|\bgtr|piano|\bkeys?\b|\bpad|beat|perc|kick|'
+                          r'snare|hat\b|string|organ|\bloop|\bfx\b|sfx|backing[ _-]?track|music|karaoke|minus|'
+                          r'no[ _-]?vo|without[ _-]?vo|midi|\bsax|horn|flute|violin|cello|rhodes|bell|pluck|\barp\b|'
+                          r'click|metronome', re.I)
+RE_KEY = re.compile(r'\bkey\s*(?:of|is|=|:|-)?\s*:?\s*([A-G](?:\s?(?:#|b|♯|♭|sharp|flat))?\s*(?:maj(?:or)?|min(?:or)?|m)?)\b')
+RE_BPM = re.compile(r'(?:\b(\d{2,3}(?:\.\d+)?)\s*bpm\b)|(?:\bbpm\s*(?:is|=|:|-|of)?\s*(\d{2,3}(?:\.\d+)?))|'
+                    r'(?:\btempo\s*(?:is|=|:|-|of)?\s*(\d{2,3}(?:\.\d+)?))', re.I)
+
+
+def cc_ids(tags):
+    """Upload ids for a tag query (cached)."""
+    path = os.path.join(CACHE, 'ccmixter', 'ids-%s.txt' % tags.replace('+', '.'))
+    if not os.path.exists(path) or time.time() - os.path.getmtime(path) > 7 * 86400:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        text = fetch('%s?tags=%s&f=ids&limit=20000' % (CC_API, tags), empty_ok=True)
+        with open(path + '.tmp', 'w') as f:
+            f.write(text.strip())
+        os.replace(path + '.tmp', path)
+    with open(path) as f:
+        return [int(x) for x in f.read().strip().split(';') if x.strip().isdigit()]
+
+
+def cc_order():
+    """All sung acapella uploads, the house and dance ones first, rap last."""
+    every = cc_ids('acappella')
+    spoken = set(cc_ids('acappella+spoken_word'))
+    rank = {}
+    for i, tag in enumerate(CC_FIRST):
+        for u in cc_ids('acappella+' + tag):
+            rank.setdefault(u, i)
+    last = set()
+    for tag in CC_LAST:
+        last |= set(cc_ids('acappella+' + tag))
+    pos = {u: i for i, u in enumerate(every)}          # the site lists newest first
+    sung = [u for u in every if u not in spoken]
+
+    def key(u):
+        if u in last and rank.get(u, 99) > 12:
+            return (200, pos[u])
+        return (rank.get(u, 100), pos[u])
+    sung.sort(key=key)
+    return sung, {'all': len(every), 'spoken_word': len(spoken), 'sung': len(sung),
+                  'first_tiers': sum(1 for u in sung if u in rank), 'rap_last': sum(1 for u in sung if key(u)[0] == 200)}
+
+
+class CcDetails:
+    """Upload details by id, fetched 20 at a time and kept in the cache."""
+
+    def __init__(self):
+        self.path = os.path.join(CACHE, 'ccmixter', 'uploads.jsonl')
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        self.have = {r['upload_id']: r for r in read_jsonl(self.path)}
+        self.missing = set()
+
+    def get(self, ids):
+        need = [u for u in ids if u not in self.have and u not in self.missing]
+        for i in range(0, len(need), 20):
+            chunk = need[i:i + 20]
+            text = fetch('%s?ids=%s&f=js' % (CC_API, ','.join(map(str, chunk))), timeout=180)
+            try:
+                rows = json.loads(text)
+            except ValueError:
+                raise SourceDown('ccMixter gave an unreadable listing')
+            with open(self.path, 'a') as f:
+                for r in rows:
+                    self.have[r['upload_id']] = r
+                    f.write(json.dumps(r, ensure_ascii=False) + '\n')
+            self.missing |= set(chunk) - set(r['upload_id'] for r in rows)
+        return [self.have[u] for u in ids if u in self.have]
+
+
+def cc_meta(up):
+    tags = [t for t in (up.get('upload_tags') or '').strip(',').split(',') if t]
+    extra = up.get('upload_extra') if isinstance(up.get('upload_extra'), dict) else {}
+    notes = (up.get('upload_description_plain') or '').replace('\r\n', '\n').strip()
+    text = '%s\n%s' % (up.get('upload_name') or '', notes)
+    bpm = None
+    try:
+        bpm = float(extra.get('bpm')) if str(extra.get('bpm') or '').strip() else None
+    except (TypeError, ValueError):
+        bpm = None
+    bpm_from = 'field' if bpm else None
+    if not bpm:
+        m = RE_BPM.search(text)
+        if m:
+            v = float(next(g for g in m.groups() if g))
+            if 40 <= v <= 220:
+                bpm, bpm_from = v, 'notes'
+    bpm_range = next((t[4:].replace('_', '-') for t in tags if re.match(r'bpm_\d', t)), None)
+    m = RE_KEY.search(text)
+    key = re.sub(r'\s+', ' ', m.group(1)).strip() if m else None
+    langs = sorted({CC_LANG[t] for t in tags if t in CC_LANG})
+    sex = [s for s, t in (('female', 'female_vocals'), ('male', 'male_vocals')) if t in tags]
+    lines = [l for l in notes.split('\n') if l.strip()]
+    lyrics = 'likely' if (re.search(r'lyric|verse|chorus|refrain', notes, re.I) or
+                          (len(lines) >= 8 and sum(len(l) for l in lines) / len(lines) < 60)) else 'no'
+    return {
+        'page_url': up.get('file_page_url'), 'title': up.get('upload_name'),
+        'artist': up.get('user_real_name') or up.get('user_name'), 'uploader': up.get('user_name'),
+        'featuring': extra.get('featuring') or None,
+        'licence': up.get('license_name') or 'not stated', 'licence_url': up.get('license_url'),
+        'tags': tags, 'bpm': bpm, 'bpm_from': bpm_from, 'bpm_range': bpm_range, 'key': key,
+        'language': '+'.join(langs) if langs else None, 'sex': '+'.join(sex) if sex else None,
+        'notes': notes or None, 'lyrics_in_notes': lyrics if notes else 'no',
+        'uploaded': up.get('upload_date_format'), 'upload_id': up.get('upload_id'),
+    }
+
+
+def _secs(ps):
+    try:
+        parts = [int(x) for x in str(ps).split(':')]
+        return sum(p * 60 ** i for i, p in enumerate(reversed(parts)))
+    except (TypeError, ValueError):
+        return None
+
+
+def cc_pick(up):
+    """Which files of an upload to fetch: every voice file (best format), the text, and one full
+    mix when it has the same length as a voice file (a truth pair for the separator)."""
+    extra = up.get('upload_extra') if isinstance(up.get('upload_extra'), dict) else {}
+    up_types = set((extra.get('ccud') or '').split(','))
+    up_is_pell = 'acappella' in up_types
+    out = []
+    files = sorted(up.get('files') or [], key=lambda f: f.get('file_order') or 0)
+    primary_role = None
+    for f in files:
+        info = f.get('file_format_info') if isinstance(f.get('file_format_info'), dict) else {}
+        fx = f.get('file_extra') if isinstance(f.get('file_extra'), dict) else {}
+        ext = (info.get('default-ext') or ext_of(f.get('file_name') or '')).lower()
+        types = set((fx.get('ccud') or '').split(','))
+        label = '%s %s' % (f.get('file_nicname') or '', re.sub(r'\.\w+$', '', f.get('file_name') or ''))
+        nic = f.get('file_nicname') or ''
+        named_voice = bool(RE_VOICE.search(nic)) or (bool(RE_VOICE.search(label)) and not RE_NOT_VOICE.search(nic))
+        named_other = bool(RE_NOT_VOICE.search(label))
+        if 'multiple_formats' in types and primary_role:
+            role, sure = primary_role
+        elif types & {'acappella', 'pell'}:
+            role, sure = 'voice', 'stated'
+        elif types & {'preview', 'rough_mix'}:
+            role, sure = ('voice', 'named') if named_voice and not named_other else ('mix', 'stated')
+        elif types & {'sample', 'stem', 'samples'}:
+            role, sure = ('voice', 'named') if named_voice and not named_other else ('other', 'stated')
+        elif up_is_pell:
+            role, sure = ('other', 'named') if named_other and not named_voice else ('voice', 'stated')
+        else:
+            role, sure = ('voice', 'named') if named_voice and not named_other else ('mix', 'assumed')
+        if primary_role is None and (f.get('file_order') or 0) == 0:
+            primary_role = (role, sure)
+        d = {'f': f, 'ext': ext, 'role': role, 'sure': sure, 'secs': _secs(info.get('ps')),
+             'size': f.get('file_rawsize') or 0, 'alt': 'multiple_formats' in types,
+             'zipdir': [re.sub(r'\s+\(\S+\)$', '', n.strip()) for n in ((info.get('zipdir') or {}).get('files') or [])]}
+        out.append(d)
+    picks = []
+    voice = [d for d in out if d['role'] == 'voice' and d['ext'] in AUDIO_EXT]
+    # the same take in two formats: keep the lossless one unless it is huge
+    alts = [d for d in voice if d['alt']]
+    main = [d for d in voice if not d['alt']]
+    if alts and main:
+        first = main[0]
+        best = None
+        for d in alts:
+            if d['ext'] in LOSSLESS and d['size'] <= 250e6 and first['ext'] not in LOSSLESS:
+                best = d
+                break
+        if best:
+            main = [best] + main[1:]
+    elif alts and not main:
+        main = alts[:1]
+    for d in main:
+        if d['size'] <= 400e6:
+            picks.append(dict(d, kind='acapella'))
+    for d in out:
+        if d['ext'] == 'zip' and d['size'] <= 600e6:
+            names = [n for n in d['zipdir'] if ext_of(n) in AUDIO_EXT and '__MACOSX' not in n]
+            wanted = [n for n in names if RE_VOICE.search(n) or (d['role'] == 'voice' and not RE_NOT_VOICE.search(n))]
+            if wanted or (d['role'] == 'voice' and not d['zipdir']):
+                picks.append(dict(d, kind='zip', wanted=wanted))
+        elif d['ext'] in TEXT_EXT and d['size'] <= 2e6:
+            picks.append(dict(d, kind='text'))
+    vsecs = [d['secs'] for d in picks if d['kind'] == 'acapella' and d['secs']]
+    mixes = [d for d in out if d['role'] == 'mix' and d['ext'] in AUDIO_EXT and d['secs'] and d['size'] <= 250e6
+             and any(abs(d['secs'] - v) <= 2 for v in vsecs)]
+    if mixes:
+        mixes.sort(key=lambda d: (d['ext'] not in LOSSLESS, d['f'].get('file_order') or 0))
+        picks.append(dict(mixes[0], kind='stems'))
+    return picks
+
+
+def cc_tasks(args):
+    order, counts = cc_order()
+    log('ccmixter: %(all)d acapella uploads, %(spoken_word)d spoken word left out, %(sung)d sung; '
+        '%(first_tiers)d in the house/dance/electronic/120-130 BPM tiers, %(rap_last)d rap last' % counts)
+    PROG.set(candidates=counts)
+    details = CcDetails()
+    base = os.path.join(TEMP, 'ccmixter')
+    for i in range(0, len(order), 20):
+        for up in details.get(order[i:i + 20]):
+            meta = cc_meta(up)
+            picks = cc_pick(up)
+            group_has_mix = any(p['kind'] == 'stems' for p in picks)
+            for p in picks:
+                f = p['f']
+                url = f.get('download_url')
+                if not url:
+                    continue
+                folder = os.path.join(base, str(up['upload_id']))
+                dest = os.path.join(folder, safe_name(f.get('file_name') or os.path.basename(url)))
+                common = dict(meta, key=url, file_url=url, file_id=f.get('file_id'), file_label=f.get('file_nicname'),
+                              group='ccmixter:%s' % up['upload_id'], has_voice='yes',
+                              voice_only=p['sure'] if p['role'] == 'voice' else 'no',
+                              site_sha1=((f.get('file_extra') or {}).get('sha1') if isinstance(f.get('file_extra'), dict) else None))
+                yield url, 'ccmixter %s %s' % (up['upload_id'], f.get('file_name')), \
+                    (lambda p=p, url=url, dest=dest, common=common, ref=meta['page_url'], folder=folder, gm=group_has_mix:
+                     cc_fetch(p, url, dest, common, ref, folder, gm))
+
+
+def cc_fetch(p, url, dest, common, referer, folder, group_has_mix):
+    # ccMixter serves files only to requests that name one of its own pages as the referer,
+    # so the file's own page is sent, as a browser does when the download link is clicked.
+    size, ctype = download(url, dest, referer=referer)
+    if 'text/html' in ctype and ext_of(dest) != 'txt':
+        os.remove(dest)
+        raise Permanent('got a web page instead of the file')
+    site = common.get('site_sha1')
+    if p['kind'] == 'zip':
+        outdir = os.path.join(folder, 'zip_%s' % common.get('file_id'))
+        wanted = set(p.get('wanted') or [])
+
+        def want(name):
+            if ext_of(name) in TEXT_EXT:
+                return True
+            return RE_VOICE.search(name) is not None or (p['role'] == 'voice' and not RE_NOT_VOICE.search(name))
+        try:
+            kept = unpack_zip(dest, outdir, want)
+        except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError, zlib.error) as e:
+            os.remove(dest)
+            raise Permanent('zip could not be unpacked: %r' % (e,))
+        zbytes = os.path.getsize(dest)
+        zsha = sha1_of(dest)
+        os.remove(dest)
+        lines = []
+        for name, out in kept:
+            is_audio = ext_of(out) in AUDIO_EXT
+            r = dict(common, key=url + '#' + name, file_url=url, member=name, archive_bytes=zbytes, archive_sha1=zsha,
+                     kind='acapella' if is_audio else 'text', role='voice' if is_audio else 'text',
+                     voice_only=('named' if RE_VOICE.search(name) else 'stated') if is_audio else 'no')
+            lines.append(finish_file(out, r))
+        if not lines:
+            lines.append(dict(common, key=url, kind='empty-archive', role='none', bytes=0, path=None,
+                              archive_bytes=zbytes, archive_sha1=zsha, note='no audio or text member was wanted'))
+        elif not any(l['key'] == url for l in lines):
+            lines.append(dict(common, key=url, kind='archive', role='none', bytes=0, path=None,
+                              archive_bytes=zbytes, archive_sha1=zsha, note='unpacked into %d files, zip deleted' % len(lines)))
+        return lines
+    rec = dict(common, kind=p['kind'], role={'acapella': 'voice', 'stems': 'mix', 'text': 'text'}[p['kind']])
+    if p['kind'] == 'acapella' and group_has_mix:
+        rec['has_mix'] = True
+    finish_file(dest, rec)
+    if site:
+        try:
+            rec['sha1_matches_site'] = base64.b32decode(site).hex() == rec['sha1']
+        except Exception:
+            pass
+    return [rec]
+
+
+def src_ccmixter(args):
+    return run_source('ccmixter', cc_tasks(args), args, workers=2)
+
+
+# ---------------------------------------------------------------- queue and status
+
+HOUSE_WORDS = ('house', 'deephouse', 'deep_house', 'garage', 'techhouse', 'electrohouse', 'club', 'dance', 'edm',
+               'eurodance', 'disco', 'techno', 'trance', 'electro', 'bpm_120_125', 'bpm_125_130')
+
+
+def style_rank(r):
+    tags = [str(t).lower().replace(' ', '_') for t in (r.get('tags') or [])]
+    for i, w in enumerate(HOUSE_WORDS):
+        if any(w == t or (i < 6 and w in t) for t in tags):
+            return i
+    try:
+        if r.get('bpm') and 118 <= float(r['bpm']) <= 132:
+            return len(HOUSE_WORDS)
+    except (TypeError, ValueError):
+        pass
+    if any(t in ('electronic', 'electronica', 'pop', 'soul', 'rnb') for t in tags):
+        return len(HOUSE_WORDS) + 1
+    return len(HOUSE_WORDS) + 5
+
+
+def build_queue():
+    rows = []
+    for name in sorted(os.listdir(REC)):
+        if not name.endswith('.jsonl') or name in ('queue.jsonl', 'failed.jsonl'):
+            continue
+        for r in read_jsonl(os.path.join(REC, name)):
+            if not r.get('path') or r.get('kind') not in ('acapella', 'stems', 'track'):
+                continue
+            kind_rank = {'acapella': 0, 'stems': 1, 'track': 2}[r['kind']]
+            voice_rank = {'yes': 0, 'likely': 1, 'unknown': 2}.get(r.get('has_voice'), 2)
+            sure_rank = {'stated': 0, 'named': 1}.get(r.get('voice_only'), 2) if r['kind'] == 'acapella' else 0
+            rap = 1 if any(t in ('rap', 'hip_hop') for t in (r.get('tags') or [])) else 0
+            rows.append(((kind_rank, voice_rank if kind_rank == 2 else 0, rap, style_rank(r), sure_rank), r))
+    rows.sort(key=lambda x: x[0])
+    tmp = os.path.join(REC, 'queue.jsonl.tmp')
+    with open(tmp, 'w') as f:
+        for i, (_, r) in enumerate(rows):
+            f.write(json.dumps({
+                'n': i + 1, 'path': r['path'], 'kind': r['kind'], 'role': r.get('role'), 'source': r.get('source'),
+                'group': r.get('group'), 'has_voice': r.get('has_voice'), 'voice_only': r.get('voice_only'),
+                'has_mix': r.get('has_mix', False), 'seconds': r.get('seconds'), 'bpm': r.get('bpm'), 'key': r.get('key'),
+                'language': r.get('language'), 'sex': r.get('sex'), 'lyrics_in_notes': r.get('lyrics_in_notes'),
+                'style_rank': style_rank(r), 'sha1': r.get('sha1'), 'on_disk': os.path.exists(os.path.join(ROOT, r['path'])),
+            }, ensure_ascii=False) + '\n')
+    os.replace(tmp, os.path.join(REC, 'queue.jsonl'))
+    return len(rows)
+
+
+def job_alive():
+    try:
+        with open(os.path.join(REC, 'gather.lock')) as f:
+            pid = int(f.read().split()[0])
+        os.kill(pid, 0)
+        return pid
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def status():
+    print('%-11s %7s %8s %8s %9s %9s %7s   %s' % ('source', 'files', 'hours', 'GB', 'acapella', 'stems', 'track', 'on disk GB'))
+    tot = [0, 0.0, 0.0]
+    for name in sorted(os.listdir(REC)) if os.path.isdir(REC) else []:
+        if not name.endswith('.jsonl') or name in ('queue.jsonl', 'failed.jsonl'):
+            continue
+        n = secs = size = disk = 0
+        kinds = {}
+        for r in read_jsonl(os.path.join(REC, name)):
+            if not r.get('path'):
+                continue
+            n += 1
+            secs += r.get('seconds') or 0
+            size += r.get('bytes') or 0
+            kinds[r.get('kind')] = kinds.get(r.get('kind'), 0) + 1
+            p = os.path.join(ROOT, r['path'])
+            if os.path.exists(p):
+                disk += os.path.getsize(p)
+        print('%-11s %7d %8.1f %8.2f %9d %9d %7d   %.2f' % (name[:-6], n, secs / 3600, size / 1e9, kinds.get('acapella', 0),
+                                                           kinds.get('stems', 0), kinds.get('track', 0), disk / 1e9))
+        tot[0] += n
+        tot[1] += secs
+        tot[2] += size
+    print('%-11s %7d %8.1f %8.2f' % ('total', tot[0], tot[1] / 3600, tot[2] / 1e9))
+    print('TEMPORARY/web holds %.2f GB (limit %d GB)' % (tree_bytes(TEMP) / 1e9, CAP_BYTES // 10**9))
+    fails = {}
+    for r in read_jsonl(os.path.join(REC, 'failed.jsonl')):
+        fails[r.get('source')] = fails.get(r.get('source'), 0) + 1
+    if fails:
+        print('failed attempts:', ', '.join('%s %d' % kv for kv in sorted(fails.items())))
+    pid = job_alive()
+    print('job:', 'running, pid %d' % pid if pid else 'not running')
+    try:
+        with open(os.path.join(REC, 'progress.json')) as f:
+            p = json.load(f)
+        print('last progress (%s): source %s, new %s, skipped %s, failed %s, %.2f GB this run, %s MB/s, doing %s %s' % (
+            p.get('updated'), p.get('source'), p.get('new_files'), p.get('skipped'), p.get('failed'),
+            (p.get('bytes_this_run') or 0) / 1e9, p.get('MB_per_s'), len(p.get('doing') or []), p.get('note') or ''))
+    except (OSError, ValueError):
+        pass
+
+
+# ---------------------------------------------------------------- main
+
+SOURCES = {'ccmixter': src_ccmixter}
+
+
+def take_lock():
+    pid = job_alive()
+    if pid and pid != os.getpid() and str(pid) != os.environ.get('GATHER_PARENT'):
+        sys.exit('another gather job is running (pid %d); see data-record/progress.json' % pid)
+    if not os.environ.get('GATHER_PARENT'):
+        with open(os.path.join(REC, 'gather.lock'), 'w') as f:
+            f.write('%d %s\n' % (os.getpid(), now()))
+
+
+def main():
+    import argparse
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('what')
+    ap.add_argument('--limit', type=int, default=0)
+    ap.add_argument('--dry', action='store_true')
+    ap.add_argument('--retry', action='store_true')
+    args = ap.parse_args()
+    os.makedirs(REC, exist_ok=True)
+    os.makedirs(CACHE, exist_ok=True)
+    if args.what == 'status':
+        return status()
+    if args.what == 'plan':
+        return print(' '.join(PLAN))
+    if args.what == 'queue':
+        return print('queue.jsonl:', build_queue(), 'files')
+    if args.what == 'setup':
+        os.makedirs(os.path.dirname(VENV), exist_ok=True)
+        subprocess.check_call(['uv', 'venv', VENV])
+        return subprocess.check_call(['uv', 'pip', 'install', '--python', os.path.join(VENV, 'bin', 'python'), 'yt-dlp'])
+    signal.signal(signal.SIGTERM, lambda *a: STOP.set())
+    os.makedirs(TEMP, exist_ok=True)
+    take_lock()
+    if args.what == 'all':
+        done = []
+        while not STOP.is_set() and not os.path.exists(os.path.join(REC, 'STOP')):
+            plan = subprocess.run([sys.executable, os.path.abspath(__file__), 'plan'], capture_output=True, text=True).stdout.split()
+            nxt = next((s for s in plan if s not in done), None)
+            if not nxt:
+                break
+            done.append(nxt)
+            log('all: starting', nxt)
+            env = dict(os.environ, GATHER_PARENT=str(os.getpid()))
+            cmd = [sys.executable, os.path.abspath(__file__), nxt] + (['--retry'] if args.retry else [])
+            child = subprocess.Popen(cmd, env=env)
+            while child.poll() is None:
+                if STOP.is_set():
+                    child.terminate()
+                time.sleep(2)
+            log('all: %s ended with code %s' % (nxt, child.returncode))
+            if child.returncode == 3:
+                break
+        log('all: done', ' '.join(done))
+        return
+    if args.what not in SOURCES:
+        sys.exit('unknown source %r; known: %s' % (args.what, ' '.join(SOURCES)))
+    BUDGET.used()
+    stopped = SOURCES[args.what](args)
+    try:
+        log('queue.jsonl rewritten:', build_queue(), 'files')
+    except OSError as e:
+        log('queue not written:', e)
+    sys.exit(3 if stopped and stopped.startswith('disk limit') else 0)
+
+
+if __name__ == '__main__':
+    main()
