@@ -103,7 +103,23 @@ What was taken from it: a deep voice can be written under its usual pitch; a hig
 
 **The words number.** Two faults in the count were found and mended here. (1) Speech-to-text often leaves out a line that repeats the one before, so a take whose two halves are each understood read 67%: now, when the first pass reads under 80%, each line is heard by itself. (2) The quick matcher paired a good line with the wrong copy when one of two repeats had a wrong word, and counted half: the share is now twice the longest run of words in common, in order, over the words of both. The soft, breathy man above read 67, 67, 67% before and 93, 83, 100% after. **The words numbers of the two comparisons below were made with the old count**: both sides were counted the same way, but a take that read 50 or 67% there may have been understood, so the gap (80% against 91%) is less sure than it looked. Notes and timing are not touched by this.
 
-### Rules against learned, without ears (28 Dec, 02:36 to 03:08; own model at acoustic step 17,000)
+### Rules against learned, repeated with the mended words count (28 Dec, 04:08 to 04:41)
+
+The same ten lines and three descriptions, two take seeds a side, 320 syllables a side; records table from 560 clips. The pin moved in the middle of the run (04:22): lines 1 to 6 were sung by the old pair (step 17,000), lines 7 to 10 by the new pin (step 30,000, depth 1); both sides of every line by the same model.
+
+| | by rule (`--rules`) | with the records |
+| --- | --- | --- |
+| words heard | 94% (18 of 20 takes at 80% or more) | 96% (18 of 20) |
+| notes within 30 cents | 231 of 320 (72%) | 236 of 320 (74%) |
+| vowels against the grid | +0.4 ms on average, mean miss 10.4 ms, 279 timed | +3.1 ms, mean miss 13.6 ms, 274 timed |
+| closeness to the records' habits | 0.71 | 0.85 |
+| syllables on a beat or 8th; stressed ones on a beat | 61%; 66% | 99%; 95% |
+| old pair, lines 1 to 6 | words 96%, 138 of 200 notes | words 99%, 141 of 200 |
+| new pin, lines 7 to 10 | words 92%, 93 of 120 notes | words 90%, 95 of 120 |
+
+**What this changes.** The gap in words reported at 03:12 (80% against 91%) was mostly the faulty count. With the count mended the records' wiring neither gains nor loses words or notes (the differences are inside the noise between two takes of one score), and its vowels miss by 3 ms more in this run (1 ms less in the run before). What it does change is where the rhythm sits: on the places the records' singers use for stressed and weak syllables. It stays the default on that ground only; nobody has heard whether that sounds more like a record.
+
+### Rules against learned, the earlier run with the old words count (28 Dec, 02:36 to 03:08; own model at acoustic step 17,000)
 
 The same ten lines and three descriptions as the first proof. Each side writes its best line; the line and its answer are sung twice, with two take seeds: 320 syllables a side. Records table from 241 clips. The same numbers are in `research/voice/LOG.md`.
 
