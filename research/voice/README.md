@@ -17,7 +17,7 @@ The rule for every entry: a person's ears outrank every score. Takes are lined u
 | DiffSinger at 140 BPM | 3 | "sounds a bit just sped up" |
 | DiffSinger inside a house beat | 3 | "some static, volume is too low for the track" |
 | The invented voices singing (Seed-VC on a DiffSinger performance) | 2 to 3 | "a little roboticy and skipping sometimes", "sounds like it's generated", and the accent of the performance voice carried over |
-| Our own model after 12,000 training steps, two women only in its data | 2 to 3 | "great direction, too soft and doesn't finish the consonants at the end of words", "way muddier" |
+| Our own model, first version, after 12,000 training steps on about 7 hours of two women and the first clips of one man | 2 to 3 | "great direction, too soft and doesn't finish the consonants at the end of words", "way muddier" |
 | The hand-built voice sung again in a real singer's tone (Seed-VC) | 2 to 3 | "super super roboticy", "super staticy" |
 | SoulX-Singer (copies the voice in a short recording) | 2 | "very robotic" |
 | ACE-Step song model, raw output | 2 | "there's music in the background, no lyrics were pulled out, lyrics were good" |
@@ -57,6 +57,84 @@ The rule for every entry: a person's ears outrank every score. Takes are lined u
 - **A voice outside its range** falls apart. Ranges have to be checked before a take is made.
 - **Seed-VC adds static**, noted on every take that went through it. No clicks, dropouts or clipping were found in the files, so it is noise riding on the voice.
 - **English from a multilingual voice.** The accent carries into the singing and through a change of singer.
+
+## Our own model: what it is and how it is trained
+
+Everything here is in one file, `tools/own.py`. Weights, data and logs are in `models/own/`, never committed. Running notes, the data contract and exact resume commands are in `notes/own.md`. Figures are as of 2026-12-27, 22:40.
+
+### Size
+
+| Part | Weights | Ours or off the shelf | Job |
+| --- | --- | --- | --- |
+| Acoustic model | 10.75 million | ours, trained here from zero | turns phonemes, pitch, singer and expression into a picture of the sound (a mel spectrogram) |
+| Performance model | 3.02 million | ours, trained here from zero | draws how a singer moves around the written notes: pitch, loudness, breath and tension, together |
+| Sound generator | 14.14 million | off the shelf: openvpi pc-nsf-hifigan, 44.1 kHz, used unchanged | turns the picture into audio at exactly the pitch we give it |
+
+Our part is 13.8 million weights, about 55 MB. The whole chain is 27.9 million. It is small on purpose: with pitch handed to the sound generator, the acoustic model only has to learn the shape of the sound, which a laptop can train in hours. The first version was 6.7 million and 2.8 million.
+
+### What goes in, per frame of 11.6 ms
+
+- The phoneme (39 ARPABET sounds, plus silence and an audible breath) and how far through it the frame is.
+- The pitch in Hz.
+- The singer, as a learned vector. The table has room for 1,024 singers, and a voice can be a mix of several.
+- The language (10 slots) and the style: studio, house or teacher. At render time the style is a direction with an amount, so house flavour is a dial.
+- Twelve technique flags: mix, falsetto, breathy, pharyngeal, vibrato, glissando, belt, fry, straight, trill and two spare.
+- Four expression curves: energy, breathiness, tension and articulation (how firmly each consonant is made). They are stored as "how far from what this singer usually does on this phoneme", so zero always means natural.
+
+Audio is 44.1 kHz. The picture of the sound has 128 bands from 40 Hz to 16 kHz, with a frame every 512 samples.
+
+### Architecture
+
+- **Acoustic model.** Six residual blocks of depthwise convolution (width 256, kernel 9, dilations 1, 2, 4, 1, 2, 4) read the inputs. A linear head predicts a smooth picture, trained with an L1 loss. A rectified-flow decoder (six blocks, width 512, kernel 31) then learns the straight path from noise to the real picture, given the encoder's output and the smooth picture. This is the recipe DiffSinger uses (a rough first guess refined by a shallow flow), written small.
+- **Performance model.** Four blocks (width 192) read phonemes, written notes, singer, style and technique. A rectified-flow decoder (six blocks, width 256) draws four curves at once: pitch as semitones away from the written note, plus energy, breath and tension. It is sampled, not averaged, so vibrato and slides survive, and a held note moves as one gesture.
+- **Consonant timing.** Not a network. For each consonant, log(length) = a + b × log(syllable length), fitted on the singers. A crowded syllable gives up vowel before consonant, never below half, and a consonant that ends a word before a rest keeps its slow-tempo length. The vowel lands on the written beat and the consonants before it are sung ahead of it.
+
+### Training
+
+| Setting | Value |
+| --- | --- |
+| Hardware | one Apple laptop, on its graphics chip |
+| Optimiser | AdamW, learning rate 4e-4, betas 0.9 and 0.98, weight decay 0.01 |
+| Schedule | 500 warm-up steps, then the rate halves every 60,000 steps |
+| Batch | 24 windows of 256 frames (3 seconds each) for the acoustic model, 16 for the performance model |
+| Stability | gradient norm clipped at 1.0. The weights used for singing are a running average (decay up to 0.999) |
+| Length planned | 150,000 steps for the acoustic model, 20,000 for the performance model |
+| Speed | 0.14 seconds a step alone, about 0.35 while both train: 6 to 15 hours for the acoustic model |
+| Saved | every 1,000 steps, a numbered copy and a test render every 5,000. New recordings join at each save, no restart needed |
+
+What is done to make it learn the right things:
+
+- **Consonants count 2.5 times.** Vowels are long and easy and were dominating the loss, while the words are in the consonants. This answers "doesn't finish the consonants at the end of words".
+- **One sample in ten gets no instructions at all.** That lets a render be pushed away from the average afterwards (the `sharp` control), which answers "too soft" and "muddier".
+- **Expression is often withheld.** Each curve is dropped 15% of the time and all of them 40% of the time, so a score with no expression marks still sings naturally.
+- **Most flow practice goes to the half that is used.** A render starts from the smooth picture half-way along the path, so 70% of training steps are drawn from that half.
+- **House is drawn three times as often as its share**, never more than half a batch. Clean house clips teach tone. Effected ones teach only pitch movement and timing.
+- **Teacher clips never exceed a third of a batch**, carry their own style tag, and are kept out of the performance model, so a model's habits cannot pass for a person's.
+
+Rendering takes 24 steps of the midpoint rule from the smooth picture.
+
+### Data
+
+| Source | What | Amount now | Used for |
+| --- | --- | --- | --- |
+| GTSinger, English | studio singers, dry, with phoneme timings, the written note under every phoneme and technique tags | 11.2 hours, 4,134 clips, 3 singers: two altos (3.2 and 4.4 hours) and one tenor (2.5 hours and still arriving) | everything: this is the base that teaches words and notes |
+| House vocals | voices separated from the listener's own library and openly licensed acapellas, each checked to hold only the voice, labelled with words, notes, tempo and each syllable's place on the beat | none yet: the separator and the checker are being proven first | flavour: tone from clean clips, phrasing and timing from all of them |
+| Teacher clips | lines sung by the DiffSinger voices rated 4, with the exact timings fed to them | none yet: the generator is written | words, word-final consonants and men's voices, early |
+
+Each recording is analysed once into the picture of the sound, pitch (Praat autocorrelation, 65 to 1,100 Hz), loudness, noise against harmonics and spectral tilt. Any new clip with a small description beside it joins training at the next save: the layout is under "Data contract" in `notes/own.md`.
+
+### Versions and what a listener said
+
+| Version | Size | Trained | Heard as |
+| --- | --- | --- | --- |
+| 1 | 6.7 M acoustic, rule-based pitch | 15,000 steps on 3 to 7 hours as recordings arrived | 2 and 3 of 5 at 12,000 steps: "great direction, too soft and doesn't finish the consonants at the end of words", "way muddier" |
+| 2 | 10.75 M acoustic, 3.0 M performance | restarted from zero on 10 hours, running | not heard yet |
+
+Measured on version 1 at 12,000 steps on the 128 BPM hook: pitch within 4 to 8 cents of the score by construction. Words understood fell as the flow decoder was given more freedom: 61% from the smooth picture alone, 47% at the default, 37% further out. That trade is what version 2 is built to remove.
+
+### Controls a score can set
+
+Per voice, per take and per word: singer or a mix of singers, style and its amount, energy, breath, tension, clarity of consonants, vibrato amount, how much a held note moves (`life`), sharpness, technique, octave, and timing against the beat. A word can carry its own, as in `word:NOTE:BEATS:energy=2,vibrato=0`.
 
 ## Every approach
 
