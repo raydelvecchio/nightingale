@@ -1,12 +1,13 @@
 """The voice box: a second throat, built from measurements instead of drawn by hand. For every speech sound it knows how strong each overtone is and how much breath noise
-lies between them, as averages measured over many real singers (scores/voice-tables.json: numbers only, no audio, made by `mimic.py learn`). It sings by adding overtones and noise.
-vocal.py uses it for a body with box=1. A sound the tables have never met is borrowed from its nearest relative, so words outside what the singers sang are rougher."""
+lies between them, as averages measured over many real singers (research/voice/data/voice-tables.json: numbers only, no audio, made by `mimic.py learn`). It sings by adding overtones and noise.
+built.py uses it for a body with box=1. A sound the tables have never met is borrowed from its nearest relative, so words outside what the singers sang are rougher."""
 import json, os
 import numpy as np
 from numba import njit
 from scipy.signal import stft, istft
 
-SR = 44100; ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); TABLES = f"{ROOT}/scores/voice-tables.json"; HOP = 441; NG = 64; STATES = 4
+SR = 44100; ROOT = os.path.abspath(os.path.join(__file__, "../../../.."))  # this file is in research/voice/tools: four steps up is the repository
+TABLES = f"{ROOT}/research/voice/data/voice-tables.json"; HOP = 441; NG = 64; STATES = 4
 GRID = 700 * (10 ** (np.linspace(2595 * np.log10(1 + 50 / 700), 2595 * np.log10(1 + 14000 / 700), NG) / 2595) - 1)  # 64 frequencies from 50 Hz to 14 kHz, closer together where the ear is sharper
 KIN = dict(UW="OW", UH="OW", OY="OW", AA="AH", AE="EH", EY="EH", ER="AH", AO="OW", W="R", NG="N", V="DH", ZH="Z", SH="S", TH="F", HH="F", P="B", K="T", G="D", CH="JH")  # nearest relative of a sound the singers never sang
 WOB = 1.; AIR = -6.; ROUGH = .15  # flutter of each overtone (dB at 4 kHz), noise level against what was measured (dB), and how uneven the fold swings are

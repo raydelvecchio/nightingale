@@ -1,5 +1,7 @@
 # The voice lab
 
+**Ended, and moved here on 2026-12-28.** The person rated the hand-built voice 1 to 2 of 5. This file was `voice-lab.md` in the skill; the text below is as it was. `./nightingale vocal lab ...` is gone: run `.venv/bin/python research/voice/tools/mimic.py ...`. Where it says `tools/NAME.py`, read `research/voice/tools/NAME.py`. The singer it calls `vocal.py` is `research/voice/tools/built.py`. `scores/voice-lab.json`, `scores/voice-tables.json`, `scores/voicebox.txt` and `scores/bodies.txt` are in `research/voice/data/`.
+
 How the built voice is brought closer to a real singer, and what was learned doing it. The tool is `tools/mimic.py` (`./nightingale vocal lab ...`). Real recordings are only ever measured: nothing of their sound goes into anything the studio writes. What is kept is numbers.
 
 **The person's ears outrank every number here.** Twice the scores said "human" while the person said "robot". Each time the fix was a harder comparison, not a better argument.

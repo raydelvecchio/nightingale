@@ -1,5 +1,8 @@
 """Writes voice files from a text score, one sung word at a time, using only real singers. Nothing here generates a voice.
-sing.py fetch | who [SINGER] | write scores/NAME.txt"""
+sing.py fetch | who [SINGER] | write scores/NAME.txt
+fetch brings the real singers' clips into singers/. A sung line's `as=` re-records into those clips, so setup.sh runs it.
+write and who are the older way to sing: words cut from those recordings into a sound set. No command runs them now; setup.sh still builds the `dream` set with write.
+To sing words today: ./nightingale sing "WORDS" (tools/steer.py)."""
 import glob, io, json, os, re, struct, sys, urllib.request, zlib
 import numpy as np, soundfile as sf
 from concurrent.futures import ThreadPoolExecutor
@@ -30,7 +33,7 @@ def fetch():
 
 
 def voice(k):
-    if not os.path.exists(f"{DIR}/{k}.wav"): raise ValueError(f"no singer '{k}': run ./nightingale sing fetch, then ./nightingale sing who")
+    if not os.path.exists(f"{DIR}/{k}.wav"): raise ValueError(f"no singer '{k}': run `.venv/bin/python tools/sing.py fetch`, then `.venv/bin/python tools/sing.py who`")
     x, sr = sf.read(f"{DIR}/{k}.wav"); x = resample_poly(x, SR // 100, sr // 100) if sr != SR else x; return sosfiltfilt(butter(2, 90, "high", fs=SR, output="sos"), x)
 
 

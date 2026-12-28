@@ -316,7 +316,7 @@ def gts():
     """The real singers used to teach and test the ear: (singer, song, wav path, sounds, seconds of each)."""
     import json
     D = f"{ROOT}/models/own/data"; meta = f"{D}/dl/gts_en_meta.json"
-    if not os.path.exists(meta): raise ValueError("no real singers here: models/own/data/dl/gts_en_meta.json is what `own.py` downloads")
+    if not os.path.exists(meta): raise ValueError("no real singers here: models/own/data/dl/gts_en_meta.json is what the research model's tool downloads (research/voice/tools/own.py)")
     out = []
     for e in json.load(open(meta)):
         f = f"{D}/gts/{e['wav_fn']}"; ph = [re.sub(r"\d|_en|[<>]", "", p) for p in e["ph"]]

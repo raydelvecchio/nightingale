@@ -1,5 +1,6 @@
 """The throat: a singing voice built from nothing. A larynx makes pulses, a mouth of moving resonances shapes them, and noise makes the consonants.
-No recordings and no voice models are used. vocal.py decides what it sings; this file only makes the sound."""
+No recordings and no voice models are used. built.py decides what it sings; this file only makes the sound.
+ENDED: rated 1 to 2 of 5. Kept as research (research/voice/notes/voice-lab.md); nothing in the studio uses it."""
 import numpy as np
 from numba import njit
 from scipy.ndimage import maximum_filter1d

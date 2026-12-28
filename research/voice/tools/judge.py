@@ -3,7 +3,7 @@ judge.py FILE.wav [...] | rank FILES | why FILE | train [EXTRA_SYNTH.wav ...] | 
 stars: its guess at the person's 1 (a robot) to 5 (a person), learnt from their ratings; a take they rated shows their stars. Every run prints how well it has agreed with them, held out, and how its
 written-down forecasts did. Read that line before trusting a number: on a kind of voice they have not rated it is weak.
 score: "fools the judge", 100 x the chance over 1.5 s windows that a discriminator takes the voice for a real singer it never heard, times the chance that it lies where real singing lies at all.
-`train` renders fresh phrases with the current vocal.py and keeps every older render, so the judge only gets harder. `why` says what gives a file away, in which bands, rates and seconds.
+`train` renders fresh phrases with the current built.py (the hand-built singer) and keeps every older render, so the judge only gets harder. `why` says what gives a file away, in which bands, rates and seconds.
 `auditions` scores every take on the auditions page and freezes its first verdict on each unrated one.
 `progress`: one row for every render of the own model (research/voice/tools/own.py): words heard, word endings, pitch, timing, tone and mud, and whether the newest beats the one before it.
 `sweep`: sings the hook with the own model's current checkpoint over a small grid of its render settings, three seeds each, and says which are best and whether the checkpoint beats the last one swept.
@@ -254,9 +254,9 @@ def sets():
 
 GEN = r'''
 import sys, os, json
-sys.path.insert(0, sys.argv[1])
+sys.path[:0] = sys.argv[1].split(os.pathsep)
 import numpy as np, soundfile as sf
-import vocal
+import built as vocal  # the hand-built singer; it also carries the score format's names (BODY, BODIES, phrase)
 from phones import say, syllables
 out, N, seed = sys.argv[2], int(sys.argv[3]), int(sys.argv[4]); os.makedirs(out, exist_ok=True); rng = np.random.default_rng(seed)
 W = "hold me close tonight life is but a dream row your boat gently down the stream merrily river shadow morning light falling over golden heart love you never let go away stay with fire rain summer night alone again under water moon and stars forever young burning slowly waiting home tomorrow yesterday believe remember dancing lonely open sky running wild sweet echo silver memory ocean follow heaven angel calling out my name day time oh la".split()
@@ -285,11 +285,12 @@ json.dump(meta, open(f"{out}/meta.json", "w"))
 
 
 def refresh(n=150):
-    """Add the newest built voice to the pile: fresh phrases from the current vocal.py, once per version of it. Old ones stay."""
-    h = hashlib.sha1(b"".join(open(f"{ROOT}/tools/{f}", "rb").read() for f in ("vocal.py", "throat.py", "phones.py") if os.path.exists(f"{ROOT}/tools/{f}"))).hexdigest()[:10]; d = f"{DATA}/synth/gen-{h}"
-    if not os.path.exists(d + "/meta.json") and os.path.exists(f"{ROOT}/tools/vocal.py"):
-        print(f"rendering {n} fresh phrases with the current vocal.py ...", flush=True); py = f"{ROOT}/.venv/bin/python"
-        r = subprocess.run([py if os.path.exists(py) else sys.executable, "-c", GEN, f"{ROOT}/tools", d, str(n), str(int(h[:6], 16))], capture_output=True, text=True)
+    """Add the newest built voice to the pile: fresh phrases from the current built.py, once per version of it. Old ones stay."""
+    lab = os.path.dirname(os.path.abspath(__file__)); src = [f"{lab}/built.py", f"{lab}/throat.py", f"{ROOT}/tools/vocal.py", f"{ROOT}/tools/phones.py"]
+    h = hashlib.sha1(b"".join(open(f, "rb").read() for f in src if os.path.exists(f))).hexdigest()[:10]; d = f"{DATA}/synth/gen-{h}"
+    if not os.path.exists(d + "/meta.json") and os.path.exists(f"{lab}/built.py"):
+        print(f"rendering {n} fresh phrases with the current built.py ...", flush=True); py = f"{ROOT}/.venv/bin/python"
+        r = subprocess.run([py if os.path.exists(py) else sys.executable, "-c", GEN, os.pathsep.join([lab, f"{ROOT}/tools"]), d, str(n), str(int(h[:6], 16))], capture_output=True, text=True)
         if r.returncode: print("could not render: " + r.stderr[-400:], file=sys.stderr)
 
 

@@ -434,13 +434,13 @@ def agree(v, g):
 
 
 def guide_of(src, a):
-    """A guide is a recording, or a score that the built voice sings first (tools/vocal.py). Returns audio, bpm, key, lines."""
+    """A guide is a recording, or a score that the built voice sings first (research/voice/tools/built.py). Returns audio, bpm, key, lines."""
     if not src.endswith(".txt"):
         if not a.lyrics: raise ValueError("a recording as guide needs its words")
         return read(src), a.bpm, a.key, [l.strip() for l in re.split(r"[/\n]", a.lyrics) if l.strip()], os.path.splitext(os.path.basename(src))[0]
     st = os.path.splitext(os.path.basename(src))[0]; bpm, key, snd, lines = 120., "A minor", None, []
     if not glob.glob(f"{ROOT}/sounds/{st}/*-v1-1.wav"):  # not sung yet: the built voice sings it (a score already sung by any singer is used as it is)
-        r = subprocess.run([f"{ROOT}/.venv/bin/python", f"{ROOT}/tools/vocal.py", "write", src], capture_output=True, text=True, cwd=ROOT)
+        r = subprocess.run([f"{ROOT}/.venv/bin/python", f"{ROOT}/research/voice/tools/built.py", "write", src], capture_output=True, text=True, cwd=ROOT)
         if r.returncode: raise ValueError(r.stderr.strip())
     for l in open(src):
         w = re.sub(r"(^|\s)#.*", "", l).split()

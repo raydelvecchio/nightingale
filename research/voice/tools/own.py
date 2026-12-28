@@ -1691,7 +1691,7 @@ def bank_perform(syl, V, seed=1, lead=.45):
     return vocode(mel, hz), tl["lead"]
 
 
-# ---------------------------------------------------------------- writing a score to sounds/, as vocal.py does
+# ---------------------------------------------------------------- writing a score to sounds/, as the hand-built singer (built.py) does
 def polish(x):
     from scipy.signal import butter, sosfilt
     x = sosfilt(butter(2, 70, "high", fs=SR, output="sos"), x); return x / (np.percentile(np.abs(x), 99.9) + 1e-9) * .5

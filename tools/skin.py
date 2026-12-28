@@ -1,9 +1,11 @@
 """The skin: a built guide vocal goes in, the same performance in a human voice comes out. Words, notes and timing stay; only who is singing changes.
-skin.py render GUIDE.wav OUT.wav --voice REF.wav|NAME [--method seed|seed-big|match|nsf|bigvgan] [--steps 30] [--cfg 0.7] [--shift SEMITONES] [--seed N]
+skin.py render GUIDE.wav OUT.wav --voice REF.wav|NAME [--method seed-big|seed|match|nsf|bigvgan] [--steps 30] [--cfg 0.7] [--shift SEMITONES] [--seed N]
 skin.py voices | check GUIDE.wav OUT.wav [--voice V] [--words "..."] | picture IN.wav OUT.png | paint IMAGE.png OUT.wav [--pitch GUIDE.wav|HZ]
-Methods: seed = Seed-VC singing conversion (zero-shot; the one to use), sung by a pitch-driven vocoder on the guide's exact note curve, which keeps
-the voice as clean as the guide. seed-big = the same through Seed-VC's own BigVGAN vocoder (pitch wanders, static between the harmonics). match = every guide frame replaced by the reference singer's nearest frames (no big model; loses words).
-nsf / bigvgan = the guide straight through a neural vocoder (a control: it does not humanise); nsf with --voice also takes the singer's overall tone.
+  --method seed-big   the default, and the one to use: the person rated it 5. Seed-VC changes who is singing and makes the sound itself (its own sound stage, BigVGAN)
+  --method seed       the person rated it 3. The same change of singer, then sung again by a second sound stage that follows the guide's exact note curve: the pitch is locked, the highs buzz. Also spelled seed-nsf
+  The two names swapped on 27 December 2026: in notes written before then, "seed" is today's seed-big. `as=` on a sung line asks for seed-big by name (tools/steer.py)
+Other methods: match = every guide frame replaced by the reference singer's nearest frames (no big model; loses words).
+nsf / bigvgan = the guide straight through a sound stage alone (a control: it does not humanise); nsf with --voice also takes the singer's overall tone.
 Everything lives in models/skin/ (its own Python and the downloaded weights); the output is stereo 44.1k 24-bit, the length of the guide and in time with it."""
 import json, os, subprocess, sys, time
 
@@ -248,13 +250,13 @@ def timing(a, b):
     return dict(lag_ms=round(g, 1), starts_ms=round(float(np.median(loc)), 1), typical_ms=round(float(np.median(np.abs(loc))), 1), worst_ms=round(float(loc[np.argmax(np.abs(loc))]), 1), within10=f"{int((np.abs(loc) <= 10).sum())} of {len(loc)}")
 
 
-def render(guide, out, voice, method="seed", steps=30, cfg=.7, shift=0., rnd=0, quiet=False):
+def render(guide, out, voice, method="seed-big", steps=30, cfg=.7, shift=0., rnd=0, quiet=False):
     x = load(guide); t0 = time.time()
     if method in ("seed", "seed-nsf", "seed-big"): y = seed(x, load(voice_path(voice)), steps, cfg, shift, rnd, voc="bigvgan" if method == "seed-big" else "nsf")
     elif method == "match": y = match(x, load(voice_path(voice)), shift)
     elif method == "nsf": y = tint(x, load(voice_path(voice)) if voice else None, shift)
     elif method == "bigvgan": y = bigvgan(mel(x))
-    else: raise ValueError("method is seed, seed-big, match, nsf or bigvgan")
+    else: raise ValueError("method is seed-big (the default, rated 5), seed (rated 3), match, nsf or bigvgan")
     y = np.pad(y.astype("f8"), (0, max(0, len(x) - len(y))))[:len(x)]; d = lag_ms(x, y)
     if abs(d) > 1 and abs(d) < 100: s = int(round(d * SR / 1000)); y = np.r_[y[s:], np.zeros(s)] if s > 0 else np.r_[np.zeros(-s), y[:s]]  # pull it back onto the guide
     slide = lambda z, ms: (lambda k: np.r_[z[k:], np.zeros(k)] if k > 0 else np.r_[np.zeros(-k), z[:len(z) + k]] if k < 0 else z)(int(round(ms * SR / 1000)))
@@ -339,11 +341,11 @@ def opts(a, **d):
 
 
 if __name__ == "__main__":
-    USE = __doc__.split("\n")[1] + "\n" + __doc__.split("\n")[2]
+    USE = "\n".join(__doc__.split("\n")[1:6])  # the two command lines and which method is which
     try:
         c = sys.argv[1] if len(sys.argv) > 1 else ""; p, o = opts(sys.argv[2:])
         if c == "render" and len(p) == 2 and (o.get("voice") or o.get("method") in ("nsf", "bigvgan")):
-            render(p[0], p[1], o.get("voice"), o.get("method", "seed"), int(o.get("steps", 30)), float(o.get("cfg", .7)), float(o.get("shift", 0)), int(o.get("seed", 0)))
+            render(p[0], p[1], o.get("voice"), o.get("method", "seed-big"), int(o.get("steps", 30)), float(o.get("cfg", .7)), float(o.get("shift", 0)), int(o.get("seed", 0)))
         elif c == "voices": voices()
         elif c == "check" and len(p) == 2: check(p[0], p[1], o.get("voice"), o.get("words"))
         elif c == "picture" and len(p) == 2: picture(p[0], p[1], int(o.get("zoom", 4)))

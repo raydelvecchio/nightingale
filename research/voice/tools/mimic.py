@@ -9,8 +9,8 @@ from scipy.ndimage import median_filter
 
 ROOT = os.path.abspath(os.path.join(__file__, "../../../.."))  # this file is in research/voice/tools: four steps up is the repository
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), f"{ROOT}/tools"]  # the research tools beside this file, then the studio's tools (vocal, phones, ear)
-import vocal
-from vocal import blur, SR
+import vocal, built  # vocal: the score format and its bodies (studio). built: the hand-built singer and its habits (here)
+from built import blur, SR
 from phones import say, syllables, VOW
 
 DIR = os.environ.get("MIMIC_DIR", f"{ROOT}/build/mimic"); WORDS = f"{ROOT}/scores/singers.json"; LAB = f"{ROOT}/research/voice/data/voice-lab.json"
@@ -181,14 +181,14 @@ def blind(A):
 def sing_like(rec, V, mode="own", habit=None, seed=3, copy=False):
     """The built voice sings the recording's words at the recording's times. own: its own pitch and loudness. puppet: the real singer's pitch and loudness move the built throat.
     copy (only ever for measuring, never written to a file): the voice box is handed this very take's measured spectra, which shows the best that adding overtones and noise could ever do."""
-    path = rec if os.path.exists(rec) else f"{ROOT}/singers/{rec}.wav"; W = words_of(path); A = hear(path); syl = plan(W) if W else blind(A); A = A if mode == "puppet" else None; old = dict(vocal.HABIT)
-    if habit: vocal.HABIT.update(habit)
+    path = rec if os.path.exists(rec) else f"{ROOT}/singers/{rec}.wav"; W = words_of(path); A = hear(path); syl = plan(W) if W else blind(A); A = A if mode == "puppet" else None; old = dict(built.HABIT)
+    if habit: built.HABIT.update(habit)
     try:
         lead = .45; pup = None
         if A is not None: pup = dict(pitch=nblur(A["p"], 2), level=A["lv"] - np.percentile(A["lv"][~np.isnan(A["p"])], 90), rate=HP, track=envelope(load(path), A) if copy else None)
-        y, lead = vocal.perform(syl, V, seed, lead, puppet=pup)
-    finally: vocal.HABIT.clear(); vocal.HABIT.update(old)
-    y = vocal.polish(y)[int(lead * SR):]
+        y, lead = built.perform(syl, V, seed, lead, puppet=pup)
+    finally: built.HABIT.clear(); built.HABIT.update(old)
+    y = built.polish(y)[int(lead * SR):]
     if A is not None:  # ride the loudness so it follows the real singer's, wherever both are sounding
         n = min(len(A["lv"]), int(len(y) / SR * HP)); i = (np.arange(n) * SR / HP).astype(int); mine = 10 * np.log10(blur(y * y, .01 * SR)[i] + 1e-12); v = ~np.isnan(A["p"][:n]); g = np.where(v, (A["lv"][:n] - np.percentile(A["lv"][:n][v], 90)) - (mine - np.percentile(mine[v], 90)), 0)
         g = blur(np.clip(g, -15, 15), .04 * HP); y = y * 10 ** (np.interp(np.arange(len(y)) / SR * HP, np.arange(n), g) / 20)
@@ -214,7 +214,7 @@ def segments(k, V=None, slip=.12):
     """Where each speech sound of a known recording lies. The built voice sings the line with the drawn mouth at the real word times, and its sounds are then slid (by at most `slip` seconds) to where the real take sounds most like them."""
     from librosa.sequence import dtw
     from scipy.spatial.distance import cdist
-    y = sing_like(k, dict(V or body(k), box=0), "puppet"); segs = vocal.perform.segs; A = hear(y); B = hear(f"{ROOT}/singers/{k}.wav")
+    y = sing_like(k, dict(V or body(k), box=0), "puppet"); segs = built.perform.segs; A = hear(y); B = hear(f"{ROOT}/singers/{k}.wav")
     def prep(X): n = min(len(X["mel"]), len(X["p"]) // 2); l = X["lv"][:n * 2:2]; ref = np.percentile(l, 95); m = np.maximum(X["mel"][:n] - ref, -60); return m - m[l > ref - 40].mean(0)
     ca, cb = prep(A), prep(B); C = cdist(ca, cb, "cityblock") / 48; i, j = np.indices(C.shape); C = np.where(np.abs(i - j) > slip * HM, 1e6, C); _, wp = dtw(C=C); wp = wp[::-1]; ti = np.arange(len(ca)); tj = np.array([np.median(wp[wp[:, 0] == q, 1]) if (wp[:, 0] == q).any() else q for q in ti])
     f = lambda t: float(np.interp(t * HM, ti, blur(tj, 2)) / HM); return [(ph, f(a), max(f(z), f(a) + .01), note) for ph, a, z, note in segs]
@@ -231,7 +231,7 @@ def _learn(k):
 
 def learn():
     """Teach the voice box: average, over the real singers of each sex, the overtone and noise levels of every speech sound at four moments through it (vowels at low, middle and high pitch).
-    The test singers are left out, so they can show honestly how well the tables sing someone they never met. Writes scores/voice-tables.json: numbers only."""
+    The test singers are left out, so they can show honestly how well the tables sing someone they never met. Writes research/voice/data/voice-tables.json: numbers only."""
     from concurrent.futures import ProcessPoolExecutor
     import voicebox as vb; who = [k for k in people() if k not in TEST["f"] + TEST["m"]]; T = dict(f={}, m={}); lab = crowd()
     with ProcessPoolExecutor(10) as ex: R = dict(ex.map(_learn, who))
@@ -496,11 +496,11 @@ def stand(B=None, H=None, who=None, show=True, soft=False):
 
 def fit(rounds=6, what="all", box=False):
     """Search for the bodies and habits that bring the built voice closest to the real singers. Each round tries eleven changes to a few numbers on a fresh handful of singers and keeps the best if it beats the current numbers on those same singers.
-    The state is kept between runs in the lab folder, so run it again to go on. `bake` then prints what to write into vocal.py."""
+    The state is kept between runs in the lab folder, so run it again to go on. `bake` then prints what to write into built.py."""
     from concurrent.futures import ProcessPoolExecutor
     f = f"{DIR}/fit.json"; S = json.load(open(f)) if os.path.exists(f) else dict(B=dict(f={}, m={}), H={}, step=.15, log=[]); rng = np.random.default_rng(len(S["log"]) + 1); os.makedirs(DIR, exist_ok=True); S["B"]["box"] = int(box)
     space = [("H", k, *v) for k, v in HABITS.items()] * (what != "throat") + [(s, k, *v) for s in "fm" for k, v in {**THROAT, **(MANNER if what != "throat" else {})}.items()]; modes = ("puppet",) if what == "throat" else ("own",) if what == "habit" else ("puppet", "own")
-    def get(S, w, k): return (S["H"].get(k, vocal.HABIT[k]) if w == "H" else S["B"][w].get(k, body("f1" if w == "f" else "m1", box=S["B"].get("box"))[k]))
+    def get(S, w, k): return (S["H"].get(k, built.HABIT[k]) if w == "H" else S["B"][w].get(k, body("f1" if w == "f" else "m1", box=S["B"].get("box"))[k]))
     with ProcessPoolExecutor(12) as ex:
         for r in range(rounds):
             t0 = time.time(); who = list(rng.choice(TRAIN["f"], 2, replace=False)) + list(rng.choice(TRAIN["m"], 2, replace=False)); C = [S]
@@ -557,7 +557,7 @@ def held(A, least=.6):
 
 
 def rules():
-    """The numbers behind the habits in vocal.py: what real singers do, measured on singers/. Printed, and kept in research/voice/data/voice-lab.json under "rules"."""
+    """The numbers behind the habits in built.py: what real singers do, measured on singers/. Printed, and kept in research/voice/data/voice-lab.json under "rules"."""
     lab = crowd(); out = {}
     for nm, vib in (("with vibrato", True), ("straight tone", False)):
         P = people(vib=vib); R = [r for k in P for r in held(hear(f"{ROOT}/singers/{k}.wav"))]; md = lambda q: [round(float(v), 2) for v in np.nanmedian([r[q] for r in R], 0)] if np.ndim(R[0][q]) else round(float(np.median([r[q] for r in R])), 2)
@@ -576,7 +576,7 @@ def rules():
 
 
 def bake():
-    """What the search found, as lines for vocal.py."""
+    """What the search found, as lines for built.py."""
     S = json.load(open(f"{DIR}/fit.json")); print("HABIT changes:", ", ".join(f"{k}={v:g}" for k, v in S["H"].items()))
     for s, nm in (("f", "mae" if S["B"].get("box") else "ana"), ("m", "sol" if S["B"].get("box") else "leo")): print(f"{nm}:", ", ".join(f"{k}={v:g}" for k, v in S["B"][s].items()))
     return S

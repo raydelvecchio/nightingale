@@ -179,13 +179,10 @@ const C: Record<string, (...x: any[]) => any> = {
       await ping();
     } else fail('audition | add GROUP FILE... [--line "text"] | about GROUP "Title" "what it is" | ratings | drop GROUP[/NAME] | shelve [GROUP[/NAME]...] | unshelve GROUP[/NAME]...');
   },
-  async vocal() { // SCORE | try "words" [BODY] [NOTE] | judge SET | bodies | check FILE.. | compare A B | lab ...
-    const [what, ...r] = a; if (!what) fail('vocal SCORE | try "words" [BODY] [NOTE] | judge SET | bodies | check FILE | compare A B | lab ...'); const py = (f: string, ...x: string[]) => { const q = run([".venv/bin/python", f, ...x]); if (!q.ok) fail(q.err); console.log(q.out); };
-    if (what === "try") { py("tools/vocal.py", "try", ...r); await C.hear("lab/try"); }
-    else if (what === "judge" || what === "bodies") py("tools/vocal.py", what, ...r);
-    else if (what === "check" || what === "compare") py("tools/ear.py", what, ...r.map(f => existsSync(f) ? f : resolve(process.env.PWD ?? ".", f)));
-    else if (what === "lab") py("research/voice/tools/mimic.py", ...r);
-    else { const f = [what, `scores/${what}.txt`].find(q => q.endsWith(".txt") && existsSync(q)) ?? fail(`no score '${what}'`); py("tools/vocal.py", "write", f); await C.hear(basename(f, ".txt")); }
+  vocal() { // check FILE... | compare A B: how human a sung voice sounds, measured against real singers (tools/ear.py). The hand-built voice this command used to drive is ended: research/voice/tools
+    const [what, ...r] = a; const use = "vocal check FILE... | compare A B";
+    if (what !== "check" && what !== "compare") fail(what ? `'vocal ${what}' drove the hand-built voice, which is ended and is research now (research/voice/tools/README.md). To sing words: ./nightingale sing "WORDS". Left here: ${use}` : use);
+    const q = run([".venv/bin/python", "tools/ear.py", what, ...r.map(f => existsSync(f) ? f : resolve(process.env.PWD ?? ".", f))]); if (!q.ok) fail(q.err); console.log(q.out);
   },
   spark() { const l = read(".claude/skills/nightingale/sparks.txt").split("\n").filter(x => x && !x.startsWith("#")); const by: Record<string, string[]> = {}; for (const x of l) { const [k, ...v] = x.split(": "); (by[k] ??= []).push(v.join(": ")); } for (const [k, v] of Object.entries(by)) console.log(`${k}: ${v[Math.floor(Math.random() * v.length)]}`); },
   doctor() { const r = run([".venv/bin/python", "tools/doctor.py"]); console.log(r.out || r.err); if (!r.ok) process.exit(1); },

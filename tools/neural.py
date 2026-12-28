@@ -725,35 +725,35 @@ def serve(idle=20.):
 
 
 def flat(names=None):
-    """For bin/sing (engine/sing.c), which reads no YAML and no JSON: every installed voice's settings as plain lines in models/svs/voices/NAME/sing.txt, and the word dictionary (first way of
-    saying each word, with its stress marks) as models/svs/words.txt. Run at install time; bin/sing checks the `file` lines against the disk and hands a job back to this singer when a voice
-    has no such file or its files have changed, and this singer then writes it anew. Returns the voices written."""
+    """For bin/sing (engine/sing.c), which reads no YAML and no JSON: every installed voice's settings as plain lines of tab-separated fields in models/svs/voices/NAME/sing.txt, and the word
+    dictionary (the first way of saying each word, with its stress marks) as models/svs/words.txt. Run at install time; bin/sing checks the `file` lines against the disk and hands a job back
+    to this singer when a voice has no such file or its files have changed, and this singer then writes it anew. Returns the voices written."""
     out = []; wf = f"{SVS}/words.txt"
     if not os.path.exists(wf):
         import cmudict
         d = cmudict.dict(); open(wf, "w").write("".join(f"{w} {' '.join(d[w][0])}\n" for w in sorted(d) if re.fullmatch(r"[a-z']+", w)))
     for nm in names or banks():
-        b = bank(nm); A = b.cfg; top = f"{SVS}/voices/{nm}"; rel = lambda f: os.path.relpath(f, SVS); L = ["sing 1", f"voice {nm}", f"hop {b.hop!r}", f"lim {GENDER.get(nm, .15)!r}"]
+        b = bank(nm); A = b.cfg; top = f"{SVS}/voices/{nm}"; rel = lambda f: os.path.relpath(f, SVS); L = [["sing", 1], ["voice", nm], ["hop", repr(b.hop)], ["lim", repr(GENDER.get(nm, .15))], ["lend", LEND.get(nm, "-")]]
         vd = next((d for d in (os.path.join(A["_dir"], str(A.get("vocoder", "dsvocoder"))), A["_dir"] + "/dsvocoder", f"{SVS}/vocoders/{A.get('vocoder')}") if os.path.exists(d + "/vocoder.yaml")), None)
         try:
             if not vd: raise ValueError("no vocoder")
-            r = span(nm); L += [f"span {r[0]!r} {r[1]!r}"] if r else []; L.append("colours " + " ".join(b.colours))
+            r = span(nm); L += [["span", repr(float(r[0])), repr(float(r[1]))]] if r else []; L.append(["colours", *b.colours])
             for k, cfg, model in (("dur", b.sub["dsdur"], "dur"), ("pitch", b.sub["dspitch"], "pitch"), ("variance", b.sub["dsvariance"], "variance"), ("acoustic", A, "acoustic")):
                 if not cfg: continue
                 ph, lg = b.tokens(cfg); en = b.english(cfg); t = dict(SP=ph["SP"], AP=ph.get("AP", ph["SP"]), AX=ph["en/ax"] if "en/ax" in ph else ph["ax"] if "ax" in ph else ph[en["AH"]], **{a: ph[c] for a, c in en.items()})
-                L.append(f"stage {k} {rel(cfg['_dir'])} {cfg.get('linguistic', '-') if k != 'acoustic' else '-'} {cfg[model]} {lg.get('en', 0)}"); L.append(f"tok {k} " + " ".join(f"{a}={v}" for a, v in t.items()))
-                L.append(f"spk {k} " + " ".join(f"{b.short(x)}={rel(os.path.join(cfg['_dir'], x) + ('' if str(x).endswith('.emb') else '.emb'))}" for x in cfg.get("speakers") or []))
-            L.append("predict " + " ".join(k for k in ("energy", "breathiness", "voicing", "tension") if (b.sub["dsvariance"] or {}).get(f"predict_{k}")))
-            L.append("use " + " ".join(k for k in ("energy", "breathiness", "voicing", "tension") if A.get(f"use_{k}_embed")))
-            md = float(A.get("max_depth", 0) or 0); L.append(f"mel {A.get('mel_base', '10')} {float(A.get('mel_fmin', 40))!r} {float(A.get('mel_fmax', 16000))!r} {(md if 0 < md <= 1 else md / 1000 if md > 1 else 1.)!r}")
-            vc = yaml.safe_load(open(vd + "/vocoder.yaml")); L.append(f"vocoder {rel(vd)} {vc['model']} {vc.get('mel_base', '10')} {vc.get('sample_rate', 44100)}")
+                L.append(["stage", k, rel(cfg["_dir"]), cfg.get("linguistic", "-") if k != "acoustic" else "-", cfg[model], lg.get("en", 0)]); L.append(["tok", k, *(f"{a}={v}" for a, v in t.items())])
+                L.append(["spk", k, *(f"{b.short(x)}={rel(os.path.join(cfg['_dir'], x) + ('' if str(x).endswith('.emb') else '.emb'))}" for x in cfg.get("speakers") or [])])
+            L.append(["predict", *(k for k in ("energy", "breathiness", "voicing", "tension") if (b.sub["dsvariance"] or {}).get(f"predict_{k}"))])
+            L.append(["use", *(k for k in ("energy", "breathiness", "voicing", "tension") if A.get(f"use_{k}_embed"))])
+            md = float(A.get("max_depth", 0) or 0); L.append(["mel", A.get("mel_base", "10"), repr(float(A.get("mel_fmin", 40))), repr(float(A.get("mel_fmax", 16000))), repr(md if 0 < md <= 1 else md / 1000 if md > 1 else 1.)])
+            vc = yaml.safe_load(open(vd + "/vocoder.yaml")); L.append(["vocoder", rel(vd), vc["model"], vc.get("mel_base", "10"), vc.get("sample_rate", 44100)])
             fs = sorted(f"{d}/{f}" for t_ in [top, *([vd] if not vd.startswith(top + "/") else [])] for d, _, ff in os.walk(t_) for f in ff if f.endswith((".onnx", ".emb", ".yaml", ".json", ".txt")) and f != "sing.txt")
-            L += [f"file {rel(f)} {os.path.getsize(f)} {os.stat(f).st_mtime_ns}" for f in fs] + ([] if os.path.exists(f"{top}/range.json") else [f"file {rel(top)}/range.json -1 0"])
-            if any(len(rel(f).split()) != 1 for f in fs): raise ValueError("a file name with a space in it")
+            L += [["file", rel(f), os.path.getsize(f), os.stat(f).st_mtime_ns] for f in fs] + ([] if os.path.exists(f"{top}/range.json") else [["file", f"{rel(top)}/range.json", -1, 0]])
+            if any("\t" in str(x) or "\n" in str(x) for l in L for x in l): raise ValueError("a file name with a tab in it")
         except (ValueError, KeyError, OSError) as e:
             if os.path.exists(f"{top}/sing.txt"): os.remove(f"{top}/sing.txt")
             print(f"  {nm}: bin/sing cannot sing it ({e}); tools/neural.py does"); continue
-        tmp = f"{top}/sing.txt.{os.getpid()}"; open(tmp, "w").write("\n".join(x.rstrip() for x in L) + "\n"); os.replace(tmp, f"{top}/sing.txt"); out.append(nm)
+        tmp = f"{top}/sing.txt.{os.getpid()}"; open(tmp, "w").write("".join("\t".join(str(x) for x in l) + "\n" for l in L)); os.replace(tmp, f"{top}/sing.txt"); out.append(nm)
     return out
 
 

@@ -119,7 +119,7 @@ def vox(song, out):
                 raise ValueError(f"bad voice name '{name}'")
             o = dict(a.split("=", 1) for a in kv)
             if set(o) & GONE or "take" not in o or re.match(r"(act|cast)-", o["take"]):
-                raise ValueError(f"voice '{name}' breaks the voice rule: real people only, no generated voices, no tuning or stretching. Use take=RECORDING, or write it from real singers with ./nightingale sing")
+                raise ValueError(f"voice '{name}' breaks the voice rule: real people only, no generated voices, no tuning or stretching. Use take=RECORDING for a recording of a person. For sung words use a `sing` line, not a `voice` line: ./nightingale sing 'WORDS' writes one")
             if set(o) - KEYS:
                 raise ValueError(f"unknown setting {sorted(set(o) - KEYS)}")
             h = hashlib.sha1(json.dumps([VERSION, text, bpm if "snap" in o else 0]).encode()).hexdigest()
