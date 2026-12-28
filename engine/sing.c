@@ -702,11 +702,11 @@ static void level(const float *mel, int N, int nb, int ln, double *lv) {  // dB 
         else { for (int k = 0; k < nb; k++) d[k] = exp((double)(2 * m[k]) * log(10)); lv[i] = log(psum(d, nb) / nb + 1e-9) * 10 / log(10); }
     }
 }
-static double arrives(const double *p, int n, double m, int nv, double hop) {
-    // Where a note arrives, in semitones from its written pitch m (`arrives` in tools/neural.py, step for step). p: the pitch over the syllable's vowel (nv frames) and the l, m, n, ng, r, w, y
-    // straight after it. A long vowel (0.35 s or more): the middle value of its 25 to 90%. A shorter one: of the stretches of 58 ms that stay inside 30 cents, the one nearest the written
-    // note (a slow slide in can rest on a shelf of its own on the way); when no stretch is that calm, the calmest
-    if (nv >= (int)(.35 / hop + .5)) { int c0 = (int)(nv * .25), c1 = (int)(nv * .9); if (c1 < c0 + 1) c1 = c0 + 1; return median(p + c0, c1 - c0) - m; }
+static double arrives(const double *p, int n, double m, double hop) {
+    // Where a note arrives, in semitones from its written pitch m (`arrives` in tools/neural.py, step for step). p: the pitch over the note's sung part, n frames: the syllable's vowel and the
+    // l, m, n, ng, r, w, y straight after it. A long sung part (0.55 s or more): the middle value of its 25 to 90%. A shorter one: of the stretches of 58 ms that stay inside 30 cents, the one
+    // nearest the written note (a slow slide in can rest on a shelf of its own on the way); when no stretch is that calm, the calmest
+    if (n >= (int)(.55 / hop + .5)) { int c0 = (int)(n * .25), c1 = (int)(n * .9); if (c1 < c0 + 1) c1 = c0 + 1; return median(p + c0, c1 - c0) - m; }
     int w = (int)(.058 / hop + .5), bc = 2; double bk = 0, bo = 0; if (w < 3) w = 3; if (w > n) w = n;
     for (int q = 0; q + w <= n; q++) {
         double lo = p[q], hi = p[q]; for (int z = 1; z < w; z++) { if (p[q + z] < lo) lo = p[q + z]; if (p[q + z] > hi) hi = p[q + z]; }
@@ -852,7 +852,7 @@ static void perform(const Syl *syl, int n, const char *spec, long long sd, doubl
                 while (v0 + nv < d && isv[s + v0 + nv]) nv++;  // the vowel's frames inside this note
                 for (ns = nv; nv && v0 + ns < d && son[s + v0 + ns]; ) ns++;
                 if (nrest[k] || ns < 3) continue;
-                double off = arrives(pit + s + v0, ns, nmidi[k], nv, hop);
+                double off = arrives(pit + s + v0, ns, nmidi[k], hop);
                 if (fabs(off) * 100 > C.v[NEAR]) for (int z = s; z < s + d && z < N; z++) { base[z] = off; any |= off != 0; }
             }
             if (!any) break;

@@ -139,14 +139,23 @@ With `tune=0` the singer's own intonation is left alone, and it settles on the w
 
 A scoop is delivery; the arrival is the pitch. The evidence is a rating: the man's hook exactly as the take he rated 5 (twice) was sung starts 'hold' with about 80 ms more than a semitone under the note and then holds within 33 cents through the 'l'. A reading that counts the slide calls that held note 89 cents flat; the reading below calls it 16 cents off.
 
-`arrives(p, m, nv, hop)` in `tools/neural.py` (and the same function, step for step, in `engine/sing.c`) is the definition. In words:
+`arrives(p, m, hop)` in `tools/neural.py` (and the same function, step for step, in `engine/sing.c`) is the definition: p is the pitch over the note's sung part in note numbers, one value each `hop` seconds; m is the written note; it returns semitones off. In words:
 
 1. The sung part of a note. In the singer, which knows the sounds: the frames of the syllable's vowel that lie inside the note, plus the frames of any l, m, n, ng, r, w or y that follow the vowel without a break, up to the end of the note (those carry the pitch as a vowel does: 'hold' arrives on its l). A note with fewer than 3 such frames is not read. One frame is 512 samples at 44.1 kHz, 11.6 ms.
-2. A long vowel, 0.35 s or more (30 frames): the reading is the middle value (median) of the pitch from 25% to 90% of the vowel. On a long note a slide in, a fall away and vibrato do not move that.
-3. A shorter one: slide a window of 58 ms (5 frames) along the sung part, one frame at a time. A window is calm when its highest and lowest pitch are less than 30 cents apart: the singer has settled. Of the calm windows take the one whose median lies nearest the written note; when no window is calm, the one with the smallest spread. The reading is that window's median. Nearest, because a slow slide in can rest on a shelf of its own on the way up (the first version of this finder took the calmest half of the vowel, landed on that shelf, and moved 'hold' up 151 to 179 cents: wrong, and withdrawn the same hour).
-4. The result is the reading minus the written pitch, in cents.
+2. A long sung part, 0.55 s or more (47 frames): the reading is the middle value (median) of the pitch from 25% to 90% of it. On a long note a slide in, a fall away and vibrato do not move that.
+3. A shorter one: slide a window of 58 ms (5 frames) along the sung part, one frame at a time. A window is calm when its highest and lowest pitch are less than 30 cents apart: the singer has settled. Of the calm windows take the one whose median lies nearest the written note; when no window is calm, the one with the smallest spread (the first one on a tie, in both cases). The reading is that window's median. Nearest, because a slow slide in can rest on a shelf of its own on the way up.
+4. The result is the reading minus the written pitch.
 
-On a recorded sound, for a check that has no list of sounds: track the pitch every 5 ms (the numbers below used pyworld's harvest and stonemask at 16 kHz); for each written note take the first unbroken voiced stretch of at least 30 ms that begins between 30 ms before the note's written start and its end, cut at the note's written end; apply steps 2 to 4 to it with the stretch's own length in place of the vowel's (0.35 s is 70 frames, 58 ms is 12 frames); take whole octaves off the result first if the take sits an octave from the score. A voiced stretch also holds z, v, b, d, g and any voiced start of the next word, which the singer's own reading leaves out; with "nearest calm window" that can only make a note easier to pass, never harder.
+On a recorded sound, for a check that has no list of sounds (`heard` in the measuring script did exactly this, and the table below has its numbers under "on the sound"):
+
+1. Track the pitch every 5 ms. The numbers below used pyworld's `harvest` then `stonemask` on the sound brought to 16 kHz, 60 to 1200 Hz.
+2. For a written note that starts at a seconds and lasts d: look at the frames from a - 0.03 to a + d. The sung part is the LONGEST run of frames in which every frame has a pitch and lies less than 100 cents from the frame before it. Do not trust the tracker's voiced flag alone: it gives pitches to f, t, k and s as well, but those jump by hundreds of cents from frame to frame, and the 100-cent rule cuts them off. A run of less than 30 ms (6 frames) is not read.
+3. Apply steps 2 to 4 above to that run with 5 ms frames: long is 110 frames or more, the window is 12 frames.
+4. If the take sits one or more octaves from the score, take whole octaves off first (the middle value of all the notes' results, rounded to 1200 cents).
+
+Two things were tried and withdrawn on the way, both the same hour: the calmest HALF of the vowel (it landed on the slide's shelf and moved 'hold' up 151 to 179 cents), and telling a long note by its vowel alone (0.35 s), which cannot be told on a recorded sound, where a short vowel and the voiced consonants after it look like one long note.
+
+What the reading does not do: on a long note it is the true centre. On a shorter note with wide vibrato a calm stretch is a peak or a trough, so the reading can be up to the vibrato's depth nearer the written note than the centre is. It forgives; it never accuses a note that settles on its pitch.
 
 Limits in use: 35 cents is where `tune=vowel` moves a note; 50 cents is the studio's check.
 

@@ -269,14 +269,15 @@ def val(k, v):
     return v if k in ("pitch", "body") or (k, v) == ("tune", "vowel") else float(v)
 
 
-def arrives(p, m, nv, hop):
+def arrives(p, m, hop):
     """Where a note arrives, in semitones from its written pitch m: the one reading of 'is this note on pitch' (research/voice/notes/fast.md has it in words, for a recorded sound too).
-    p: the pitch, in note numbers, frame by frame (hop seconds apart) over the syllable's vowel and the l, m, n, ng, r, w, y straight after it; nv: how many of those frames are the vowel.
-    A long vowel (0.35 s or more): the middle value of its 25 to 90%, which a slide in, a fall away and vibrato do not move. A shorter one: among the stretches of 58 ms whose pitch stays
+    p: the pitch, in note numbers, frame by frame (hop seconds apart) over the note's sung part: the syllable's vowel and the l, m, n, ng, r, w, y straight after it.
+    A long sung part (0.55 s or more): the middle value of its 25 to 90%, which a slide in, a fall away and vibrato do not move. A shorter one: among the stretches of 58 ms whose pitch stays
     inside 30 cents (the singer has settled), the one nearest the written note, because a slow slide in can rest on a shelf of its own on the way; when no stretch is that calm, the calmest."""
-    if nv >= int(.35 / hop + .5): c0 = int(nv * .25); return float(np.median(p[c0:max(int(nv * .9), c0 + 1)])) - m
-    w = min(max(3, int(.058 / hop + .5)), len(p)); best = None
-    for q in range(len(p) - w + 1):
+    n = len(p)
+    if n >= int(.55 / hop + .5): c0 = int(n * .25); return float(np.median(p[c0:max(int(n * .9), c0 + 1)])) - m
+    w = min(max(3, int(.058 / hop + .5)), n); best = None
+    for q in range(n - w + 1):
         r = float(p[q:q + w].max() - p[q:q + w].min()); o = float(np.median(p[q:q + w])) - m; k = (0, abs(o)) if r < .30 else (1, r)
         if best is None or k < best[0]: best = (k, o)
     return best[1]
@@ -405,7 +406,7 @@ def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
             s = a; a += d; w = isv[s:s + d]; v0 = int(np.argmax(w)) if d else 0; nv = (int(np.argmin(w[v0:])) or d - v0) if d and w[v0] else 0; ns = nv  # the vowel's frames inside this note
             while nv and v0 + ns < d and son[s + v0 + ns]: ns += 1
             if r or ns < 3: continue
-            off = arrives(pit[s + v0:s + v0 + ns], m, nv, hop)
+            off = arrives(pit[s + v0:s + v0 + ns], m, hop)
             if abs(off) * 100 > C["near"]: base[s:s + d] = off; moved[j] = moved.get(j, 0.) + off * 100
         if not base.any(): break
         pit = pit - gaussian_filter1d(base, .03 / hop)
