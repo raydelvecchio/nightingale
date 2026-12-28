@@ -1,6 +1,6 @@
 # Steering sung vocals (`tools/steer.py`)
 
-Running notes. A fresh agent can continue from this file alone. Last update: 2026-12-28 05:20.
+Running notes. A fresh agent can continue from this file alone. Last update: 2026-12-28 05:31.
 
 ## Ask in words, get a sung line (`steer.py say`)
 
@@ -102,9 +102,13 @@ Made with `say ... --takes 3 --sing` after `study` was run again (652 clips). Ea
 | `say_low_woman/line2-v1-1.wav` | the second English alto (usually 281 Hz; the lowest woman recorded singing English), written under her usual pitch, sung around 232 Hz, with more air and a softer press | "a low, husky woman": we don't stop till the morning light | 122 BPM, D minor | words 100%, 13 of 16 notes, vowels 4 ms behind, mean miss 7 ms, 16 of 16 timed. Husky is approximated: the model has no rasp |
 | `say_soft_man/line-v1-1.wav` (the weakest: an extra) | the English tenor, soft and breathy | "a soft, breathy man": we don't stop till the morning light | 122 BPM, D minor | words 93%, 9 of 16 notes (the weak one: "till" a minor third flat the second time), vowels 2 ms ahead, mean miss 7 ms, 14 of 16 timed |
 
+| `say_latino_man_lock/line-v1-1.wav` (an extra, at another tempo, pulled onto the grid with `lock`) | the Spanish bass, with the Spanish accent made by rule at 0.6 | "a latino man": give me love give me fire | 100 BPM, E minor | as first sung (`say_latino_man/line-v1-1.wav`): words 100%, 13 of 14 notes, but vowels 16 ms late on average, mean miss 30 ms (one syllable 133 ms late). After `steer.py lock songs/say_latino_man.txt --sound line --rounds 3`: words 96%, 13 of 14 notes, vowels 1 ms behind, mean miss 11 ms, worst 34 ms, 11 of 14 timed |
+
 `sounds/say_click/` holds each of these with a click on every beat, to hear where the grid is. The scores are `songs/say_*.txt`.
 
-What the six show: the description changes the singer (five different real singers), the height of the line (150 Hz to 370 Hz) and the tone; the tempo and key are the ones asked for; the vowels miss the grid by 6 to 9 ms on average. What they do not show: an accent learned from people (the Spanish one is made by rule), and steady pitch on the soft tenor (9, 6 and 9 of 16 notes on his three takes; holding notes dead centre with `tune=1` did not change it: 9 of 16).
+`lock` on the new pin, from that last row: mean miss 30, 12, 25, 11 ms over rounds 0 to 3. The even rounds fall back because the same syllable ("me") comes out 120 to 130 ms late on some renders and on time on others: the model's own take-to-take variation, which moving a start cannot cure. `lock` keeps the best round.
+
+What the seven show: the description changes the singer (six different real singers), the height of the line (150 Hz to 370 Hz) and the tone; the tempo and key are the ones asked for; the vowels miss the grid by 6 to 9 ms on average. What they do not show: an accent learned from people (the Spanish one is made by rule), and steady pitch on the soft tenor (9, 6 and 9 of 16 notes on his three takes; holding notes dead centre with `tune=1` did not change it: 9 of 16).
 
 ### High voices, and the words number (28 Dec, 03:24 to 03:50)
 

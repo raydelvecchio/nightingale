@@ -27,6 +27,20 @@ The rule for every entry: a person's ears outrank every score. Takes are lined u
 | The hand-built voice through a neural sound generator | 1 | |
 | DiffSinger on a line below the voice's range | 1 | |
 
+## Waiting to be heard (2026-12-28)
+
+Nothing below is rated yet. It is version 3 of our own model at step 30,000, lined up on the auditions page overnight as six groups, 37 takes. The numbers are a speech recogniser's and a voice-matching model's, and they have been wrong about this model before.
+
+| Group | What it tests | Measured |
+| --- | --- | --- |
+| Eight different singers on the same hook, and on a second melody | the complaint that every voice sounded like the same few women: four women and four men the model has learned, none of them the two altos heard so far | words understood 90 to 100%, 15 of 16 takes taken for their own singer |
+| What changed, in five pairs | old render setting against new on a woman and a man; the likeness dial; steadier held notes, for "voices are getting a bit shakier"; the model rated before against the new one | old setting 0.52 to 0.53 like the singer, new 0.69 to 0.70 |
+| The listener's own line by a Latina woman | "a latina woman singing my booty shake from the left to the right": a Spanish soprano's voice, plain and with a Spanish accent made by rule | words 100% both ways |
+| A voice pointed at a singer on the listener's records | whether a record can lend its singer's voice by reference | words 100%, 0.34 and 0.43 like the singer: a clean voice of her kind, not her |
+| Lines written from a description | the line writer choosing rhythm, tune and singer from "a latina woman", "a deep man", "a latino man", "a high, bright woman", "a low, husky woman" | words 94 to 100%, vowels 6 to 9 ms from the grid |
+
+Not shown because they did not pass: people known only from speech (the words are there, the person is not), and a soft breathy man from the line writer (pitch unsteady).
+
 ## Decisions
 
 1. **Ratings from a person are the ground truth.** Our own defect checker (`tools/ear.py`) scored the hand-built voice 93 to 100 while the listener called it a robot. Nothing is reported as good from measurements alone.
@@ -188,7 +202,7 @@ Words understood by a speech recogniser, on the hook alone or on five lines at 1
 
 Per voice, per take and per word: singer, a mix of singers or a voice by reference (`ref=` with a recording), style and its amount, energy, breath, tension, clarity of consonants, vibrato amount, how much a held note moves (`life`), sharpness, depth, technique, octave, and timing against the beat. A word can carry its own, as in `word:NOTE:BEATS:energy=2,vibrato=0`. Tension is safe to 1.5, energy and breath to 2; beyond that words are lost. `python tools/own.py voices` lists every singer the model in use knows, with sex, range and usual pitch.
 
-A whole line can also be written for a song instead of by hand: `python tools/steer.py say "WORDS" --who "DESCRIPTION" --bpm 128 --key "A minor"` writes the rhythm and tune from rules and from counts taken on the listener's records (where in the beat syllables start, how far apart, which notes of the key), then sings it and keeps the best of several takes. With the records' counts in, the same ten lines were understood 91% against 80% by rule alone.
+A whole line can also be written for a song instead of by hand: `python tools/steer.py say "WORDS" --who "DESCRIPTION" --bpm 128 --key "A minor"` writes the rhythm and tune from rules and from counts taken on the listener's records (where in the beat syllables start, how far apart, which notes of the key), then sings it and keeps the best of several takes. With the records' counts in, the same ten lines are understood as well as by rule alone (96% against 94%, inside the noise between takes) and their rhythm sits closer to the records' habits (0.85 against 0.71 on the line writer's own measure). An earlier figure of 91% against 80% came from a faulty words count on lines sung twice.
 
 ## Every approach
 
