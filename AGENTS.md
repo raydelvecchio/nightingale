@@ -13,6 +13,7 @@ Nightingale is a toolkit you operate to produce electronic music with a person l
 
 1. **NO VOICE MAY SOUND LIKE AI.** A voice is a recording of a real person, or a sung take from an engine the person has rated 4 or more on the auditions page. Their ears outrank every score: line takes up with `./nightingale audition add`, let them rate, and read what they said with `./nightingale audition ratings`. The hand-built voice (`./nightingale vocal`) was rated 1 to 2 and is ended: do not use it or work on it. Where each engine stands is in [the voice research report](research/voice/README.md). If nothing passes, the track has no voice.
 2. **Nothing may sound small, thin or fizzy.** Set `tone=` on the master and `level=` on every track, and fix every line that starts with `!` before the person hears it.
+3. **Everything is fast.** The person is talking to you while you work: a change they ask for is heard in seconds, not minutes. Build every tool so it is quick to run and quick to change: keep what is already made and redo only what changed, keep slow things loaded, and print how long each step took. If a step must be slow, play a quick draft first and say how long the full one takes.
 
 ## Which file for which job
 

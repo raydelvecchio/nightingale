@@ -23,10 +23,10 @@ Nothing here is a singing model. The voice is speech from a described speaker; t
 import glob, json, math, os, re, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); TOOLS = f"{ROOT}/tools"; HOME = f"{ROOT}/cast/_chant"
-CASTPY = f"{ROOT}/models/cast/.venv/bin/python"; OWNPY = f"{ROOT}/models/own/.venv/bin/python"; CORPUSPY = f"{ROOT}/models/corpus/.venv/bin/python"; PY = f"{ROOT}/.venv/bin/python"
+CASTPY = f"{ROOT}/models/cast/.venv/bin/python"; OWNPY = f"{ROOT}/models/own/.venv/bin/python"; PY = f"{ROOT}/.venv/bin/python"; OMNIPY = f"{ROOT}/models/omnivoice/.venv/bin/python"; OMNIW = f"{ROOT}/models/omnivoice/weights"
 for _k in ("OMP_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"): os.environ.setdefault(_k, "4")
 os.environ["MallocLargeCache"] = "0"
-_want = {"read": CASTPY, "_voc": OWNPY}.get(sys.argv[1] if len(sys.argv) > 1 else "", PY)
+_want = {"read": CASTPY, "_voc": OWNPY, "_omni": OMNIPY}.get(sys.argv[1] if len(sys.argv) > 1 else "", PY)
 if __name__ == "__main__" and os.path.exists(_want) and os.path.realpath(sys.prefix) != os.path.realpath(os.path.dirname(os.path.dirname(_want))):
     os.execv(_want, [_want, os.path.abspath(__file__), *sys.argv[1:]])  # each step runs where its model lives: speech in models/cast, the sound generator in models/own
 try: os.nice(10) if __name__ == "__main__" else None
@@ -720,6 +720,60 @@ def accent(names):
     json.dump(res, open(f"{HOME}/accent.json", "w"), indent=1); return res
 
 
+# ---------------------------------------------------------------- the other speech model, OmniVoice (runs in models/omnivoice): a voice from a short list of attributes
+def _omni(job):
+    import torch; from omnivoice import OmniVoice; from scipy.signal import resample_poly
+    j = json.load(open(job)); torch.set_num_threads(4); dev = "mps" if torch.backends.mps.is_available() else "cpu"; t0 = time.time()
+    m = OmniVoice.from_pretrained(j["weights"], device_map=dev, dtype=torch.float16 if dev == "mps" else torch.float32); say(f"  the speech model loaded in {time.time() - t0:.0f} s ({dev})")
+    for it in j["items"]:
+        torch.manual_seed(it["seed"]); np.random.seed(it["seed"]); kw = dict(text=it["text"], instruct=it["instruct"]); t0 = time.time()
+        if it.get("seconds"): kw["duration"] = float(it["seconds"])
+        elif it.get("speed"): kw["speed"] = float(it["speed"])
+        try: a = np.asarray(m.generate(**kw)[0], "f8").reshape(-1)
+        except Exception as e: say(f"  {it['id']}: nothing came out ({type(e).__name__}: {str(e)[:200]})"); continue
+        x = resample_poly(a, 147, 80); x = x / max(1e-9, float(np.abs(x).max())) * .7; z = np.zeros(int(.16 * SR)); sf.write(it["out"], np.concatenate([z, x, z]).astype("f4"), SR, subtype="PCM_24")
+        say(f"  {it['id']}: {len(x) / SR:.1f} s of speech in {time.time() - t0:.1f} s")
+
+
+def omni(name, instruct, words, n=3, rep=1, seconds=None, seed=0, text=None, speed=None):
+    """Readings by OmniVoice. instruct is a list of its attributes, not a sentence: male|female, child|teenager|young adult|middle-aged|elderly, very low|low|moderate|high|very high
+    pitch, whisper, and one accent of american, british, australian, canadian, indian, chinese, korean, japanese, portuguese, russian (no Spanish, no Nigerian, no London).
+    seconds sets the exact length of what is said (all `rep` statements together), so a line can be asked to fill its bars."""
+    import tempfile, parselmouth, steer
+    d = f"{HOME}/{name}"; os.makedirs(d, exist_ok=True); rows = json.load(open(f"{d}/readings.json")) if os.path.exists(f"{d}/readings.json") else []; line = words.rstrip(".!?")
+    tx = text or (", ".join([line[0].upper() + line[1:]] + [line] * (rep - 1)) + "."); items = []
+    for i in range(n): sd = seed * 100 + i; rid = f"omni-{sd}" + (f"x{rep}" if rep > 1 else ""); items.append(dict(id=rid, seed=sd, text=tx, instruct=instruct, seconds=seconds, speed=speed, out=f"{d}/{rid}" + (".full.wav" if rep > 1 else ".wav")))
+    for it in items:
+        if os.path.exists(it["out"]): os.remove(it["out"])
+    with tempfile.TemporaryDirectory() as td:
+        json.dump(dict(weights=OMNIW, items=items), open(f"{td}/job.json", "w")); room(); subprocess.run([OMNIPY, os.path.abspath(__file__), "_omni", f"{td}/job.json"])
+    for it in items:
+        if not os.path.exists(it["out"]): continue
+        x, _ = sf.read(it["out"], dtype="float32"); got, share = heard_words(x, " ".join([clean_words(words)] * rep)); fz = parselmouth.Sound(x.astype("f8"), SR).to_pitch_ac(time_step=.01, pitch_floor=60, pitch_ceiling=600).selected_array["frequency"]; v = fz[fz > 0]
+        nt = lambda h: steer.note(69 + 12 * math.log2(h / 440)); sec = len(x) / SR - .32
+        r = dict(id=it["id"], who=instruct, style="omni", told=instruct, text=tx, words=words, seed=it["seed"], rep=rep, engine="omnivoice", asked_seconds=seconds, heard=got or "", lost=round(1 - (share or 0.), 2), seconds=round(sec, 2), syl_per_s=round(syllable_count(words) * rep / max(.2, sec), 2),
+                 hz=float(np.median(v)) if len(v) > 5 else None, median=nt(np.median(v)) if len(v) > 5 else None, low=nt(np.percentile(v, 5)) if len(v) > 5 else None, high=nt(np.percentile(v, 95)) if len(v) > 5 else None, on=time.strftime("%Y-%m-%d %H:%M"))
+        rows = [q for q in rows if q["id"] != r["id"]] + [r]; say(f"  {r['id']:16s} {sec:4.1f} s  {r['syl_per_s']:4.1f} syl/s  pitch {r['median']} ({r['low']}-{r['high']})  words lost {r['lost']:.0%}  heard: {got}")
+    json.dump(rows, open(f"{d}/readings.json", "w"), indent=1, ensure_ascii=False)
+    if rep > 1: cut_middle(name)
+    return rows
+
+
+# ---------------------------------------------------------------- one command: words, a described voice and a song in, a guide hook placed in the song out
+def hook(name, who, words, song, styles=("bored", "shout", "chant"), n=3, dial=.9, notes="key", chain="lead", repeat=4, level=-9., write=None, low=None, more=False, reading=None):
+    """Readings are made once and kept (cast/_chant/NAME): a second run with another dial, notes or song starts from them and takes seconds. `more` adds new readings (new speakers)."""
+    t0 = time.time(); song = song if os.path.exists(song) else f"{ROOT}/starters/{song}.song"; have = os.path.exists(f"{HOME}/{name}/readings.json")
+    if more or not have:
+        subprocess.run([CASTPY, os.path.abspath(__file__), "read", name, who, words, f"styles={','.join(styles)}", f"n={n}", "rep=3", f"seed={int(time.time()) % 9000 if more else 3}"]); say(f"  readings made in {time.time() - t0:.0f} s (kept: the next run starts from them)")
+    t1 = time.time(); m = make(name, words, dial=dial, notes=notes, repeat=repeat, song=song, chain=chain, low=low, reading=reading); say(f"  on the beat and on the notes in {time.time() - t1:.0f} s"); t1 = time.time()
+    c = check(m["set"]); say(f"  checked in {time.time() - t1:.0f} s"); t1 = time.time(); wr = write or f"{m['set']}_{slug(os.path.splitext(os.path.basename(song))[0])}"
+    q = subprocess.run([PY, f"{TOOLS}/steer.py", "place", m["score"], song, "--write", wr, "--short", "--level", str(level)], capture_output=True, text=True, cwd=ROOT)
+    for l in (q.stdout + q.stderr).splitlines():
+        if l.strip() and "Warn" not in l and "pkg_res" not in l: say("  " + l.strip()[:300])
+    say(f"hook    build/{wr}/mix.wav (in the song, {time.time() - t1:.0f} s) and {os.path.relpath(m['wav'], ROOT)} (alone); {time.time() - t0:.0f} s in all. A guide vocal: the listener rated this kind of voice 2 to 3 of 5, so it marks where a hook goes and is replaced before a track is finished.")
+    return dict(mix=f"{ROOT}/build/{wr}/mix.wav", **m, check=c)
+
+
 def opts(a):
     pos = []; o = {}; i = 0
     while i < len(a):
@@ -738,6 +792,11 @@ def main(a):
     elif c == "accent" and pos: accent(pos)
     elif c == "read" and len(pos) >= 3: read(pos[0], pos[1], pos[2], tuple((o.get("styles") or "hype,cool,chant").split(",")), int(o.get("n", 3)), int(o.get("seed", 0)), float(o.get("heat", .9)), o.get("text"), int(o.get("rep", 1)))
     elif c == "_cut" and pos: cut_middle(pos[0])
+    elif c == "_omni" and pos: _omni(pos[0])
+    elif c == "omni" and len(pos) >= 3: omni(pos[0], pos[1], pos[2], int(o.get("n", 3)), int(o.get("rep", 1)), float(o["seconds"]) if o.get("seconds") else None, int(o.get("seed", 0)), o.get("text"), float(o["speed"]) if o.get("speed") else None)
+    elif c == "hook" and len(pos) >= 3 and o.get("song"):
+        hook(pos[0], pos[1], pos[2], o["song"], tuple((o.get("styles") or "bored,shout,chant").split(",")), int(o.get("n", 3)), float(o.get("dial", .9)), o.get("notes", "key"), o.get("chain", "lead"), int(o.get("repeat", 4)), float(o.get("level", -9)), o.get("write"),
+             [float(v) for v in o["hz"].split("-")] if o.get("hz") else None, bool(o.get("more")), o.get("reading"))
     elif c == "readings" and pos:
         for r in readings(pos[0]): say(f"  {r['id']:16s} {r['seconds']:4.1f} s  {r['syl_per_s']:4.1f} syl/s  pitch {r['median']} ({r['low']}-{r['high']})  words lost {r['lost']:.0%}  heard: {r['heard']}")
     elif c == "make" and len(pos) >= 2:
