@@ -127,7 +127,7 @@ def clip(P, lead=.5, tail=.35):
     for w in wo:
         if w not in seen: seen[w] = nw; nw += 1
     side = dict(ph=ph, ph_durs=[round(d, 5) for d in du], notes=no, words=[seen[w] for w in wo], source="teacher", tier="dry", bpm=P["bpm"], beat0=round(ld + P.get("beat0", 0.), 4), key=P["key"], lang="en", text=P["text"],
-                teacher=dict(model="DiffSinger", voice=P["spec"], controls=P["ctl"], line=P["line"], kind=P["kind"], n=P["n"], id=ident(P), **{k: P[k] for k in ("runs", "sounds_per_second", "fastest", "from", "shift", "folded", "given_time", "dropped", "of", "sex", "source_starts", "source_six") if k in P}, vowel_starts=vs_, pitch_hop=hop, pitch_midi=[round(float(v), 2) for v in L["pitch"]]))
+                teacher=dict(model="DiffSinger", voice=P["spec"], controls=P["ctl"], line=P["line"], kind=P["kind"], n=P["n"], id=ident(P), **{k: P[k] for k in ("runs", "sounds_per_second", "fastest", "cap", "on_sixteenths", "from", "shift", "folded", "given_time", "dropped", "of", "sex", "source_starts", "source_six") if k in P}, vowel_starts=vs_, pitch_hop=hop, pitch_midi=[round(float(v), 2) for v in L["pitch"]]))
     if P["tech"]: side["tech"] = [P["tech"]]
     if P.get("nobpm"): side.pop("bpm"); side.pop("beat0")  # a house line whose tempo was not sure carries none
     return x, side
@@ -238,10 +238,11 @@ def runs(n):
             if things: w[-1] = pick(things)
             else: w = " ".join(pick(RUN_B)).split() + [pick(pool)]
         return [x for x in w if known(x)]
+    cap = DENS[n % len(DENS)] or CAP  # the most sounds a second a run of this clip may ask for (0: whatever two sounds a sixteenth come to at its tempo)
     root = int(rng.integers(0, 12)); mode = "minor" if rng.random() < .7 else "major"; deg = T["steps"][mode]; leap = {int(k): float(w) for k, w in T["leaps"].items()}; mid = int(lo + rng.beta(1.6, 2.2) * (hi - lo)); note = None
     nm = lambda m: NOTE[m % 12] + str(m // 12 - 1)
     for _ in range(80):  # until a line has its runs
-        toks = []; text = []; sylw = []; t = 0; pos = 0; R = []; dens = []; iois = []; starts = [0, 0, 0, 0]; lands = [0, 0, 0, 0]; target = rng.uniform(4.2, 7.8) / six; note = None; ok = True; nsyl = 0
+        toks = []; text = []; sylw = []; t = 0; pos = 0; R = []; dens = []; sixes = []; iois = []; starts = [0, 0, 0, 0]; lands = [0, 0, 0, 0]; target = rng.uniform(4.2, 7.8) / six; note = None; ok = True; nsyl = 0
         for j in range(6):
             W = words(j); S = [(wi, k, c, st) for wi, w in enumerate(W) for k, (c, st) in enumerate(shape(w))]; N = len(S)
             light = [c <= 2 + (W[wi] == "and") and not st for wi, k, c, st in S]; cl = ["strong" if not l else "weak" for l in light]; i = 0
@@ -252,18 +253,25 @@ def runs(n):
                     for q in range(i, e): cl[q] = "run"
                     if e - i > 8: cl[i + (e - i) // 2] = "weak"
                 i = max(e, i + 1)
+            rd = [1] * N; i = 0  # a run that would ask for more sounds a second than the clip's cap gives some of its syllables an eighth, spread through it
+            while i < N and cap:
+                e = i
+                while e < N and cl[e] == "run": e += 1
+                k = e - i; need = int(np.ceil(sum(min(2, S[q][2]) for q in range(i, e)) / (cap * six) - k - 1e-9)) if k else 0
+                for j in range(min(max(need, 0), k)): rd[i + min(k - 1, int((j + .5) * k / need))] = 2
+                i = max(e, i + 1)
             # where the first syllable falls: after a rest that puts the first landing where the records put stressed syllables
             def aim(q, p):
                 """How well syllable q would sit at place p of the beat: a run is judged by where it lands."""
                 e = q
                 while e < N and cl[e] == "run": e += 1
-                return T["stress4"]["strong"][(p + e - q) % 4] if e > q and e < N else T["stress4"]["strong" if cl[q] == "strong" else "weak"][p % 4]
+                return T["stress4"]["strong"][(p + sum(rd[q:e])) % 4] if e > q and e < N else T["stress4"]["strong" if cl[q] == "strong" else "weak"][p % 4]
             gap = draw({g: aim(0, pos + g) for g in ((0, 1, 2, 3) if not toks else (2, 3, 4, 5, 6, 8))})
             if gap: toks.append(f"_:{gap / 4:g}"); t += gap; pos += gap
             d_ = []
             for q in range(N):
                 if q == N - 1: d = draw({4: .25, 6: .2, 8: .3, 12: .17, 16: .08})  # a phrase ends held
-                elif cl[q] == "run": d = 1
+                elif cl[q] == "run": d = rd[q]
                 else:
                     w = pr(T["ioi_stress"]["strong" if cl[q] == "strong" else "weak"], 2 if cl[q] == "strong" or S[q][2] > 2 else 1, 6); d = draw({k: x * aim(q + 1, pos + sum(d_) + k) for k, x in w.items()})
                 d_.append(d)
@@ -285,14 +293,14 @@ def runs(n):
             while i < N:
                 e = i
                 while e < N and cl[e] == "run": e += 1
-                if e > i: R.append(e - i); dens.append(sum(min(2, S[q][2]) for q in range(i, e)) / ((e - i) * six))
+                if e > i: R.append(e - i); dens.append(sum(min(2, S[q][2]) for q in range(i, e)) / (sum(rd[i:e]) * six)); sixes.append(sum(1 for q in range(i, e) if rd[q] == 1) / (e - i))
                 i = max(e, i + 1)
             t += sum(d_); pos += sum(d_); nsyl += N
             if t >= target or (t + 14) * six > 9.3: break
-        if len(R) >= 2 and 3.2 <= t * six <= 9.4 and (not CAP or max(dens) <= CAP): break
+        if len(R) >= 2 and 3.2 <= t * six <= 9.4 and (cap or not CAP or max(dens) <= CAP): break
     ctl = dict(tight=0., gender=float(np.round(np.clip(rng.normal(0, .15), -.3, .3), 2)) if v == "azure" else 0., speed=1.)
     return dict(n=n, id=f"r{n:05d}", voice=v, spec=spec, bpm=bpm, key=f"{NOTE[root]} {mode}", line=" ".join(toks), kind="runs", ctl=ctl, tech=tech, text=" ".join(text), sylw=sylw, seconds=round(t * six, 2),
-                runs=R, sounds_per_second=round(float(np.mean(dens)), 1) if dens else 0., fastest=round(float(max(dens)), 1) if dens else 0., spacing=iois, places=starts, landings=lands)
+                runs=R, sounds_per_second=round(float(np.mean(dens)), 1) if dens else 0., fastest=round(float(max(dens)), 1) if dens else 0., cap=cap, on_sixteenths=round(float(np.mean(sixes)), 2) if sixes else 0., spacing=iois, places=starts, landings=lands)
 
 
 lend()
@@ -387,7 +395,7 @@ def house(r, voices=None, why=None):
         if len(kp) == 2 and kp[0] in NOTE: key = f"{NOTE[(NOTE.index(kp[0]) + sh) % 12]} {kp[1]}"
         P.append({"n": 0, "id": f"h{rid}{'abcd'[pi] if len(parts) > 1 else ''}", "voice": v, "spec": f"{v}/{col}" if col else v, "bpm": bpm, "key": key, "line": " ".join(toks), "kind": "house", "ctl": dict(tight=0., gender=0., speed=1.), "tech": tech,
                   "text": " ".join(text), "sylw": sylw, "seconds": round(p[-1]["T"] + p[-1]["d"] - t0, 2), "seed": 100000 + (hsh + pi) % 800000, "from": rid, "shift": int(sh), "folded": folded, "nobpm": not sure,
-                  "beat0": round(float(r["first_bar"]) - t0, 4) if sure and r.get("first_bar") is not None else 0., "sex": sex, "syllables": len(p), "of": n0 if pi == 0 else 0, "given_time": stretched if pi == 0 else 0, "dropped": dropped + lost if pi == 0 else 0,
+                  "beat0": round((float(r["first_bar"]) - t0 + .5) % (240 / bpm) - .5, 4) if sure and r.get("first_bar") is not None else 0., "sex": sex, "syllables": len(p), "of": n0 if pi == 0 else 0, "given_time": stretched if pi == 0 else 0, "dropped": dropped + lost if pi == 0 else 0,
                   "source_starts": [round(y["t"] - p[0]["t"], 3) for y in p], "source_six": round(six, 4)})
     return P
 
@@ -405,6 +413,7 @@ def houses(total, voices=None):
     return [P[i] for i in order], dict(lines_read=n, left_out=why)
 
 
+DENS = [float(c) for c, w in (x.split(":") for x in os.environ.get("TEACH_RUNDENS", "0:1").split(",")) for _ in range(int(w))]  # the caps the run clips take in turn, "CAP:TIMES,..."
 CAP = float(os.environ.get("TEACH_RUNCAP", 0))  # the most sounds a second a run may ask for (0: whatever two sounds a sixteenth come to at the tempo)
 KINDS = dict(general=plan, runs=runs, house=None)
 
@@ -452,8 +461,8 @@ def make(total, voices, plans=None, kind="general", limit=0, quiet=False, resume
         except Exception as e: bad += 1; print(f"  {ident(P)} {P['spec']} not written: {repr(e)[:200]}", flush=True); continue
         h = neural.heard(x); side["teacher"]["words_heard"] = round(float(neural.match(P["text"], h)), 2); side["teacher"]["heard"] = h
         os.makedirs(os.path.dirname(f), exist_ok=True); sf.write(f + ".wav", x, SR, subtype="PCM_16"); json.dump(side, open(f + ".json.tmp", "w")); os.replace(f + ".json.tmp", f + ".json")
-        if record:  # the record that outlives the clips: enough to sing each one again. A house line's words are not kept: it is sung again from its clip's label, found by `from`
-            with open(RECORD, "a") as r: r.write(json.dumps(dict({k: v for k, v in P.items() if kind != "house" or k not in ("line", "text", "sylw", "source_starts")}, singer=f"T-{P['voice']}", clip=ident(P), seed=seed(P), seconds=round(len(x) / SR, 2), words_heard=side["teacher"]["words_heard"], made=time.strftime("%Y-%m-%d %H:%M"), by="tools/teach.py, DiffSinger through tools/neural.py")) + "\n")
+        if record:  # the record that outlives the clips: enough to sing each one again (the record is never committed: a house line's words stay on this computer)
+            with open(RECORD, "a") as r: r.write(json.dumps(dict(P, singer=f"T-{P['voice']}", clip=ident(P), seed=seed(P), seconds=round(len(x) / SR, 2), words_heard=side["teacher"]["words_heard"], made=time.strftime("%Y-%m-%d %H:%M"), by="tools/teach.py, DiffSinger through tools/neural.py")) + "\n")
         new += 1; c = by.setdefault(f"T-{P['voice']}", [0, 0.]); c[0] += 1; c[1] += len(x) / SR; ws.append(side["teacher"]["words_heard"]); c = kd.setdefault(kind, [0, 0.]); c[0] += 1; c[1] += len(x) / SR; wk.append(side["teacher"]["words_heard"]); note(ident(P))
         if kind != "general" and c[0] == 100 and record and not os.environ.get("TEACH_OUT"):  # whoever trains on them is told when the first hundred are there
             with open(f"{ROOT}/research/voice/LOG.md", "a") as r: r.write(f"- {time.strftime('%m-%d %H:%M')} [data] teacher clips, kind `{kind}`: the first 100 are written ({c[1] / 60:.0f} minutes, files {ident(P)[0]}NNNNN in the T- folders of the own model's extra data; speech-to-text understood {np.mean([x for x in wk if x is not None]):.0%} of their words). More are being made.\n")
@@ -518,8 +527,7 @@ if __name__ == "__main__":
     elif c == "again":  # the same clips once more, from the record
         seen = {}
         for l in open(a[1] if len(a) > 1 else RECORD): P = json.loads(l); seen[ident(P)] = P
-        print(f"{sum('line' not in P for P in seen.values())} house lines are not in the record with their words: `make N --kind house` sings them again from the clips' labels")
-        make(0, vs, [seen[k] for k in sorted(seen) if "line" in seen[k]])
+        make(0, vs, [seen[k] for k in sorted(seen)])
     elif c == "mix": mix([(k, int(t), int(st)) for k, t, st in (x.split(":") for x in a[1:])])  # mix runs:600:30 house:100000:30 general:3000:0
     elif c == "check": check(int(a[1]) if len(a) > 1 else 12, kind)
     elif c == "count": count()

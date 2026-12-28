@@ -1176,7 +1176,7 @@ def lines(text, bpm, key, bars=2, feel=None, seed=1, span=(57., 69.), reg=0, C=N
     out.sort(key=lambda c: -c["rank"]); a = []  # the first candidates each have another shape of tune and, where there is one nearly as good, another rhythm
     for strict in (True, False):
         for c in out:
-            if c not in a and c["shape"] not in {x["shape"] for x in a} and (not strict or (c["steps"] not in {x["steps"] for x in a} and c["rank"] >= out[0]["rank"] - .04)): a.append(c)
+            if c not in a and c["shape"] not in {x["shape"] for x in a} and (not strict or (c["steps"] not in {x["steps"] for x in a} and c["rank"] >= out[0]["rank"] - .06)): a.append(c)
     b = [c for c in out if c not in a]
     return dict(syl=syl, feel=feel, home=home_, homeis=what, bars=int(bars), learned=bool(table), table=table, cands=a + b, same=same)
 

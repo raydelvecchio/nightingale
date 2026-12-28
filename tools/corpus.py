@@ -43,7 +43,7 @@ def read(path, sr=SR, mono=False):
     """Any audio file as float32, stereo (n, 2) or mono (n,). The file is only read."""
     r = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", path, "-vn", "-f", "f32le", "-ac", "1" if mono else "2", "-ar", str(sr), "-"], capture_output=True)
     if r.returncode or not r.stdout: raise ValueError(f"cannot read {os.path.basename(path)}: {r.stderr.decode()[:160]}")
-    x = np.frombuffer(r.stdout, "f4"); return x.copy() if mono else x.reshape(-1, 2).copy()
+    x = np.frombuffer(bytearray(r.stdout), "f4"); return x if mono else x.reshape(-1, 2)   # one copy of the track in memory, not two
 
 
 def save(path, x, sr=SR, sub="PCM_24"):
@@ -538,11 +538,14 @@ def pitch_of(x, conf=False, sr=SR):
             _rm["m"] = mod.RMVPE(ck, is_half=False, device="cpu")
         import librosa
         m = _rm["m"]; y = np.asarray(x, "f4") if sr == 16000 else librosa.resample(np.asarray(x, "f4"), orig_sr=sr, target_sr=16000); F = []; Cf = []
-        for a in range(0, len(y), 16000 * 30):
-            seg = y[a:a + 16000 * 30]
-            if len(seg) < 1600: break
-            hid = m.mel2hidden(m.mel_extractor(torch.from_numpy(seg).float().unsqueeze(0), center=True)).squeeze(0).cpu().numpy(); k = len(seg) // 160
-            F.append(m.decode(hid, thred=.03)[:k]); Cf.append(hid.max(1)[:k])
+        PC = int(os.environ.get("CORPUS_PITCH_PIECE", "30"))   # seconds heard at a time. Shorter pieces hold less memory; with 10 or less each piece gets 1 s of run-in on both sides
+        M_ = 16000 if PC <= 10 else 0
+        for a in range(0, len(y), 16000 * PC):
+            a0 = max(0, a - M_); seg = y[a0:a + 16000 * PC + M_]; k = min(len(y), a + 16000 * PC) // 160 - a // 160
+            if len(y) - a < 1600: break
+            with torch.no_grad(): hid = m.mel2hidden(m.mel_extractor(torch.from_numpy(seg).float().unsqueeze(0), center=True)).squeeze(0).cpu().numpy()
+            fq = m.decode(hid, thred=.03); o = (a - a0) // 160
+            F.append(fq[o:o + k]); Cf.append(hid.max(1)[o:o + k])
         f = np.concatenate(F) if F else np.zeros(0); c = np.concatenate(Cf) if Cf else np.zeros(0)
     else:
         import pyworld
@@ -797,9 +800,13 @@ EH = 220; EFPS = SR / EH
 def _envs(y):
     """How sharply the low end (kick), the middle (clap, snare) and the top (hats) rise, about 200 times a second."""
     from scipy.signal import butter, sosfiltfilt
-    out = []
-    for lo, hi in ((30, 150), (150, 4000), (7000, 16000)):
-        z = sosfiltfilt(butter(4, [lo, hi], "bandpass", fs=SR, output="sos"), y); n = len(z) // EH; e = np.sqrt((z[:n * EH].reshape(n, EH) ** 2).mean(1)); e = e / (np.percentile(e, 95) + 1e-9)
+    out = []; n = len(y) // EH; P = 30 * SR // EH * EH; M = 2 * SR // EH * EH   # filtered in pieces of 30 s with 2 s of run-in on both sides: the same numbers as in one go
+    for lo, hi in ((30, 150), (150, 4000), (7000, 16000)):                      # (the filters ring for a tenth of a second), without three copies of the whole track in memory
+        sos = butter(4, [lo, hi], "bandpass", fs=SR, output="sos"); e = np.zeros(n, "f8")
+        for a in range(0, n * EH, P):
+            a0 = max(0, a - M); b = min(n * EH, a + P); b1 = min(len(y), b + M); z = sosfiltfilt(sos, y[a0:b1].astype("f8"))[a - a0:a - a0 + (b - a)]
+            e[a // EH:b // EH] = np.sqrt((z.reshape(-1, EH) ** 2).mean(1))
+        e = e / (np.percentile(e, 95) + 1e-9)
         out.append(np.clip(np.diff(np.log(e + .02), prepend=np.log(e[0] + .02)), 0, None))
     return out
 
