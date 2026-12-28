@@ -78,11 +78,12 @@ def _es_read(word):
     """A Spanish word as sounds, by the rules of its spelling, and the place of its stressed vowel. Sounds: a e i o u; the glides y w (before the vowel: 'puedo' p w e D o) and I U (after it:
     'bailando' b a I l a n d o); p t k b d g and their soft forms B D G (between vowels); ch f s x (jota) z (c before e or i, and z: a voice sings it as s or as th) Y (ya, yo) ll;
     m n gn (ñ); l r (one tap) rr (rolled). Two strong vowels (a e o) are two syllables, a weak one (i u) beside another vowel glides unless it carries a written accent."""
-    w = "".join(c for c in word.lower() if c in "abcdefghijklmnopqrstuvwxyzáéíóúüñ"); n = len(w); V = "aeiouáéíóú"; plain = dict(zip("áéíóú", "aeiou"))
+    import unicodedata
+    w = "".join(c for c in unicodedata.normalize("NFC", word).lower() if c in "abcdefghijklmnopqrstuvwxyzáéíóúüñ"); n = len(w); V = "aeiouáéíóú"; plain = dict(zip("áéíóú", "aeiou"))
     if not w: raise ValueError(f"'{word}' has no letters")
-    U = []; i = 0  # ("c", sound) or ("v", vowel, s strong | w weak | x with a written accent)
+    U = []; P = []; lead = None; i = 0  # U: ("c", sound) or ("v", vowel, s strong | w weak | x with a written accent). P: the letter each begins at (a silent letter before it is its own)
     while i < n:
-        c = w[i]; a = w[i + 1] if i + 1 < n else ""; j = i + 1; before = U[-1][1] if U and U[-1][0] == "c" else None; start = not U; out = []
+        c = w[i]; a = w[i + 1] if i + 1 < n else ""; j = i + 1; before = U[-1][1] if U and U[-1][0] == "c" else None; start = not U; out = []; was = len(U)
         if c in "aeo": U.append(("v", c, "s"))
         elif c in "áéíóú": U.append(("v", plain[c], "x"))
         elif c in "iuü": U.append(("v", "u" if c == "ü" else c, "w"))
@@ -110,21 +111,25 @@ def _es_read(word):
         elif c == "x": out = ["s"] if start else ["k", "s"]
         elif c == "p" and start and a == "s": pass  # psicologia
         else: out = [c]  # f k m n p s t w z
-        U += [("c", s) for s in out]; i = j
-    out = []; acc = None; k = 0
+        U += [("c", s) for s in out]
+        if len(U) > was: P += [i if lead is None else lead] * (len(U) - was); lead = None
+        elif lead is None: lead = i
+        i = j
+    out = []; at = []; acc = None; k = 0
+    def put(s, k): out.append(s); at.append(P[k])
     while k < len(U):
-        if U[k][0] == "c": out.append(U[k][1]); k += 1; continue
+        if U[k][0] == "c": put(U[k][1], k); k += 1; continue
         e = k
         while e < len(U) and U[e][0] == "v": e += 1
         while k < e:  # a run of vowels: every strong or accented one is a syllable; a weak one before another vowel glides into it, a weak one after a strong one glides off it
-            if U[k][2] == "w" and k + 1 < e: out.append("y" if U[k][1] == "i" else "w"); k += 1
-            out.append(U[k][1]); k += 1
+            if U[k][2] == "w" and k + 1 < e: put("y" if U[k][1] == "i" else "w", k); k += 1
+            put(U[k][1], k); k += 1
             if U[k - 1][2] == "x": acc = len(out) - 1
-            if U[k - 1][2] != "w" and k < e and U[k][2] == "w": out.append("I" if U[k][1] == "i" else "U"); k += 1
+            if U[k - 1][2] != "w" and k < e and U[k][2] == "w": put("I" if U[k][1] == "i" else "U", k); k += 1
     nv = [q for q, s in enumerate(out) if s in "aeiou"]
     if not nv: raise ValueError(f"'{word}' has no vowel")
     if acc is None: acc = nv[-2] if len(nv) > 1 and w[-1] in "aeiouns" else nv[-1]  # no written accent: the syllable before last when the word ends in a vowel, n or s; else the last
-    return out, acc
+    return out, acc, at, w
 
 
 def _es_split(c):
@@ -139,7 +144,9 @@ LANG["es"] = dict(
     alt=dict(gn=("ny", "nJ", "N"), ll=("Y", "y", "j"), Y=("y", "ll", "j"), I=("y", "i"), U=("w", "u"), y=("i",), w=("u",), z=("s", "th"), x=("h", "hh"), B=("b",), D=("d",), G=("g",), rr=("r",), r=("dx", "rr")),
     light=set("el la los las lo le les me te se nos os mi tu su mis tus sus de del al a en con sin por para que y e o u ni si pero mas como cuando donde desde hasta sobre entre hacia tras ante bajo "
               "contra aunque porque pues sino".split()),
-    read=_es_read, split=_es_split)
+    # the nearest English sound, for what was measured on English and is only an estimate here (how long a consonant lasts, what kind of sound it is): tools/steer.py's writer reads it
+    like=dict(a="AA", e="EH", i="IY", o="OW", u="UW", p="P", t="T", k="K", b="B", d="D", g="G", B="V", D="DH", G="G", ch="CH", f="F", s="S", z="S", x="HH", Y="Y", ll="Y", m="M", n="N", gn="N", l="L", r="R", rr="R", w="W", y="Y", I="Y", U="W"),
+    read=_es_read, split=_es_split)  # read(word) -> (sounds, the place of the stressed vowel, the letter each sound begins at, the letters); split(consonants between two vowels) -> how many start the next syllable
 
 
 def tongue(lang):
@@ -148,16 +155,14 @@ def tongue(lang):
     return LANG[lang]
 
 
-def spell(word, lang="en"):
-    """A word as syllables [(onset, vowel, coda)] in the sounds of its language, and the number of its stressed syllable (None for English: cmudict marks that, see its users).
-    {p w e D o} spells the sounds directly, in that language's names."""
-    if lang == "en": return syllables(say(word)), None
-    L = tongue(lang); V = L["vowels"]; G = L["glide"]
+def _parts(word, lang):
+    """A word of a language other than English: its sounds, which of them are vowels, where each syllable starts, the stressed vowel, and the letters behind the sounds."""
+    L = tongue(lang); V = L["vowels"]; G = L["glide"]; at = w = None
     if word.startswith("{"):
         p = word.strip("{}").split(); acc = None
         for x in p:
             if x not in V and x not in L["kind"]: raise ValueError(f"'{x}' is not a {L['name']} sound. Sounds: {' '.join([*V, *L['kind']])}")
-    else: p, acc = L["read"](word)
+    else: p, acc, at, w = L["read"](word)
     v = [i for i, x in enumerate(p) if x in V]
     if not v: raise ValueError(f"no vowel in {' '.join(p)}")
     cut = [0]
@@ -166,7 +171,22 @@ def spell(word, lang="en"):
         while off < len(c) and c[off] in G["after"]: off += 1  # a glide off the vowel stays with it
         while on < len(c) - off and c[len(c) - 1 - on] in G["before"]: on += 1  # a glide into the next vowel goes with it, behind the consonants that start that syllable
         cut.append(b - on - L["split"](c[off:len(c) - on]))
-    cut.append(len(p)); return [(p[cut[i]:v[i]], p[v[i]], p[v[i] + 1:cut[i + 1]]) for i in range(len(v))], (None if acc is None else v.index(acc))
+    cut.append(len(p)); return p, v, cut, acc, at, w
+
+
+def spell(word, lang="en"):
+    """A word as syllables [(onset, vowel, coda)] in the sounds of its language, and the number of its stressed syllable (None for English: cmudict marks that, see its users).
+    {p w e D o} spells the sounds directly, in that language's names."""
+    if lang == "en": return syllables(say(word)), None
+    p, v, cut, acc, at, w = _parts(word, lang)
+    return [(p[cut[i]:v[i]], p[v[i]], p[v[i] + 1:cut[i + 1]]) for i in range(len(v))], (None if acc is None else v.index(acc))
+
+
+def written(word, lang):
+    """A written word of a language other than English cut into its syllables, for a score: 'corazón' -> co ra zón (lower case, the accents kept: they say where the stress falls)."""
+    p, v, cut, acc, at, w = _parts(word, lang)
+    if at is None: return [word]
+    c = [0] + [at[k] for k in cut[1:-1]] + [len(w)]; return [w[a:b] for a, b in zip(c, c[1:])]
 
 
 def stresses(word, lang):
