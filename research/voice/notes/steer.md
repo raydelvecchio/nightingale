@@ -1,12 +1,12 @@
 # Steering sung vocals (`tools/steer.py`)
 
-Running notes. A fresh agent can continue from this file alone. Last update: 2026-12-28 03:55.
+Running notes. A fresh agent can continue from this file alone. Last update: 2026-12-28 05:10.
 
 ## Ask in words, get a sung line (`steer.py say`)
 
     nice -n 10 .venv/bin/python tools/steer.py say "my booty shake from the left to the right" --who "a latina woman" --bpm 128 --key "A minor" --sing
     steer.py say "WORDS" [--who "a low husky man"] [--song SONG [--bar N] | --bpm N --key "A minor"] [--bars 2] [--feel chant|sung] [--seed N] [--takes 3] [--once] [--rules] [--sing] [--out NAME]
-    steer.py cast "a woman belting, bright"      only the casting
+    steer.py cast "a woman belting, bright"      only the casting ("a latina woman, no accent" leaves the accent by rule out)
     steer.py study                               count the habits of the listener's records again (numbers only); `say` does this by itself when the labels have grown
 
 What it does, in order:
@@ -81,6 +81,22 @@ Two checks on the labels themselves (numbers only, nothing kept):
 - So no timing feel is taken from the records. The lean is smaller than the labels' own error, the clips do not agree on it, and it is no bigger than the own model's mean miss of 10 ms. `lock --feel learned` refuses and says why; `lock --feel late=10` remains for a feel chosen by hand. It switches on by itself when most labels have passed the aligner's test and the middle half of the clips agree within 20 ms.
 
 A caveat on the beat table: even in the clear clips the labels blur some starts onto the neighbouring 16th, so the true share of syllables on the 16ths is probably under the 20% counted. The writer uses the table as an order of preference (the beat, then the 8th, then the 16ths; stressed syllables on the beat more than weak ones), not as a mix to reproduce.
+
+### The morning's examples (28 Dec, 04:41 to 05:05; the pin of 04:22: acoustic step 30,000, performance step 30,000, depth 1, guidance 2)
+
+Made with `say ... --takes 3 --sing` after `study` was run again (652 clips). Each is the best of three written lines, each sung once, by the stated rule (under 70% of the words left out; then words 50%, notes within 30 cents 30%, timing 20%). No take fell under 70%. Every file is the line and its answer, 4 bars, starting one bar before the line. Nobody has listened: these are measurements, not a judgement of how they sound.
+
+| file in `sounds/` | who sings | asked | tempo, key | measured |
+| --- | --- | --- | --- | --- |
+| `say_latina/line2-v1-1.wav` | the Spanish soprano (a studio singer recorded in Spanish), with the Spanish accent made by rule at 0.6 | "a latina woman": my booty shake from the left to the right | 128 BPM, A minor | words 94% ("body" heard for "booty" the second time), 18 of 20 notes within 30 cents, vowels 3 ms ahead of the beat on average, mean miss 9 ms, 17 of 20 timed. The other two: 100% and 14 of 20; 83% and 9 of 20 |
+| `say_latina_no_accent/line2-v1-1.wav` | the same singer and the same written line, no accent | "a latina woman, no accent": the same sentence | 128 BPM, A minor | words 100%, 18 of 20 notes, vowels 3 ms behind, mean miss 8 ms, 20 of 20 timed |
+| `say_deep_man/line2-v1-1.wav` | the lowest man recorded singing English (usually 168 Hz), written under his usual pitch, sung around 150 Hz | "a deep man": the same sentence | 128 BPM, A minor | words 100%, 14 of 20 notes, vowels 1 ms ahead, mean miss 6 ms, 20 of 20 timed. All three takes kept 100% of the words |
+| `say_high_woman/line-v1-1.wav` | the highest woman recorded singing English (usually 369 Hz), at her usual pitch, brightness held at 0.5 | "a high, bright woman": turn it up and let the night take over | 124 BPM, F minor | words 100%, 17 of 20 notes (one, "night", a tone flat), vowels on the beat on average, mean miss 7 ms, 17 of 20 timed |
+| `say_soft_man/line-v1-1.wav` | the English tenor, soft and breathy | "a soft, breathy man": we don't stop till the morning light | 122 BPM, D minor | words 93%, 9 of 16 notes (the weak one: "till" a minor third flat the second time), vowels 2 ms ahead, mean miss 7 ms, 14 of 16 timed |
+
+`sounds/say_click/` holds each of these with a click on every beat, to hear where the grid is. The scores are `songs/say_*.txt`.
+
+What the five show: the description changes the singer (four different real singers), the height of the line (150 Hz to 370 Hz) and the tone; the tempo and key are the ones asked for; vowels open within 6 to 9 ms of the grid on average. What they do not show: an accent learned from people (the Spanish one is made by rule), and steady pitch on the soft tenor (9, 6 and 9 of 16 notes on his three takes; holding notes dead centre with `tune=1` did not change it: 9 of 16).
 
 ### High voices, and the words number (28 Dec, 03:24 to 03:50)
 
