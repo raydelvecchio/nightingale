@@ -2084,9 +2084,10 @@ def sung(song_path, outdir, draft=False):
         if os.path.exists(wav) and was(f"{outdir}/{nm}.txt") == tag: continue
         fresh = ln in stale or not os.path.exists(wav) or was(f"{outdir}/{nm}.txt").split("\n")[:5] != tag.split("\n")[:5]  # the sound has to be made again (and not only its notes read again)
         if not fresh: open(f"{outdir}/{nm}.txt", "w").write(tag); continue
-        bad = ln["bad"]; first = list(bad)
+        bad = ln["bad"] if ln in stale else [r for r in passes(ln, src, "", quiet=True) if r["proven"]]; first = list(bad)  # what the line fails as sung (asked again for a line sung on an earlier run: the answer is kept)
         why = asfits(ln) if ln["as_"] else ""; sang = ""
         if why: print(f"! {nm}: {why}. Until then it plays in the singer's own voice")
+        elif ln["as_"] and again(bad): why = "the performance fails"; print(f"! {nm}: not re-recorded as {ln['as_']}, because the line as sung fails a check ({', '.join(dict.fromkeys(r['check'] for r in again(bad)))}): a re-recording copies the performance, faults and all. Change the line until it passes as sung")
         if ln["as_"] and not why:
             # The re-recording, exactly as rated 5 first (the line as sung, the singer's clip, RV). What fails the gate is tried again another way, each way once, cheapest first, and
             # the first that passes is kept: the level ride (no new re-recording), the singer's other clip, another seed, the other singer of that sex. A line written outside the

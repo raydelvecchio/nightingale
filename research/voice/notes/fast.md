@@ -126,3 +126,34 @@ Timings so far, the four-bar hook (9.9 s of file), busy machine (load 13 to 30 o
 | Python alone (`NEURAL_C=0`) | 6.3 to 13.5 | 15 to 25 |
 | one changed two-bar line through the loaded singer | 2.2 | 13 |
 | nothing changed | 0.00 (`bin/sing`), 0.02 to 0.03 (through `neural.py`), 0.10 (through steer.py's start-up wrapper) | |
+
+## Notes on their pitch: `tune=vowel`, `near`, and the one reading of "is this note on pitch"
+
+### The fault
+
+The listener rated lines sung into a track 2: "the key is horribly mismatched". Part was the written notes (fixed in `tools/steer.py`), part is the singer's `tune` step. `tune=1` takes the middle value of the pitch between 25 and 90% of each NOTE and moves the note until that sits on the score. A note runs on to the next vowel, so it holds the syllable's closing consonants and the next syllable's opening ones, and during those the pitch curve is already on its way to the next note. On 'shake' and 'left' in his sentence the vowel is 22 of the note's 40 frames; the other 18 are consonants 400 to 570 cents down. The middle value lands among them, and the vowel is pushed 280 to 390 cents sharp. The hooks he rated 5 have it too, on short unstressed syllables ('me' +258, 'let' +248 in the woman's hook), where he did not mind it.
+
+With `tune=0` the singer's own intonation is left alone, and it settles on the written note by itself: on all eight test cases below no note arrives more than 24 cents off.
+
+### One definition: where a note ARRIVES
+
+A scoop is delivery; the arrival is the pitch. The evidence is a rating: the man's hook exactly as the take he rated 5 (twice) was sung starts 'hold' with about 80 ms more than a semitone under the note and then holds within 33 cents through the 'l'. A reading that counts the slide calls that held note 89 cents flat; the reading below calls it 16 cents off.
+
+`arrives(p, m, nv, hop)` in `tools/neural.py` (and the same function, step for step, in `engine/sing.c`) is the definition. In words:
+
+1. The sung part of a note. In the singer, which knows the sounds: the frames of the syllable's vowel that lie inside the note, plus the frames of any l, m, n, ng, r, w or y that follow the vowel without a break, up to the end of the note (those carry the pitch as a vowel does: 'hold' arrives on its l). A note with fewer than 3 such frames is not read. One frame is 512 samples at 44.1 kHz, 11.6 ms.
+2. A long vowel, 0.35 s or more (30 frames): the reading is the middle value (median) of the pitch from 25% to 90% of the vowel. On a long note a slide in, a fall away and vibrato do not move that.
+3. A shorter one: slide a window of 58 ms (5 frames) along the sung part, one frame at a time. A window is calm when its highest and lowest pitch are less than 30 cents apart: the singer has settled. Of the calm windows take the one whose median lies nearest the written note; when no window is calm, the one with the smallest spread. The reading is that window's median. Nearest, because a slow slide in can rest on a shelf of its own on the way up (the first version of this finder took the calmest half of the vowel, landed on that shelf, and moved 'hold' up 151 to 179 cents: wrong, and withdrawn the same hour).
+4. The result is the reading minus the written pitch, in cents.
+
+On a recorded sound, for a check that has no list of sounds: track the pitch every 5 ms (the numbers below used pyworld's harvest and stonemask at 16 kHz); for each written note take the first unbroken voiced stretch of at least 30 ms that begins between 30 ms before the note's written start and its end, cut at the note's written end; apply steps 2 to 4 to it with the stretch's own length in place of the vowel's (0.35 s is 70 frames, 58 ms is 12 frames); take whole octaves off the result first if the take sits an octave from the score. A voiced stretch also holds z, v, b, d, g and any voiced start of the next word, which the singer's own reading leaves out; with "nearest calm window" that can only make a note easier to pass, never harder.
+
+Limits in use: 35 cents is where `tune=vowel` moves a note; 50 cents is the studio's check.
+
+### The settings
+
+- `tune=N`, 0 to 1: the whole-note step as before (1 is `tools/neural.py`'s default and the way every take rated so far was sung; nothing changes unless asked).
+- `near=CENTS` (0: off): after `tune`, every note is read where it arrives; one that arrives further off than this is moved whole by the difference, with the same 30 ms smooth join the tune step uses. A shift, never a flattening: slide, drift, vibrato and release keep their shape and size. Looked at three times at most, because a large move reaches a little into the notes beside it.
+- `tune=vowel`: short for `tune=0 near=35` (or the `near` that is given). The singer's own intonation, with a guard on every note.
+- `near` is meant for `tune=vowel`. After a whole-note `tune=1` that threw a vowel 300 cents off, the nearest calm stretch can be the slide's shelf, and the note is only half cured.
+- A voice that borrows another voice's pitch (apollo) is checked once, on the finished curve; the lender is not.
