@@ -80,7 +80,8 @@ def csing():
 
 if __name__ == "__main__" and sys.argv[1:2] == ["write"]:  # the quick ways first, before anything heavy is loaded: a singer that is up (NEURAL_LOADED=0: never), then bin/sing (NEURAL_C=0: never)
     import subprocess
-    _b = csing(); _st = loaded(sys.argv[1:]) if os.environ.get("NEURAL_LOADED", "1") != "0" else None
+    _py = any(x.startswith("lang=") and x != "lang=en" for x in sys.argv[2:])  # a language given for the whole call: bin/sing does not take that word yet, this file sings
+    _b = None if _py else csing(); _st = loaded(sys.argv[1:]) if os.environ.get("NEURAL_LOADED", "1") != "0" and not _py else None
     if _st is None and _b: _st = subprocess.run([_b, *sys.argv[1:]]).returncode
     if _st in (0, 1): sys.exit(_st)  # sung, or the score is wrong. Anything else (3: bin/sing asks for this file; a crash): this file sings
 THREADS = int(os.environ.get("NEURAL_THREADS", 0))  # processor threads for every model; 0: each model's own number (EACH)
@@ -230,7 +231,9 @@ class Bank:
             if not f: raise ValueError(f"{self.name} has no {L['name']} sounds: it would sing {L['name']} words with an English mouth, so it does not sing them. Voices that have them: {', '.join(speakers(lang)) or 'none installed'}")
             swap = {str(r.get("from")): str(r.get("to")) for r in (yaml.safe_load(open(f, encoding="utf-8", errors="replace")) or {}).get("replacements") or [] if isinstance(r, dict)}
             for a in [*L["vowels"], *L["kind"]]:
-                out[a] = next((x for c in (a, *L["alt"].get(a, ())) for x in (swap.get(c), f"{lang}/{c}", c) if x and x in ph), None)
+                # the dictionary's own name; LANG/name; the plain name unless the dictionary renames it (then this voice's plain name is another sound: tiger's `r` is the English r,
+                # and its pitch model, which has not the tapped `rs` its dictionary names, reads the tap as `dx`, the flap of 'butter'); the language's other names for it; the plain name last
+                out[a] = next((x for x in (swap.get(a), f"{lang}/{a}", None if a in swap else a, *(y for c in L["alt"].get(a, ()) for y in (swap.get(c), f"{lang}/{c}", c)), a) if x and x in ph), None)
                 if out[a] is None: raise ValueError(f"{self.name} has no {L['name']} sound for '{a}' in {os.path.basename(cfg['_dir'])}. Voices that have every one: {', '.join(v for v in speakers(lang) if v != self.name) or 'none installed'}")
             self.maps[k] = out
         return self.maps[k]

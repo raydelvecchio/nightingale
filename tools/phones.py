@@ -136,7 +136,7 @@ LANG["es"] = dict(
     kind=dict(p="stop", t="stop", k="stop", ch="stop", b="voiced", d="voiced", g="voiced", B="voiced", D="voiced", G="voiced", Y="voiced", f="fric", s="fric", z="fric", x="fric",
               m="glide", n="glide", gn="glide", l="glide", ll="glide", r="glide", rr="glide", w="glide", y="glide", I="glide", U="glide"),
     glide=dict(before=("y", "w"), after=("I", "U")),
-    alt=dict(gn=("ny", "nJ", "N"), ll=("Y", "y", "j"), Y=("y", "ll", "j"), I=("y", "i"), U=("w", "u"), y=("i",), w=("u",), z=("s", "th"), x=("h", "hh"), B=("b",), D=("d",), G=("g",), rr=("r",), r=("rr",)),
+    alt=dict(gn=("ny", "nJ", "N"), ll=("Y", "y", "j"), Y=("y", "ll", "j"), I=("y", "i"), U=("w", "u"), y=("i",), w=("u",), z=("s", "th"), x=("h", "hh"), B=("b",), D=("d",), G=("g",), rr=("r",), r=("dx", "rr")),
     light=set("el la los las lo le les me te se nos os mi tu su mis tus sus de del al a en con sin por para que y e o u ni si pero mas como cuando donde desde hasta sobre entre hacia tras ante bajo "
               "contra aunque porque pues sino".split()),
     read=_es_read, split=_es_split)
