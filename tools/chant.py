@@ -201,17 +201,17 @@ def spoken_rhythm(S, segs, bpm, pace=None, steps=None, tight="stress"):
     _, qa, r = best; q = fill(qa); return q, bars_of(q), r, A
 
 
-def write_score(path, words, S, q, bars, bpm, key, notes, answer, repeat=2, who="", how=""):
-    """A score in the studio's format (the one steer.py reads): beat 4 is the first beat of the line, so the file starts one bar before it."""
+def write_score(path, words, S, beats, bars, bpm, key, notes, answer, repeat=2, how="", hold=2.):
+    """A score in the studio's format (the one steer.py reads). beats: where each syllable's vowel opens in the first statement, counted from the start of the file;
+    beat 4 is the first beat of the line, so the file starts one bar before it. A swung or grooved grid is written as the beats it really falls on."""
     import steer
     L = [f"# written by tools/chant.py for the words: {clean_words(words)}", f"# {how}", "# beat 4 is the first beat of the line, so the file starts one bar before it: place it one bar early", f"bpm {steer.num(bpm)}", f"key {key}", "sound line"]
     for n in range(repeat):
-        ns = answer if (n % 2 == 1 and answer) else notes; at = 4 + n * bars * 4; row = []; i = 0
+        ns = answer if (n % 2 == 1 and answer) else notes; sh = n * bars * 4; row = []; i = 0
         while i < len(S):
-            g = [j for j in range(i, len(S)) if j - i < S[i]["of"]]; ln = []
-            for j in g: nx = q[j + 1] if j + 1 < len(S) else q[j] + max(2, min(8, bars * 16 - q[j] + (q[0] if q[0] < 0 else 0))); ln.append((nx - q[j]) / 4)
+            g = list(range(i, i + S[i]["of"])); ln = [(beats[j + 1] - beats[j]) if j + 1 < len(S) else hold for j in g]
             row.append(f"{S[i]['word']}:" + "/".join(steer.note(ns[j]) for j in g) + ":" + "/".join(steer.num(x) for x in ln)); i += len(g)
-        L.append(f"@{steer.num(at + q[0] / 4)} " + " ".join(row))
+        L.append(f"@{steer.num(beats[0] + sh)} " + " ".join(row))
     os.makedirs(os.path.dirname(path), exist_ok=True); open(path, "w").write("\n".join(L) + "\n"); return path
 
 
@@ -363,18 +363,22 @@ def nearest_in_key(cen, key, base=None):
     return out
 
 
-def make(name, words, bpm=128., key="A minor", dial=0., reading=None, via="psola", line="line", out=None, rhythm="spoken", notes=None, repeat=2, who=None, quiet=False, steps=None, tight="stress"):
+def make(name, words, bpm=128., key="A minor", dial=0., reading=None, via="psola", line="line", out=None, rhythm="spoken", notes=None, repeat=2, who=None, quiet=False, steps=None, tight="stress", song=None, chain=None, low=None):
+    """A hook from the readings of a voice: the reading that needs the least handling is put on the grid and the dial applied. Writes songs/SET.txt and sounds/SET/:
+    dry-v1-1.wav (the hook as made) and line-v1-1.wav (the same through a vocal chain of tools/booth.py when `chain` is given)."""
     import steer
+    G = steer.song(song) if song else None; bpm = float(G["bpm"]) if G else float(bpm); key = G["key"] if G else key; swing = G["swing"] if G else 50.; groove = G["groove"] if G else None
     R = readings(name); who = who or R[0]["who"]; st = out or f"chant_{slug(name)}"; d = f"{HOME}/{name}"; notes = notes or ("spoken" if rhythm == "spoken" else "written"); cands = []
+    grid = lambda k: steer.steptime(k % 16, bpm, swing, groove) + (k // 16) * 240. / bpm   # seconds from the start of the file to a 16th step
     if rhythm == "written": score = written(words, who, bpm, key, st); Tg, sc = targets(score, line)
     for r in R:
         if reading and r["id"] != reading: continue
-        if r["lost"] > .15 and not reading: continue
+        if not reading and (r["lost"] > .15 or (low and r.get("hz") and not low[0] <= r["hz"] <= low[1])): continue
         wav = f"{d}/{r['id']}.wav"; S, segs, al = syllables_of(wav, words)
         if S is None: continue
         S[-1]["end"] = segs[S[-1]["co"][-1] if S[-1]["co"] else S[-1]["v"]]["b"]; dips(sf.read(wav, dtype="float32")[0], S, segs)
         if rhythm == "spoken":
-            q, bars, pace, A = spoken_rhythm(S, segs, bpm, steps=steps, tight=tight); T = [(16 + k) * 15. / bpm for k in q]; last_end = T[-1] + max(S[-1]["end"] - S[-1]["t"], .2)
+            q, bars, pace, A = spoken_rhythm(S, segs, bpm, steps=steps, tight=tight); T = [grid(16 + int(k)) for k in q]; last_end = T[-1] + max(S[-1]["end"] - S[-1]["t"], .2)
         else:
             n = len(S)
             if len(Tg) % n: raise SystemExit(f"the score has {len(Tg)} syllables and the words {n}")
@@ -383,34 +387,58 @@ def make(name, words, bpm=128., key="A minor", dial=0., reading=None, via="psola
     if not cands: raise SystemExit("no reading could be placed: make more with chant.py read")
     cands.sort(key=lambda c: c["cost"]); c = cands[0]; r = c["r"]; S = c["S"]; segs = c["segs"]; x, sr_ = sf.read(f"{d}/{r['id']}.wav", dtype="float32"); cen = speech_centres(x, S, segs, r["hz"])
     if not quiet:
-        for k in cands[:12]: say(f"  reading {k['r']['id']:14s} cost {k['cost']:.2f}  vowels stretched {min(q_['k'] for q_ in k['rep']):.2f} to {max(q_['k'] for q_ in k['rep']):.2f} times, pauses opened {sum(max(0, q_['pause']) for q_ in k['rep']) * 1000:.0f} ms, cut {-sum(min(0, q_['pause']) for q_ in k['rep']) * 1000:.0f} ms" + (f", pace {k['pace']:.2f}, steps {' '.join(str(v) for v in k['q'])}" if k["pace"] else "") + f", aligner sure {k['al']['sure']:.2f}")
+        for k in cands[:12]: say(f"  reading {k['r']['id']:14s} cost {k['cost']:.2f}  vowels {min(q_['k'] for q_ in k['rep']):.2f} to {max(q_['k'] for q_ in k['rep']):.2f} times as spoken, pauses opened {sum(max(0, q_['pause']) for q_ in k['rep']) * 1000:.0f} ms, cut {-sum(min(0, q_['pause']) for q_ in k['rep']) * 1000:.0f} ms" + (f", steps {' '.join(str(v) for v in k['q'])}" if k["pace"] else "") + f", speaks around {k['r']['median']}, aligner sure {k['al']['sure']:.2f}")
+    tonic = steer.tonic(key)[0]; home = lambda m: float(min([12 * o + tonic for o in range(9)], key=lambda n: abs(n - m)))
     if rhythm == "spoken":
-        base = nearest_in_key(cen, key) if notes == "spoken" else None
-        if notes == "spoken": nt = base; ans = list(nt); ans[-1] = float(min([12 * o + steer.tonic(key)[0] for o in range(9)], key=lambda n: abs(n - nt[-1])))
+        if notes == "spoken": nt = nearest_in_key(cen, key); ans = list(nt); ans[-1] = home(nt[-1])
         else:
-            tn = float(min([12 * o + steer.tonic(key)[0] for o in range(9)], key=lambda n: abs(n - (69 + 12 * (np.median([v for v in cen if v is not None]) - math.log2(440))))))
-            third = 3 if "major" not in key.lower() else 4; top = [i for i, y in enumerate(S) if y["stress"] == 2][-2:]; nt = [tn + (third if i in top else 0) for i in range(len(S))]; ans = list(nt); ans[-1] = tn
-        score = write_score(f"{ROOT}/songs/{st}.txt", words, S, c["q"], c["bars"], bpm, key, nt, ans, repeat, who, f"voice asked for: {who}. Spoken by a voice made from that description (reading {r['id']}); the rhythm is the reading's own, snapped to the 16ths (pace {c['pace']:.2f}); notes: {notes}")
+            tn = home(69 + 12 * (np.median([v for v in cen if v is not None]) - math.log2(440))); third = 3 if "major" not in key.lower() else 4; top = [i for i, y in enumerate(S) if y["stress"] >= 1][-2:]; nt = [tn + (third if i in top else 0) for i in range(len(S))]; ans = list(nt); ans[-1] = tn
+        beats = [t * bpm / 60 for t in c["T"]]
+        score = write_score(f"{ROOT}/songs/{st}.txt", words, S, beats, c["bars"], bpm, key, nt, ans, repeat, f"voice asked for: {who}. Spoken by a voice made from that description (reading {r['id']}); the rhythm is the reading's own, snapped to the 16ths" + (f" of {os.path.basename(song)} (swing {swing:g})" if G else "") + f"; notes: {'the speech melody moved to the nearest notes of the key' if notes == 'spoken' else 'one note, the last two stresses lifted a third'}")
         Tg, sc = targets(score, line)
     n = len(S); phrases = [Tg[i:i + n] for i in range(0, len(Tg), n)]; total = phrases[-1][-1]["end"] + 1.2; buf = np.zeros(int(total * SR), "f4"); shift = 0
-    if notes != "spoken" or rhythm != "spoken":
-        shift = octave(cen, [g["midi"] for g in Tg])
-    infos = []
-    for ph in phrases:
-        T = [g["t"] for g in ph]; nts = [g["midi"] + 12 * shift for g in ph]; y_, first, rep, info, at = place_reading(x, S, segs, T, ph[-1]["end"] if rhythm != "spoken" else T[-1] + max(S[-1]["end"] - S[-1]["t"], .2), nts, dial, r["hz"], via, c["A"])
+    if rhythm != "spoken": shift = octave(cen, [g["midi"] for g in Tg])
+    infos = []; dials = list(dial) if isinstance(dial, (list, tuple)) else [dial]   # one dial for the whole hook, or one per statement in turn
+    for pi, ph in enumerate(phrases):
+        T = [g["t"] for g in ph]; nts = [g["midi"] + 12 * shift for g in ph]; y_, first, rep, info, at = place_reading(x, S, segs, T, ph[-1]["end"] if rhythm != "spoken" else T[-1] + max(S[-1]["end"] - S[-1]["t"], .2), nts, dials[pi % len(dials)], r["hz"], via, c["A"])
         a = int(round((T[c["A"][0]] - first) * SR)); z = y_
         if a < 0: z = z[-a:]; a = 0
         z = z[:len(buf) - a]; buf[a:a + len(z)] += z; infos.append((rep, info))
-    pk = float(np.abs(buf).max()); buf = buf * min(1., .89 / (pk + 1e-9)); os.makedirs(f"{ROOT}/sounds/{st}", exist_ok=True); f = f"{ROOT}/sounds/{st}/{line}-v1-1.wav"; sf.write(f, np.stack([buf, buf], 1), SR, subtype="PCM_24")
-    rep = infos[0][0]; mv = infos[0][1].get("moved_st") or []
-    json.dump(dict(name=name, words=clean_words(words), who=who, reading=r, bpm=bpm, key=key, dial=dial, via=via, rhythm=rhythm, notes=notes, octave=shift, pace=c["pace"], tight=tight, pinned=c["A"], plan=rep, moved_st=mv, score=os.path.relpath(score, ROOT), wav=os.path.relpath(f, ROOT), on=time.strftime("%Y-%m-%d %H:%M")), open(f"{ROOT}/sounds/{st}/chant.json", "w"), indent=1)
+    pk = float(np.abs(buf).max()); buf = buf * min(1., .89 / (pk + 1e-9)); os.makedirs(f"{ROOT}/sounds/{st}", exist_ok=True); fd = f"{ROOT}/sounds/{st}/dry-v1-1.wav"; f = f"{ROOT}/sounds/{st}/{line}-v1-1.wav"; sf.write(fd, np.stack([buf, buf], 1), SR, subtype="PCM_24")
+    finish(fd, f, chain, bpm); rep = infos[0][0]; mv = infos[0][1].get("moved_st") or []
+    json.dump(dict(name=name, words=clean_words(words), who=who, reading=r, bpm=bpm, key=key, dial=dial, via=via, rhythm=rhythm, notes=notes, octave=shift, pace=c["pace"], tight=tight, pinned=c["A"], chain=chain, song=os.path.relpath(song, ROOT) if song else None,
+                   plan=rep, moved_st=mv, score=os.path.relpath(score, ROOT), wav=os.path.relpath(f, ROOT), dry=os.path.relpath(fd, ROOT), on=time.strftime("%Y-%m-%d %H:%M")), open(f"{ROOT}/sounds/{st}/chant.json", "w"), indent=1)
     if not quiet:
-        say(f"made    sounds/{st}/{line}-v1-1.wav from reading {r['id']} ({r['style']}): {len(phrases)} statements, dial {dial}, via {via}" + (f", notes moved {shift:+d} octave{'s' * (abs(shift) != 1)} to where the voice speaks" if shift else ""))
+        say(f"made    sounds/{st}/{line}-v1-1.wav from reading {r['id']} ({r['style']}): {len(phrases)} statements at {bpm:g} BPM, dial {dial}, via {via}" + (f", chain {chain}" if chain else ", dry") + (f", notes moved {shift:+d} octave{'s' * (abs(shift) != 1)} to where the voice speaks" if shift else ""))
         say("  vowel lengths (times as spoken) and pauses opened or cut (ms), per stretch: " + "  ".join(f"{q_['word']}:{q_['k']:.2f}" + (f"({q_['pause'] * 1000:+.0f})" if abs(q_["pause"]) > .001 else "") for q_ in rep)); ov = [q_ for q_ in rep if q_["over"] > .01]
         for q_ in ov: say(f"! '{q_['word']}' is stretched or hurried {q_['over'] * 100:.0f}% past the {VMAX} limit" + (" (the consonants too)" if q_.get("squeezed") else ""))
         if mv: say("  pitch moved per syllable (semitones): " + " ".join(f"{v:+.1f}" for v in mv))
-    return dict(set=st, wav=f, score=score, reading=r, rep=rep, moved=mv)
+    return dict(set=st, wav=f, dry=fd, score=score, reading=r, rep=rep, moved=mv)
 
+
+def finish(dry, out, chain=None, bpm=128.):
+    """The vocal chain of tools/booth.py over a dry hook (or a plain copy when no chain is asked)."""
+    import shutil
+    if not chain: shutil.copyfile(dry, out); return
+    q = subprocess.run([PY, f"{TOOLS}/booth.py", "run", chain, dry, out, str(bpm)], capture_output=True, text=True)
+    if q.returncode or not os.path.exists(out): raise SystemExit("the vocal chain failed:\n" + q.stdout[-600:] + q.stderr[-800:])
+
+
+def gang(out, sets, whisper=None, level=-3., spread=.7, chain=None, lead=0):
+    """Several hooks made on the same rhythm, as one crowd: the lead in the middle, the others `level` dB under it and spread left and right; a whispered hook goes under them all.
+    Each voice was placed on the grid by itself, so they land together the way people do, a few ms apart. Writes sounds/OUT/ and songs/OUT.txt (the lead's score)."""
+    import shutil
+    infos = [json.load(open(f"{ROOT}/sounds/{s_}/chant.json")) for s_ in sets]; X = [sf.read(f"{ROOT}/{i['dry']}", dtype="float32")[0][:, 0] for i in infos]; n = max(len(x) for x in X)
+    if whisper: wi = json.load(open(f"{ROOT}/sounds/{whisper}/chant.json")); wx = sf.read(f"{ROOT}/{wi['dry']}", dtype="float32")[0][:, 0]; n = max(n, len(wx))
+    mix = np.zeros((n, 2), "f4"); rms = lambda v: float(np.sqrt(np.mean(v[np.abs(v) > 1e-4] ** 2)) + 1e-9); ref = rms(X[lead]); others = [k for k in range(len(X)) if k != lead]
+    for j, k in enumerate([lead, *others]):
+        g = ref / rms(X[k]) * (1. if k == lead else 10 ** (level / 20)); pan = 0. if k == lead else spread * (1 if j % 2 else -1) * (1 if len(others) <= 2 else (1 + (j - 1) // 2) / math.ceil(len(others) / 2))
+        mix[:len(X[k]), 0] += X[k] * g * math.cos((pan + 1) * math.pi / 4) * 1.414; mix[:len(X[k]), 1] += X[k] * g * math.sin((pan + 1) * math.pi / 4) * 1.414
+    if whisper: g = ref / rms(wx) * 10 ** ((level - 3) / 20); mix[:len(wx), 0] += wx * g; mix[:len(wx), 1] += wx * g
+    mix *= min(1., .89 / (float(np.abs(mix).max()) + 1e-9)); os.makedirs(f"{ROOT}/sounds/{out}", exist_ok=True); fd = f"{ROOT}/sounds/{out}/dry-v1-1.wav"; f = f"{ROOT}/sounds/{out}/line-v1-1.wav"; sf.write(fd, mix, SR, subtype="PCM_24")
+    finish(fd, f, chain, infos[lead]["bpm"]); shutil.copyfile(f"{ROOT}/{infos[lead]['score']}", f"{ROOT}/songs/{out}.txt")
+    json.dump({**infos[lead], "gang": sets, "whisper": whisper, "chain": chain, "score": f"songs/{out}.txt", "wav": os.path.relpath(f, ROOT), "dry": os.path.relpath(fd, ROOT)}, open(f"{ROOT}/sounds/{out}/chant.json", "w"), indent=1)
+    say(f"gang    sounds/{out}/line-v1-1.wav: {len(sets)} voices ({', '.join(i['name'] + '/' + i['reading']['id'] for i in infos)})" + (f" over a whisper ({wi['name']}/{wi['reading']['id']})" if whisper else "") + (f", chain {chain}" if chain else ", dry")); return f
 
 # ---------------------------------------------------------------- our own ruler: where a vowel opens, by the rise of loudness in the vowel band
 def vowel_opens(x, T, reach=.09, sr=SR):
@@ -445,7 +473,7 @@ def heard_words(x, words):
 
 def check(st, line="line", quiet=False):
     """A made hook against its score: every vowel against its 16th by our own ruler and by the aligner run again on the result; the words heard; pitch against the written notes."""
-    info = json.load(open(f"{ROOT}/sounds/{st}/chant.json")); Tg, sc = targets(f"{ROOT}/{info['score']}", line); f = f"{ROOT}/sounds/{st}/{line}-v1-1.wav"; x, sr = sf.read(f, dtype="float32"); x = x.mean(1) if x.ndim > 1 else x
+    info = json.load(open(f"{ROOT}/sounds/{st}/chant.json")); Tg, sc = targets(f"{ROOT}/{info['score']}", line); f = f"{ROOT}/{info.get('dry') or info['wav']}"; x, sr = sf.read(f, dtype="float32"); x = x.mean(1) if x.ndim > 1 else x
     import steer
     W = steer.wordsof(clean_words(info["words"])); n1 = len(W); kinds = [("none" if not y["on"] else "sharp" if y["on"][-1] in STOPS or y["on"][-1] in ("S", "SH", "F", "TH", "HH", "Z", "V", "DH") else "soft") for y in W] * (len(Tg) // n1)
     got = vowel_opens(x, [g["t"] for g in Tg]); ms = np.array([(a - g["t"]) * 1000 for a, g in zip(got, Tg)]); sharp = np.array([k == "sharp" for k in kinds]); res = dict(n=len(Tg), ms=[round(float(v), 1) for v in ms])
@@ -529,7 +557,7 @@ def defects(x, hz=None):
     return r
 
 
-def scale(name, words, reading=None, bpm=128., key="A minor", dials=(0, .25, .5, .75, 1.), vias=("psola", "nsf"), notes="written", keep=None):
+def scale(name, words, reading=None, bpm=128., key="A minor", dials=(0, .5, 1.), vias=("psola", "nsf"), notes="spoken", keep=None):
     """The dial from 0 to 1 on one reading, by both ways, with what each step costs. The first row is the reading as it was spoken."""
     R = readings(name); r = next((q for q in R if q["id"] == reading), None) or R[0]; x, _ = sf.read(f"{HOME}/{name}/{r['id']}.wav", dtype="float32"); d0 = defects(x, r["hz"]); rows = [("as spoken", "", d0, None)]
     say(f"{name} / {r['id']} ({r['style']}): the dial by both ways. Every number is to be read against the first row.")
@@ -541,6 +569,19 @@ def scale(name, words, reading=None, bpm=128., key="A minor", dials=(0, .25, .5,
             st = f"{keep or 'chant_scale'}_{via}_{int(round(d * 100)):03d}"; m = make(name, words, bpm, key, d, r["id"], via, out=st, notes=notes, quiet=True); c = check(st, quiet=True); y, _ = sf.read(m["wav"], dtype="float32"); y = y[:, 0]
             k = np.flatnonzero(np.abs(y) > 1e-4); dd = defects(y[k[0]:k[-1]], r["hz"]); line(f"{via} dial {d:g}", dd, c); out.append(dict(via=via, dial=d, set=st, defects=dd, check=c))
     json.dump(dict(name=name, reading=r["id"], spoken=d0, rows=out), open(f"{HOME}/{name}/scale-{r['id']}.json", "w"), indent=1); return out
+
+
+def take(name, path, words=None, who="a recording of a real person"):
+    """A real recording as a reading (for controls, or to put a recorded line on the grid): cast/_chant/NAME/real-0.wav. The words are heard by speech-to-text when not given."""
+    import parselmouth; from scipy.signal import resample_poly
+    x, sr = sf.read(path, dtype="float32", always_2d=True); x = x.mean(1)
+    if sr != SR: g = math.gcd(sr, SR); x = resample_poly(x, SR // g, sr // g).astype("f4")
+    got, _ = heard_words(x, words or ""); words = clean_words(words or got or ""); f = parselmouth.Sound(x.astype("f8"), SR).to_pitch_ac(time_step=.01, pitch_floor=60, pitch_ceiling=600).selected_array["frequency"]; v = f[f > 0]
+    import steer
+    hz = float(np.median(v)) if len(v) else None; d = f"{HOME}/{name}"; os.makedirs(d, exist_ok=True); rows = [q for q in (json.load(open(f"{d}/readings.json")) if os.path.exists(f"{d}/readings.json") else []) if q["id"] != "real-0"]
+    sf.write(f"{d}/real-0.wav", x, SR, subtype="PCM_24"); r = dict(id="real-0", who=who, style="real", told=None, text=words, words=words, seed=None, heard=got, lost=0., seconds=round(len(x) / SR, 2), syl_per_s=round(syllable_count(words) / (len(x) / SR), 2), hz=hz,
+        median=steer.note(69 + 12 * math.log2(hz / 440)) if hz else None, low=steer.note(69 + 12 * math.log2(np.percentile(v, 5) / 440)) if hz else None, high=steer.note(69 + 12 * math.log2(np.percentile(v, 95) / 440)) if hz else None, on=time.strftime("%Y-%m-%d %H:%M"))
+    json.dump(rows + [r], open(f"{d}/readings.json", "w"), indent=1); say(f"  real-0  {r['seconds']} s, {r['syl_per_s']} syl/s, speaks around {r['median']}; words: {words}"); return r
 
 
 def opts(a):
@@ -562,9 +603,13 @@ def main(a):
     elif c == "readings" and pos:
         for r in readings(pos[0]): say(f"  {r['id']:16s} {r['seconds']:4.1f} s  {r['syl_per_s']:4.1f} syl/s  pitch {r['median']} ({r['low']}-{r['high']})  words lost {r['lost']:.0%}  heard: {r['heard']}")
     elif c == "make" and len(pos) >= 2:
-        make(pos[0], pos[1], float(o.get("bpm", 128)), o.get("key", "A minor"), float(o.get("dial", 0)), o.get("reading"), o.get("via", "psola"), o.get("line", "line"), o.get("out"), o.get("rhythm", "spoken"), o.get("notes"), int(o.get("repeat", 2)), o.get("who"), steps=[int(k) for k in o["steps"].replace(",", " ").split()] if o.get("steps") else None, tight=o.get("tight", "stress"))
+        make(pos[0], pos[1], float(o.get("bpm", 128)), o.get("key", "A minor"), (lambda v: v[0] if len(v) == 1 else v)([float(k) for k in str(o.get("dial", 0)).split(",")]), o.get("reading"), o.get("via", "psola"), o.get("line", "line"), o.get("out"), o.get("rhythm", "spoken"), o.get("notes"), int(o.get("repeat", 2)), o.get("who"),
+             steps=[int(k) for k in o["steps"].replace(",", " ").split()] if o.get("steps") else None, tight=o.get("tight", "stress"), song=(o["song"] if os.path.exists(o["song"]) else f"{ROOT}/starters/{o['song']}.song") if o.get("song") else None, chain=o.get("chain"),
+             low=[float(v) for v in o["hz"].split("-")] if o.get("hz") else None)
+    elif c == "gang" and len(pos) >= 3: gang(pos[0], pos[1:], o.get("whisper"), float(o.get("level", -3)), float(o.get("spread", .7)), o.get("chain"))
+    elif c == "take" and len(pos) >= 2: take(pos[0], pos[1], pos[2] if len(pos) > 2 else None)
     elif c == "check" and pos: check(pos[0], o.get("line", "line"))
-    elif c == "scale" and len(pos) >= 2: scale(pos[0], pos[1], o.get("reading"), float(o.get("bpm", 128)), o.get("key", "A minor"), notes=o.get("notes", "written"), keep=o.get("keep"))
+    elif c == "scale" and len(pos) >= 2: scale(pos[0], pos[1], o.get("reading"), float(o.get("bpm", 128)), o.get("key", "A minor"), notes=o.get("notes", "spoken"), keep=o.get("keep"), dials=[float(k) for k in o.get("dials", "0,0.5,1").split(",")])
     else: print(__doc__)
 
 

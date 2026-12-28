@@ -32,6 +32,7 @@ Dials (each a number; --set key=value,... or `set key=value` lines are not neede
     curve    model | notes;   tune  0..1 how exactly notes are centred (performance model);   wander  semitones the performance model's curve may sit from the written path (default .7);   reach  semitones a piece may be moved (default 4);
     stretch  how far a vowel may be lengthened (default 1.3);   level  0..1 how much the loudness of pieces is evened (default .8);
     tone     0..1 how much tone is matched where two pieces meet inside a vowel;   join  what an unrelated join costs against a worse-fitting piece;
+    vary     how much chance enters the choice of pieces (default .3; `best` raises it take by take)
     split    what joining two pieces inside a vowel costs against one whole syllable that fits worse (default 3);
     plain    1 = avoid pieces sung falsetto, breathy, pharyngeal, glissando, fry or trill (default), 0 = any
 What it keeps: sounds/SET/NAME-v1-1.wav (the file starts at beat 0 of the score, as own.py's), words.json, notes.json and NAME.recipe.json (every
@@ -47,10 +48,10 @@ from own import FPS, PH, VOWS, SR, NMEL, box
 from phones import CON, syllables
 
 BANK = f"{ROOT}/models/sampler"  # the index of pieces (made from TEMPORARY, which is only read); never committed
-STOPS = own.RELS; DB = math.log(10) / 20; FLOOR = -11.5
+STOPS = own.RELS; DB = math.log(10) / 20; FLOOR = -11.5; DIPS = ("EY", "AY", "OW", "AW", "OY")
 AVOID = sum(1 << own.TECH.index(t) for t in ("falsetto", "breathy", "pharyngeal", "glissando", "fry", "trill")); AIRY = 1 << own.TECH.index("breathy")
 DIALS = dict(who="EN-Alto-1", bright=0., breath=0., size=0., vib=1., rate=1., attack=0., release=0., push=0., late="", oct=0., seed=1., curve="model", tune=.7,
-             best=1., wander=.7, keep=1., split=3., reach=4., stretch=1.3, level=.8, tone=1., join=1., plain=1., wide=40., wpitch=.5)
+             best=1., vary=.3, wander=.7, keep=1., split=3., reach=4., stretch=1.3, level=.8, tone=1., join=1., plain=1., wide=40., wpitch=.5)
 kind = lambda p: "sil" if p in ("SP", "AP") else "vowel" if p in VOWS else CON[p]["kind"] if p in CON else "other"
 allowed = lambda s: not s.startswith(("H-", "WET-", "T-", "SP-", "VS-")) and "~" not in s
 
@@ -128,15 +129,17 @@ def ctx(a, b, w):
 
 def cands(B, t, side, D, rng):
     """Pieces that can give one half of a syllable: (cost, piece, how many of its own consonants on that side are used)."""
-    U = B["U"]; want = t["on"] if side == "H" else t["co"]; keys = [(want, len(want))] + ([(want[-1:] if side == "H" else want[:1], 1)] if len(want) > 1 else []); ids = []
-    for cons, n_own in keys:
-        ids = B["head"].get((cons, t["v"]), []) if side == "H" else B["tail"].get((t["v"], cons), [])
-        if ids: break
-    if not ids: ids = B["vow"].get(t["v"], []); n_own = 0  # the vowel alone: its consonants come from other pieces
-    if not ids: raise ValueError(f"{B['singer']} never sang the vowel {t['v']} (in '{t['word']}')")
+    U = B["U"]; want = t["on"] if side == "H" else t["co"]; near = lambda ids: any(abs(U[i]["st"] - t["m"]) <= D["reach"] for i in ids); pool = []
+    levels = [(want, len(want), 0.)] + ([(want[-1:] if side == "H" else want[:1], 1, 2.5)] if len(want) > 1 else []) + [(None, 0, 3.5)]
+    for cons, n_own, pen in levels:  # the whole half as the singer sang it; else (only when no such piece lies within reach) its nearest consonant; else the vowel alone, its consonants borrowed
+        ids = B["vow"].get(t["v"], []) if cons is None else B["head"].get((cons, t["v"]), []) if side == "H" else B["tail"].get((t["v"], cons), [])
+        if cons is None and want == (): continue
+        pool += [(i, n_own, pen) for i in ids]
+        if near(ids): break
+    if not pool: raise ValueError(f"{B['singer']} never sang the vowel {t['v']} (in '{t['word']}')")
     out = []; avoid = AVOID if D["plain"] else 0
-    for i in ids:
-        u = U[i]; dp = u["st"] - t["m"]; c = D["wpitch"] * max(0., abs(dp) - 1.) ** 1.5 + (60. if abs(dp) > D["reach"] else 0.)
+    for i, n_own, pen in pool:
+        u = U[i]; dp = u["st"] - t["m"]; c = pen + D["wpitch"] * max(0., abs(dp) - 1.) ** 1.5 + (60. if abs(dp) > D["reach"] else 0.)
         wa = 3. if len(u["on" if side == "H" else "co"]) > n_own else 1.5  # a vowel taken without its own consonant still carries that consonant's colour at its edge
         if side == "H": c += ctx(u["on"][-1] if u["on"] else u["pv"], t["on"][-1] if t["on"] else t["pv"], wa) + ctx(u["pv"], t["pv"], .5)
         else: c += ctx(u["co"][0] if u["co"] else u["nx"], t["co"][0] if t["co"] else t["nx"], wa) + ctx(u["nx"], t["nx"], .5)
@@ -145,7 +148,7 @@ def cands(B, t, side, D, rng):
         c += 1.5 * bool(u["tech"] & avoid & ~(AIRY if D["breath"] > 0 else 0)) + .08 * abs(u["lev"] - B["lev0"]) - .25 * D["breath"] * float(np.clip(u["br"] - B["br0"], -6, 6))
         if t["L"] >= 40 and D["vib"] > 0: c += 2. * float(np.clip(1 - u["vd"] / (.2 * min(D["vib"], 1.5)), 0, 1))  # a held note: a piece whose pitch really moved (vibrato, drift), not a straight tone
         if side == "T" and t["rest"] and t["co"] and t["co"][-1] in STOPS and n_own == len(t["co"]): c += 1.5 * (not u["rel"])  # a word that ends a phrase on a stop: a piece whose stop was really released
-        out.append((c + rng.random() * .3, i, n_own))
+        out.append((c + rng.random() * D["vary"], i, n_own))
     out.sort(); return out[:int(D["wide"])]
 
 
@@ -158,7 +161,7 @@ def choose(B, T, D, rng):
     def inner(a, b, t):
         h, e = U[a[1]], U[b[1]]; need = max(3, t["span"] - sum(z - q for q, z in e["cos"][:b[2]]) - int(sum(own.DUR0[c] for c in t["co"][b[2]:]) * FPS))  # the vowel's room once this piece's own consonants are in
         if a[1] == b[1]: return length(h["L"], need)
-        return D["split"] + length(h["L"] + e["L"] - 4, need) + .3 * abs(h["st"] - e["st"]) + td(h, e) + .05 * abs(h["lev"] - e["lev"])
+        return D["split"] + length(.6 * h["L"] + .45 * e["L"] if t["v"] in DIPS else h["L"] + e["L"] - 4, need) + .3 * abs(h["st"] - e["st"]) + td(h, e) + .05 * abs(h["lev"] - e["lev"])
     def outer(a, b, t, t1):
         e, h = U[a[1]], U[b[1]]
         if e["c"] == h["c"] and h["q0"] == e["q1"] and a[2] == len(e["co"]) == len(t["co"]) and b[2] == len(h["on"]) == len(t1["on"]) and not t["rest"]: return 0.  # they followed each other in the recording
@@ -174,12 +177,12 @@ def choose(B, T, D, rng):
 
 def extra(B, c, where, near):
     """A consonant the chosen piece does not have (part of a cluster the singer never sang before that vowel): the same consonant from elsewhere."""
-    U = B["U"]; L = B["con"].get((c, where)) or B["con"].get((c, "co" if where == "on" else "on"))
+    U = B["U"]; w = where if (c, where) in B["con"] else "co" if where == "on" else "on"; L = B["con"].get((c, w))  # w: where in its own syllable the borrowed consonant sat
     if not L: raise ValueError(f"{B['singer']} never sang the sound {c}")
     def cost(x):
-        u = U[x[0]]; w = "on" if (c, where) in B["con"] else "co"; nb = (u[w][x[1] + 1] if x[1] + 1 < len(u[w]) else u["v"] if w == "on" else u["nx"]) if where == "on" else (u[w][x[1] - 1] if x[1] else u["v"] if w == "co" else u["pv"])
+        u = U[x[0]]; j = x[1]; nb = (u[w][j + 1] if j + 1 < len(u[w]) else u["v"] if w == "on" else u["nx"]) if where == "on" else (u[w][j - 1] if j else u["v"] if w == "co" else u["pv"])
         return ctx(nb, near, 1.) + .05 * abs(u["lev"] - B["lev0"])
-    i, j = min(L[:600], key=cost); u = U[i]; w = "on" if (c, where) in B["con"] else "co"; a, e = u[w + "s"][j]; return dict(u=i, c=u["c"], a=a, e=e, ph=c)
+    i, j = min(L[:600], key=cost); u = U[i]; a, e = u[w + "s"][j]; return dict(u=i, c=u["c"], a=a, e=e, ph=c)
 
 
 # ---------------------------------------------------------------- the line: targets, layout in frames, the spectrogram
@@ -235,9 +238,15 @@ def layout(B, T, plan, D, lead, fixed=None):
             elif uh["L"] > L: a1 = (L + 1) // 2; v(h[0], uh["va"] + np.arange(a1), Vs[k]); v(h[0], uh["ve"] - (L - a1) + np.arange(L - a1), Vs[k] + a1)  # cut: the real start and the real end, the middle left out
             else: v(h[0], spread(uh["va"], uh["ve"], L), Vs[k])
         else:
-            n1 = int(np.clip(round(L * uh["L"] / (uh["L"] + ut["L"])), 1, L - 1)); n2 = L - n1; P1 = uh["va"] + np.arange(n1) if uh["L"] >= n1 else spread(uh["va"], uh["ve"], n1); P2 = ut["ve"] - n2 + np.arange(n2) if ut["L"] >= n2 else spread(ut["va"], ut["ve"], n2)
-            m1 = np.asarray(clip(B, uh["c"])["mel"][np.clip(np.round(P1[-3:]).astype(int), 0, uh["n"] - 1)], "f4").mean(0); m2 = np.asarray(clip(B, ut["c"])["mel"][np.clip(np.round(P2[:3]).astype(int), 0, ut["n"] - 1)], "f4").mean(0)
-            gain = lambda u: DB * D["level"] * float(np.clip(B["lev0"] - u["lev"], -9, 9))
+            # two pieces meet inside the vowel. Where: at the frame pair that sounds most alike, each piece staying inside its own vowel; a gliding vowel
+            # (ay, ey, ow, aw, oy) is held on its first sound and glides late, so the head gives only its first 60% and the tail only its last 45%
+            gain = lambda u: DB * D["level"] * float(np.clip(B["lev0"] - u["lev"], -9, 9)); dip = t["v"] in DIPS; Mh = clip(B, uh["c"])["mel"]; Mt = clip(B, ut["c"])["mel"]
+            hmax = max(2, int(.6 * uh["L"]) if dip else uh["L"] - 2); tmax = max(2, int(.45 * ut["L"]) if dip else ut["L"] - 2); lo_ = max(2, L - tmax); hi_ = min(L - 2, hmax)
+            if lo_ <= hi_:
+                c1 = np.arange(lo_, hi_ + 1); dd = ((np.asarray(Mh[uh["va"] + c1 - 1], "f4") + gain(uh) - np.asarray(Mt[ut["ve"] - (L - c1)], "f4") - gain(ut)) ** 2).mean(1); n1 = int(c1[dd.argmin()])
+            else: n1 = int(np.clip(L - min(tmax, L - 1) if dip else round(L * uh["L"] / (uh["L"] + ut["L"])), 1, L - 1))
+            n2 = L - n1; P1 = uh["va"] + np.arange(n1) if n1 <= hmax else spread(uh["va"], uh["va"] + hmax, n1); P2 = ut["ve"] - n2 + np.arange(n2) if n2 <= tmax else spread(ut["ve"] - tmax, ut["ve"], n2)
+            m1 = np.asarray(Mh[np.clip(np.round(P1[-3:]).astype(int), 0, uh["n"] - 1)], "f4").mean(0); m2 = np.asarray(Mt[np.clip(np.round(P2[:3]).astype(int), 0, ut["n"] - 1)], "f4").mean(0)
             d = box((m2 + gain(ut)) - (m1 + gain(uh)), 15) * D["tone"] / 2  # the broad difference in tone where the two meet, after levels are evened: each side moves half way toward the other
             v(h[0], P1, Vs[k], (d, np.clip(1 - (n1 - 1 - np.arange(n1)) / 8, 0, 1))); v(e[0], P2, Vs[k] + n1, (-d, np.clip(1 - np.arange(n2) / 8, 0, 1)))
         A = Ve[k]
@@ -246,7 +255,7 @@ def layout(B, T, plan, D, lead, fixed=None):
         u = U[s["u"]]; p = segs[i - 1] if i and segs[i - 1]["A"] + len(segs[i - 1]["P"]) == s["A"] else None; q = segs[i + 1] if i + 1 < len(segs) and s["A"] + len(s["P"]) == segs[i + 1]["A"] else None
         same = lambda a, b: a["c"] == b["c"] and abs(a["P"][-1] + 1 - b["P"][0]) < .01
         s["xl"] = 0 if p and same(p, s) else 4 if p and p["w"] == "v" and s["w"] == "v" else 2 if p else 3; s["xr"] = 0 if q and same(s, q) else 4 if q and q["w"] == "v" and s["w"] == "v" else 2 if q else 6
-        if not p and u["pv"] in ("SP", "AP") and s["P"][0] <= (u["ons"][0][0] if u["ons"] else u["va"]): s["lo"] = max(0, s["lo"] - 4)
+        if not p and u["pv"] == "SP" and s["P"][0] <= (u["ons"][0][0] if u["ons"] else u["va"]): s["lo"] = max(0, s["lo"] - 4)
         if not q and u["nx"] in ("SP", "AP") and s["P"][-1] >= (u["cos"][-1][1] if u["cos"] else u["ve"]) - 1: s["hi"] = min(u["n"] - 1, s["hi"] + 6)
         s["g"] = DB * (D["level"] * float(np.clip(B["lev0"] - u["lev"], -9, 9)) + 2. * T[s["k"]]["vel"])
     run = []  # syllable k runs on into k+1 as it did in the recording, over the same interval: the singer's real move between the two notes can be kept
@@ -369,12 +378,12 @@ def best(syl, D, words):
     A measure, not an ear: it only stops a take whose words are lost from being the one that is heard."""
     n = int(D.get("best", 1)); top = None
     for i in range(n):
-        d = dict(D, seed=D.get("seed", 1) + i); x, lead, R = sing(syl, d, quiet=n == 1)
+        d = dict(D, seed=D.get("seed", 1) + i, vary=D.get("vary", DIALS["vary"]) + .6 * i); x, lead, R = sing(syl, d, quiet=n == 1)
         if n == 1: return x, lead, R
         import steer; sh, heard = steer.understood(own.polish(x), SR, words); print(f"    seed {int(d['seed'])}: {sh:.0%} of the words heard ({heard})")
         if top is None or sh > top[0]: top = (sh, x, lead, R, d)
         if sh >= 1: break
-    sing(syl, top[4], quiet=False) if False else print(f"  kept seed {int(top[4]['seed'])} ({top[0]:.0%})"); return top[1:4]
+    print(f"  kept seed {int(top[4]['seed'])} ({top[0]:.0%})"); return top[1:4]
 
 
 # ---------------------------------------------------------------- scores and files
