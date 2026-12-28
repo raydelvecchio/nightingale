@@ -43,6 +43,7 @@ CTL = dict(gender=0., breath=0., tension=0., energy=0., voicing=0., speed=1., ex
 # Only banks recorded by native English singers are chosen automatically; the others (chiaki: Japanese and Chinese first, its English has an accent) sing when a score names them.
 PREFER = dict(female=["azure", "leona"], male=["tiger", "canary"])
 ACCENT = dict(tiger="English singer", canary="English singer", leona="English singer", azure="English and Japanese", chiaki="Japanese and Chinese first: English with an accent")
+GENDER = dict(azure=1.)  # how far `gender` may go: azure takes all of it, the others turn to noise beyond a little (tiger at 0.35), so they are held to 0.15
 CHARACTER = dict(ana={}, leo={}, nox=dict(gender=.35), wisp=dict(breath=5., tension=-.4, energy=-2.), belt=dict(tension=.5, energy=3.))
 ort.set_default_logger_severity(3)
 
@@ -265,7 +266,7 @@ def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
     for k in want:
         if k not in var: raise ValueError(f"{b.name} needs {k} but has no model that predicts it")
     # ---- the voice itself
-    rng_ = (A.get("augmentation_args") or {}).get("random_pitch_shifting", {}).get("range", [-5., 5.]); g = float(np.clip(C["gender"], -1, 1)); ks = -g * (rng_[1] if g < 0 else -rng_[0]) + 0
+    rng_ = (A.get("augmentation_args") or {}).get("random_pitch_shifting", {}).get("range", [-5., 5.]); lim = GENDER.get(b.name, .15); g = float(np.clip(C["gender"], -lim, lim)); ks = -g + 0  # the model itself multiplies by the range it was trained over (rng_)
     md = float(A.get("max_depth", 0) or 0); steps = int(C["steps"] or 20); dp = float(C["depth"]) or (md if 0 < md <= 1 else md / 1000 if md > 1 else 1.)
     f = tok(A); f.update(durations=[dur], f0=[f0 * 2 ** (shift / 12)] if 0 else [f0], gender=np.full((1, N), ks if not shift else ks), velocity=np.full((1, N), 1.), spk_embed=b.embed(A, mix, N),
                          steps=steps, speedup=max(1, 1000 // steps), **{k: [v] for k, v in var.items()})

@@ -70,7 +70,7 @@ The rule for every entry: a person's ears outrank every score. Takes are lined u
 
 ## Our own model: what it is and how it is trained
 
-Everything here is in one file, `tools/own.py`. Weights, data and logs are in `models/own/`, never committed. Running notes, the data contract and exact resume commands are in `notes/own.md`. Every data and training action is logged in [LOG.md](LOG.md), and every source of data is recorded in [DATA.md](DATA.md). Figures are as of 2026-12-27, 23:00.
+Everything here is in one file, `tools/own.py`. Weights, data and logs are in `models/own/`, never committed. Running notes, the data contract and exact resume commands are in `notes/own.md`. Every data and training action is logged in [LOG.md](LOG.md), and every source of data is recorded in [DATA.md](DATA.md). Figures are as of 2026-12-27, 22:57.
 
 ### Size
 

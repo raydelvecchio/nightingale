@@ -1,13 +1,14 @@
 """The teacher: writes sung English lines with their exact alignment, for the studio's own model (tools/own.py) to learn from.
-teach.py make [N] [--voices azure,leona,tiger,canary] | check [K] | count | plan N
+teach.py make [N] [--voices azure,leona,tiger,canary] | again [RECORD.jsonl] | check [K] | count | plan N
 Each clip is a few seconds of house-style lyric sung by a DiffSinger voice through neural.py, saved as models/own/data/extra/T-VOICE/tNNNNN.wav with tNNNNN.json beside it, in the data contract
 of research/voice/notes/own.md: the phonemes, how long each lasted, the written note under each, which word each belongs to, tempo and where the beat is. `source` is "teacher".
 Clip N is always the same clip (its number decides voice, words, melody, tempo and controls), so `make` can be stopped and started again: it only writes what is missing.
 What varies, because it is what the own model must learn to be steered by: tempo 80 to 150, the voice's whole comfortable range, notes from sixteenths to four-beat holds, rests,
 one to four syllables a word, the bank's colours, breath and tension where the bank has them, and words that end in every consonant English has.
-Every clip is listened to once (speech-to-text) and the share of its words that were understood is kept in the sidecar. Progress is in models/own/data/teacher/progress.json.
+Every clip is listened to once (speech-to-text) and the share of its words that were understood is kept in the sidecar. Clips go where tools/own.py reads them (its data folder, extra/T-VOICE/);
+progress is in teacher/progress.json beside that. The clips are temporary; data-record/teacher.jsonl keeps one line per clip (voice, score line, tempo, key, seed, settings), and `again` sings them from it.
 It keeps to two processor threads (NEURAL_THREADS) and one voice in memory, so it can run beside training."""
-import gc, json, os, sys, time
+import gc, json, os, re, subprocess, sys, time
 os.environ.setdefault("HF_HUB_OFFLINE", "1")  # the listener is already on this computer
 import numpy as np, soundfile as sf
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -15,7 +16,20 @@ import neural
 from neural import ROOT, SR, VOW
 from phones import say, syllables
 
-OUT = os.environ.get("TEACH_OUT") or f"{ROOT}/models/own/data/extra"; LOG = f"{OUT}/log" if os.environ.get("TEACH_OUT") else f"{ROOT}/models/own/data/teacher"  # TEACH_OUT: write somewhere else, to try things
+def home():
+    """The folder tools/own.py reads extra clips from, read out of its source (it lives in another environment and cannot be imported here), so the two never disagree."""
+    try:
+        src = open(f"{ROOT}/tools/own.py").read(); d = re.search(r'f"([^"]*/extra)/\*/\*\.json"', src)[1]
+        for _ in range(6):
+            m = re.search(r"\{(\w+)\}", d)
+            if not m: break
+            d = d.replace(m[0], ROOT if m[1] == "ROOT" else re.search(rf'(?:^|;[ ]*){m[1]} = f?"([^"]*)"', src, re.M)[1])
+        return d if "{" not in d else None
+    except (OSError, TypeError): return None
+
+
+OUT = os.environ.get("TEACH_OUT") or home() or f"{ROOT}/models/own/data/extra"  # TEACH_OUT: write somewhere else, to try things
+LOG = f"{OUT}/log" if os.environ.get("TEACH_OUT") else f"{os.path.dirname(OUT)}/teacher"; RECORD = f"{OUT}/log/teacher.jsonl" if os.environ.get("TEACH_OUT") else f"{ROOT}/data-record/teacher.jsonl"
 VOICES = ["azure", "leona", "tiger", "canary"]
 BLOCK = 5  # clips in a row by one voice, so only one voice's models are in memory
 # colours of each bank that are worth learning, how often, and the technique the own model calls them
@@ -85,7 +99,7 @@ def plan(n):
             toks.append(f"{w}{'!' if rng.random() < .06 else '?' if rng.random() < .06 else ''}:{'/'.join(ns)}:{'/'.join(bs)}"); sylw += [len(text)] * k; text.append(w)
             if t > 8.6: break
         if t > 8.6: break
-    has = CONTROLS.get(v, ()); ctl = dict(tight=0., gender=float(np.round(np.clip(rng.normal(0, .12), -.3, .3), 2)), speed=float(rng.choice([1, 1, 1, .88, 1.15])))
+    has = CONTROLS.get(v, ()); ctl = dict(tight=0., gender=float(np.round(np.clip(rng.normal(0, .2), -.4, .4), 2)) if v == "azure" else 0., speed=float(rng.choice([1, 1, 1, .88, 1.15])))  # only azure keeps its sound when its throat is resized
     if "breath" in has and rng.random() < .3: ctl["breath"] = float(rng.choice([-3, 3, 5])); tech = "breathy" if ctl["breath"] >= 3 and not tech else tech
     if "tension" in has and rng.random() < .3: ctl["tension"] = float(rng.choice([-.5, .5]))
     return dict(n=n, voice=v, spec=spec, bpm=bpm, key=f"{NOTE[root]} {'minor' if minor else 'major'}", line=" ".join(toks), kind=kind, ctl=ctl, tech=tech, text=" ".join(text), sylw=sylw, seconds=round(t, 2))
@@ -121,27 +135,44 @@ def clip(P, lead=.5, tail=.35):
 def path(P): return f"{OUT}/T-{P['voice']}/t{P['n']:05d}"
 
 
-def make(total, voices):
-    plan.voices = voices; os.makedirs(LOG, exist_ok=True); t0 = time.time(); cur = None; new = 0; by = {}; ws = []
+def free():
+    """Percent of this computer's memory that is free."""
+    try: return int(re.search(r"(\d+)%", subprocess.run("memory_pressure | tail -1", shell=True, capture_output=True, text=True, timeout=30).stdout)[1])
+    except Exception: return 100
+
+
+def make(total, voices, plans=None):
+    """Write every clip that is not there yet: clips 0 to total-1 as plan() decides them, or the plans given (the lines of data-record/teacher.jsonl, to make a deleted set again)."""
+    try: os.nice(max(0, 10 - os.nice(0)))  # never in the way of whoever is listening or training
+    except OSError: pass
+    plan.voices = voices; os.makedirs(LOG, exist_ok=True); os.makedirs(os.path.dirname(RECORD), exist_ok=True); t0 = time.time(); cur = None; new = 0; by = {}; ws = []; bad = 0
     for d in sorted(os.listdir(OUT)) if os.path.isdir(OUT) else []:  # what is already there
         for f in os.listdir(f"{OUT}/{d}") if d.startswith("T-") else []:
             if f.endswith(".json"): S = json.load(open(f"{OUT}/{d}/{f}")); c = by.setdefault(d, [0, 0.]); c[0] += 1; c[1] += sum(S["ph_durs"]); ws.append(S["teacher"].get("words_heard"))
+    total = len(plans) if plans else total
     def note(last):
         n_ = sum(c[0] for c in by.values()); w = [x for x in ws if x is not None]
         json.dump(dict(target=total, written=n_, hours=round(sum(c[1] for c in by.values()) / 3600, 3), voices={k: dict(clips=c[0], hours=round(c[1] / 3600, 3)) for k, c in by.items()}, words_understood=round(float(np.mean(w)), 3) if w else None,
-                       new_this_run=new, clips_per_hour=round(new / max(1e-6, time.time() - t0) * 3600), updated=time.strftime("%Y-%m-%d %H:%M:%S"), last=last, running=last != "done",
-                       resume=f"HF_HUB_OFFLINE=1 nohup nice -n 10 .venv/bin/python tools/teach.py make {total} >> models/own/data/teacher/make.log 2>&1 &"), open(f"{LOG}/progress.json.tmp", "w"), indent=1); os.replace(f"{LOG}/progress.json.tmp", f"{LOG}/progress.json")
+                       new_this_run=new, failed_this_run=bad, clips_per_hour=round(new / max(1e-6, time.time() - t0) * 3600), updated=time.strftime("%Y-%m-%d %H:%M:%S"), last=last, running=last != "done",
+                       resume="nohup nice -n 10 .venv/bin/python tools/teach.py make TARGET >> LOGFOLDER/make.log 2>&1 &".replace("TARGET", str(total)).replace("LOGFOLDER", os.path.relpath(LOG, ROOT))), open(f"{LOG}/progress.json.tmp", "w"), indent=1)
+        os.replace(f"{LOG}/progress.json.tmp", f"{LOG}/progress.json")
     for n in range(total):
-        P = plan(n); f = path(P)
+        P = plans[n] if plans else plan(n); f = path(P)
         if os.path.exists(f + ".json") and os.path.exists(f + ".wav"): continue
+        while free() < 30: note("paused: under 30% of memory free"); time.sleep(60)
         if cur != P["voice"]: neural._banks.clear(); gc.collect(); cur = P["voice"]  # one voice's models in memory at a time
         try: x, side = clip(P)
-        except Exception as e: print(f"  t{n:05d} {P['spec']} not written: {repr(e)[:200]}", flush=True); continue
+        except Exception as e: bad += 1; print(f"  t{P['n']:05d} {P['spec']} not written: {repr(e)[:200]}", flush=True); continue
         h = neural.heard(x); side["teacher"]["words_heard"] = round(float(neural.match(P["text"], h)), 2); side["teacher"]["heard"] = h
         os.makedirs(os.path.dirname(f), exist_ok=True); sf.write(f + ".wav", x, SR, subtype="PCM_16"); json.dump(side, open(f + ".json.tmp", "w")); os.replace(f + ".json.tmp", f + ".json")
-        new += 1; c = by.setdefault(f"T-{P['voice']}", [0, 0.]); c[0] += 1; c[1] += len(x) / SR; ws.append(side["teacher"]["words_heard"]); note(f"t{n:05d}")
-        print(f"t{n:05d} {P['spec']} {P['bpm']:.0f} bpm {P['kind']} {len(x) / SR:.1f} s, words {side['teacher']['words_heard']:.0%} | {new} new in {(time.time() - t0) / 60:.1f} min", flush=True)
+        if not plans:  # the record that outlives the clips: enough to sing each one again
+            with open(RECORD, "a") as r: r.write(json.dumps(dict(P, singer=f"T-{P['voice']}", clip=f"t{P['n']:05d}", seed=P["n"] + 1, seconds=round(len(x) / SR, 2), words_heard=side["teacher"]["words_heard"], made=time.strftime("%Y-%m-%d %H:%M"), by="tools/teach.py, DiffSinger through tools/neural.py")) + "\n")
+        new += 1; c = by.setdefault(f"T-{P['voice']}", [0, 0.]); c[0] += 1; c[1] += len(x) / SR; ws.append(side["teacher"]["words_heard"]); note(f"t{P['n']:05d}")
+        print(f"t{P['n']:05d} {P['spec']} {P['bpm']:.0f} bpm {P['kind']} {len(x) / SR:.1f} s, words {side['teacher']['words_heard']:.0%} | {new} new in {(time.time() - t0) / 60:.1f} min", flush=True)
     note("done"); print(f"{new} new clips"); count()
+    w = [x for x in ws if x is not None]
+    if new and not os.environ.get("TEACH_OUT"):  # the studio's log of everything done to training data: one line, added, never rewritten
+        with open(f"{ROOT}/research/voice/LOG.md", "a") as r: r.write(f"- {time.strftime('%m-%d %H:%M')} [data] teacher clips: a run of `tools/teach.py make {total}` ended with {new} new clips ({bad} failed); the set is now {sum(c[0] for c in by.values())} clips, {sum(c[1] for c in by.values()) / 3600:.2f} hours ({', '.join(f'{k} {c[0]}' for k, c in sorted(by.items()))}), words understood by speech-to-text {np.mean(w):.0%}. Each clip is recorded in `data-record/teacher.jsonl`.\n")
 
 
 def count():
@@ -170,7 +201,11 @@ def check(k):
 if __name__ == "__main__":
     a = sys.argv[1:]; vs = a.pop(a.index("--voices") + 1).split(",") if "--voices" in a else VOICES; a = [x for x in a if x != "--voices"]; c = a[0] if a else ""
     if c == "make": make(int(a[1]) if len(a) > 1 else 200, vs)
+    elif c == "again":  # the same clips once more, from the record
+        seen = {}
+        for l in open(a[1] if len(a) > 1 else RECORD): P = json.loads(l); seen[P["n"]] = P
+        make(0, vs, [seen[k] for k in sorted(seen)])
     elif c == "check": check(int(a[1]) if len(a) > 1 else 12)
     elif c == "count": count()
     elif c == "plan": print(json.dumps(plan(int(a[1])), indent=1))
-    else: sys.exit("teach.py make [N] [--voices a,b] | check [K] | count | plan N")
+    else: sys.exit("teach.py make [N] [--voices a,b] | again [RECORD.jsonl] | check [K] | count | plan N")

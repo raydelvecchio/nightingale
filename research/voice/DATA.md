@@ -12,7 +12,7 @@ The record of every source of audio the studio's own singing model learns from. 
 
 ## Sources
 
-Status on 2026-12-27, 23:00.
+Status on 2026-12-27, 22:57.
 
 | Source | What it is | How much exists | How it is taken | Status |
 | --- | --- | --- | --- | --- |

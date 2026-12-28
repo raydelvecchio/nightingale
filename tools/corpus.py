@@ -6,13 +6,15 @@ corpus.py truth build | run CHAIN... | report      the truth test: known voices 
 corpus.py sep FILE OUT [--chain NAME]   the voice of any recording by the chosen chain, as OUT-vocals.wav
 corpus.py check STEM [--mix FILE]       is this ONLY a voice? what is left of the band, how wet, is it a person at all; one line per finding, `!` if it fails
 
-Everything it makes lives in models/own/data/house/ (never committed). The person's music library is only ever read.
+Working audio lives in TEMPORARY/corpus/ (deleted when training ends); the record of every source file is in data-record/ (kept).
+Neither is committed. Music on this computer is only ever read where it is: never copied, moved or changed.
 It is polite to the machine: one process, 3 threads, low priority. Notes: research/voice/notes/data.md."""
 import glob, hashlib, json, math, os, re, subprocess, sys, time, warnings
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 C = f"{ROOT}/models/corpus"; PY = f"{C}/.venv/bin/python"
-H = f"{ROOT}/models/own/data/house"
+H = f"{ROOT}/TEMPORARY/corpus"      # working audio: truth mixes, stems, clips. Deleted when training ends
+REC = f"{ROOT}/data-record"         # one line per source file: what it was and what was taken from it. Kept, never committed
 THREADS = os.environ.get("CORPUS_THREADS", "3")
 for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS", "NUMEXPR_NUM_THREADS"): os.environ[k] = THREADS
 if os.path.exists(PY) and os.path.realpath(sys.prefix) != os.path.realpath(f"{C}/.venv") and not (len(sys.argv) > 1 and sys.argv[1] == "setup"):
@@ -125,7 +127,7 @@ def _load(name):
         from audio_separator.separator import Separator
         if device() == "cpu": torch.backends.mps.is_available = lambda: False
         if not os.path.exists(f"{C}/sep/{fn}"): raise SystemExit(f"! the separation model {fn} is not downloaded yet (models/corpus/dl_models.sh)")
-        m = Separator(log_level=logging.ERROR, model_file_dir=f"{C}/sep", output_dir=f"{C}/tmp", output_format="WAV", normalization_threshold=1.0, sample_rate=SR, use_soundfile=True)
+        m = Separator(log_level=logging.ERROR, model_file_dir=f"{C}/sep", output_dir=f"{H}/tmp", output_format="WAV", normalization_threshold=1.0, sample_rate=SR, use_soundfile=True)
         m.load_model(model_filename=fn)
     _sep[name] = m; return m
 
@@ -167,3 +169,165 @@ def chain(x, spec_):
         for p in parts[1:]: z = minmag(z, p)
         y = z
     return y
+
+
+# ---------------------------------------------------------------- the truth test: known voices in known bands
+# Clean singing (GTSinger, the local singers) is mixed with real instrumentals at the levels of a record. Because the voice and the band are
+# both known, what a separator leaves of the band and what it takes from the voice can be measured exactly, and the no-truth checker can be calibrated.
+T = f"{H}/truth"
+UNV = set("P T K CH F TH S SH HH".split())
+BANDS = dict(kick=(30, 110), bass=(110, 300), mid=(300, 6000), hat=(6000, 16000))
+
+
+def _wet(v, bpm, rng):
+    """A dry voice with a plate-like reverb and a tempo delay, as on a record. Stereo. Returns (wet voice, description)."""
+    from scipy.signal import fftconvolve, butter, sosfilt
+    rt = rng.uniform(.9, 2.2); pre = rng.uniform(.015, .04); n = int((rt + .2) * SR); t = np.arange(n) / SR
+    ir = rng.standard_normal((n, 2)) * np.exp(-6.9 * t / rt)[:, None]; ir = sosfilt(butter(2, [300, 8000], "bandpass", fs=SR, output="sos"), ir, axis=0)
+    ir = np.concatenate([np.zeros((int(pre * SR), 2)), ir]); rv = np.stack([fftconvolve(v, ir[:, c])[:len(v)] for c in range(2)], 1)
+    rl = rng.uniform(-16, -8); rv *= rms(v) / (rms(rv) + 1e-9) * 10 ** (rl / 20)
+    beat = 60 / bpm; dt = beat * rng.choice([.75, .5, 1.]); fb = rng.uniform(.3, .45); dl = rng.uniform(-18, -12); d = np.zeros((len(v), 2)); k = int(dt * SR); tap = v * 10 ** (dl / 20); side = 0
+    lp = butter(2, 4000, "low", fs=SR, output="sos")
+    for _ in range(6):
+        tap = sosfilt(lp, np.concatenate([np.zeros(k), tap])[:len(v)]); d[:, side] += tap; d[:, 1 - side] += .4 * tap; tap = tap * fb; side = 1 - side
+    return np.stack([v, v], 1) + rv + d, dict(rt60=round(rt, 2), reverb_db=round(rl, 1), delay_s=round(float(dt), 3), delay_db=round(dl, 1))
+
+
+def _truth_voices(rng, per=4):
+    """(name, mono dry voice, labels or None). Labels: [phoneme, start s, end s] for GTSinger, where every sound is aligned by hand."""
+    V = []; meta = jload(f"{ROOT}/models/own/data/dl/gts_en_meta.json", []); by = {}
+    for it in meta:
+        w = f"{ROOT}/models/own/data/gts/{it['wav_fn']}"
+        if os.path.exists(w): by.setdefault((it["singer"], os.path.dirname(it["wav_fn"])), []).append((it, w))
+    for s in sorted({k[0] for k in by}):
+        G = sorted(k for k in by if k[0] == s and len(by[k]) >= 3); rng.shuffle(G)
+        for g in G[:per]:
+            items = sorted(by[g], key=lambda q: q[1]); a = int(rng.integers(0, max(1, len(items) - 2))); x = []; lab = []; t = 0.
+            for it, w in items[a:]:
+                y = read(w, mono=True); pk = np.abs(y).max()
+                for p, d in zip(it["ph"], it["ph_durs"]): p = re.sub(r"\d|_en|[<>]", "", p); lab.append([p, round(t, 3), round(t + d, 3)]); t += d
+                t = sum(len(q) for q in x) / SR + len(y) / SR; x.append(y)
+                if t > 17: break
+            if t > 9: V.append((f"gts-{s}-{len(V)}", np.concatenate(x)[:int(24 * SR)], [l for l in lab if l[2] <= 24]))
+    for s in ["f1", "f4", "f7", "m1", "m4", "m9"]:
+        if os.path.exists(f"{ROOT}/singers/{s}.wav"): V.append((f"local-{s}", read(f"{ROOT}/singers/{s}.wav", mono=True), None))
+    return V
+
+
+def _truth_bands(rng):
+    """Instrumentals without any voice: sections of the studio's own starter tracks (drop, middle, quiet), plus whatever was put in truth/bands/."""
+    out = f"{T}/bands"; os.makedirs(out, exist_ok=True)
+    for s in sorted(glob.glob(f"{ROOT}/starters/*.song")):
+        nm = os.path.basename(s)[:-5]
+        if glob.glob(f"{out}/studio-{nm}-*.wav"): continue
+        d = f"{H}/tmp/render-{nm}"; os.makedirs(d, exist_ok=True); subprocess.run([f"{ROOT}/bin/tt", s, d, f"{H}/tmp/none"], capture_output=True)
+        if not os.path.exists(f"{d}/mix.wav"): log(f"! could not render {nm}"); continue
+        x = read(f"{d}/mix.wav"); bpm = float(re.search(r"^bpm\s+([\d.]+)", open(s).read(), re.M).group(1)); L = frame_db(x.mean(1), hop=SR, win=24 * SR); o = np.argsort(L)
+        for tag, i in (("drop", o[-1]), ("mid", o[len(o) // 2]), ("quiet", o[len(o) // 5])):
+            if L[i] < -40: continue
+            save(f"{out}/studio-{nm}-{tag}.wav", x[i * SR:(i + 24) * SR]); jsave(f"{out}/studio-{nm}-{tag}.json", dict(bpm=bpm, kind="studio"))
+        subprocess.run(["rm", "-rf", d])
+    return sorted(glob.glob(f"{out}/*.wav"))
+
+
+def truth_build(seed=1, rounds=2):
+    rng = np.random.default_rng(seed); V = _truth_voices(rng); B = _truth_bands(rng)
+    if not V or not B: raise SystemExit("! no clean voices or no instrumentals to build the truth test from")
+    S = []; lv = [6, 0, -6, -12]; k = 0
+    for r in range(rounds):
+        for i, (nm, v, lab) in enumerate(V):
+            bf = B[(i * 5 + r * 3 + k) % len(B)]; bm = jload(bf[:-4] + ".json", {}); band = read(bf); n = min(len(v), len(band)); v = v[:n]; a = int(rng.integers(0, len(band) - n + 1)); band = band[a:a + n]
+            wet = (i + r) % 2 == 1; dry = np.stack([v, v], 1)
+            voice, wp = _wet(v, bm.get("bpm", 126), rng) if wet else (dry, None)
+            act = frame_db(v) > frame_db(v).max() - 30; va = float(np.sqrt(np.mean(np.concatenate([v[j * 512:j * 512 + 2048] for j in np.flatnonzero(act)]) ** 2)))
+            vbr = lv[k % 4]; g = va / (rms(band.mean(1)) + 1e-9) / 10 ** (vbr / 20); band = band * g; mix = voice + band; sc = .89 / np.abs(mix).max()
+            idn = f"{k:03d}"; save(f"{T}/mix/{idn}.wav", mix * sc); save(f"{T}/voice/{idn}.wav", voice * sc); save(f"{T}/dry/{idn}.wav", dry * sc); save(f"{T}/band/{idn}.wav", band * sc)
+            S.append(dict(id=idn, voice=nm, band=os.path.basename(bf)[:-4], kind=bm.get("kind", "?"), bpm=bm.get("bpm"), vbr=vbr, wet=wp, labels=lab, seconds=round(n / SR, 2))); k += 1
+    jsave(f"{T}/set.json", S); log(f"truth test built: {len(S)} mixes, {sum(s['seconds'] for s in S) / 60:.1f} minutes, {len(V)} voices, {len(B)} instrumentals")
+
+
+def decompose(s, v, b, n=2048, hop=512, tb=4):
+    """Split a stem into the part that is the true voice, the part that is the band, and the rest (artefacts), per block of time and pitch,
+    by least squares on the spectra. Returns dict of (blocks x groups) energies, group centre Hz and the block length in frames."""
+    S, V, B = spec(s, n, hop), spec(v, n, hop), spec(b, n, hop); F = S.shape[1]; e = [1]
+    while e[-1] < F: e.append(min(F, max(e[-1] + 4, int(e[-1] * 1.2))))
+    Tn = S.shape[0] // tb; K = len(e) - 1; o = {k: np.zeros((Tn, K)) for k in ("pv", "kept", "lost", "leak", "art", "ps")}
+    for k in range(K):
+        sh = lambda X: X[:Tn * tb, e[k]:e[k + 1]].reshape(Tn, -1)
+        s_, v_, b_ = sh(S), sh(V), sh(B); vv = (np.abs(v_) ** 2).sum(1); bb = (np.abs(b_) ** 2).sum(1); vb = (np.conj(v_) * b_).sum(1); vs = (np.conj(v_) * s_).sum(1); bs = (np.conj(b_) * s_).sum(1)
+        lam = 1e-4 * (vv + bb) + 1e-14; det = (vv + lam) * (bb + lam) - np.abs(vb) ** 2; g = (vs * (bb + lam) - vb * bs) / det; h = ((vv + lam) * bs - np.conj(vb) * vs) / det
+        o["pv"][:, k] = vv; o["kept"][:, k] = np.abs(g) ** 2 * vv; o["lost"][:, k] = np.abs(1 - g) ** 2 * vv; o["leak"][:, k] = np.abs(h) ** 2 * bb
+        o["art"][:, k] = (np.abs(s_ - g[:, None] * v_ - h[:, None] * b_) ** 2).sum(1); o["ps"][:, k] = (np.abs(s_) ** 2).sum(1)
+    o["hz"] = np.array([(e[k] + e[k + 1]) / 2 * SR / n for k in range(K)]); o["tb"] = tb; o["hop"] = hop
+    return o
+
+
+def truth_measure(stem, voice, band, labels=None):
+    """How a stem compares with the truth. All in dB; `left*` and `gap` are under the voice (more negative is cleaner), `lost` and `*_kept` say what the voice lost."""
+    s, v, b = stem.mean(1).astype("f8"), voice.mean(1).astype("f8"), band.mean(1).astype("f8"); n = min(len(s), len(v), len(b)); s, v, b = s[:n], v[:n], b[:n]
+    D = decompose(s, v, b); hz = D["hz"]; pv = D["pv"].sum() + 1e-20; tb, hop = D["tb"], D["hop"]; Tn = len(D["pv"])
+    lv = frame_db(v, hop, 2048); lv = np.pad(lv, (0, max(0, Tn * tb - len(lv))), constant_values=-200)[:Tn * tb]; top = np.percentile(lv[lv > lv.max() - 40], 80)
+    quiet = lv < top - 50; gapf = np.convolve(quiet, np.ones(9), "same") >= 9; gapb = gapf.reshape(Tn, tb).all(1); actb = (lv > top - 25).reshape(Tn, tb).any(1)
+    m = dict(left=dB(D["leak"].sum() / pv), art=dB(D["art"].sum() / pv), lost=dB(D["lost"].sum() / pv))
+    for k, (lo, hi) in BANDS.items(): m[f"left_{k}"] = dB(D["leak"][:, (hz >= lo) & (hz < hi)].sum() / pv)
+    m["gap"] = dB(D["ps"][gapb].sum() / max(1, gapb.sum()) / (D["pv"][actb].sum() / max(1, actb.sum()))) if gapb.sum() >= 4 else None
+    m["under"] = dB(D["leak"][actb].sum() / (D["pv"][actb].sum() + 1e-20))  # band left while the voice sounds
+    a = float(np.dot(s, v) / (np.dot(v, v) + 1e-20)); m["sdr"] = dB(np.dot(v, v) * a * a / (np.sum((s - a * v) ** 2) + 1e-20))
+    if labels:
+        tc = (np.arange(Tn) + .5) * tb * hop / SR; cons = np.zeros(Tn, bool); br = np.zeros(Tn, bool)
+        for p, t0, t1 in labels:
+            if p in UNV: cons |= (tc >= t0) & (tc <= t1)
+            if p == "AP": br |= (tc >= t0 + .03) & (tc <= t1 - .03)
+        hf = hz >= 2000
+        if cons.sum() >= 3: m["cons_kept"] = dB(D["kept"][cons][:, hf].sum() / (D["pv"][cons][:, hf].sum() + 1e-20))
+        if br.sum() >= 3 and D["pv"][br].sum() > 1e-9: m["breath_kept"] = dB(D["kept"][br].sum() / (D["pv"][br].sum() + 1e-20))
+    return {k: (None if x is None else round(x, 1)) for k, x in m.items()}
+
+
+def truth_run(names):
+    """Run each chain over every truth mix, keep the stems (the checker is calibrated on them) and the measurements."""
+    S = jload(f"{T}/set.json")
+    if not S: raise SystemExit("! build the truth test first: corpus.py truth build")
+    for nm in names:
+        out = f"{T}/stems/{nm}"; res = jload(f"{out}/result.json", {}); os.makedirs(out, exist_ok=True); pace0 = train_pace(); t_all = 0.; sec = 0.
+        for it in S:
+            if it["id"] in res: continue
+            wait_for_memory(); mix = read(f"{T}/mix/{it['id']}.wav"); t = time.time(); st = chain(mix, nm); dt = time.time() - t
+            save(f"{out}/{it['id']}.flac", st, sub="PCM_16")
+            m = truth_measure(st, read(f"{T}/voice/{it['id']}.wav"), read(f"{T}/band/{it['id']}.wav"), it["labels"]); m["time"] = round(dt, 1); res[it["id"]] = m; jsave(f"{out}/result.json", res)
+            t_all += dt; sec += it["seconds"]; log(f"  {nm} {it['id']} vbr {it['vbr']:+d} {'wet' if it['wet'] else 'dry'}: left {m['left']} gap {m['gap']} lost {m['lost']} sdr {m['sdr']}  ({dt:.0f} s)")
+        if sec: log(f"{nm}: {sec / t_all:.1f} times faster than real time on {device()}; training pace {pace0} -> {train_pace()} s/step")
+        _sep.clear()
+
+
+def truth_report():
+    S = {s["id"]: s for s in jload(f"{T}/set.json", [])}; rows = []
+    cols = ["left", "under", "gap", "left_kick", "left_bass", "left_mid", "left_hat", "lost", "cons_kept", "breath_kept", "art", "sdr"]
+    for f in sorted(glob.glob(f"{T}/stems/*/result.json")):
+        R = jload(f); nm = os.path.basename(os.path.dirname(f))
+        if len(R) < len(S): nm += f" ({len(R)}/{len(S)})"
+        med = lambda c, q=50: (lambda v: float(np.percentile(v, q)) if v else float("nan"))([r[c] for r in R.values() if r.get(c) is not None])
+        sp = sum(S[i]["seconds"] for i in R if i in S) / max(1e-9, sum(r["time"] for r in R.values()))
+        rows.append((med("left"), nm, [med(c) for c in cols], med("left", 90), med("gap", 90), sp))
+    log("Truth test: what each separator leaves of the band and takes from the voice (median over the mixes, dB).")
+    log("left, under, gap, kick, bass, mid, hat: band left in the stem, under the voice level (more negative = cleaner). lost: voice removed. kept: consonants and breaths that survive (0 = all).")
+    log(f"{'chain':28s}" + "".join(f"{c.replace('left_', ''):>8s}" for c in cols) + "  left90  gap90  x real time")
+    for _, nm, v, l90, g90, sp in sorted(rows): log(f"{nm:28s}" + "".join(f"{x:8.1f}" for x in v) + f"{l90:8.1f}{g90:7.1f}{sp:8.1f}")
+    return rows
+
+
+# ---------------------------------------------------------------- command line
+def main():
+    a = sys.argv[1:]
+    if not a: print(__doc__); return
+    if a[0] == "truth":
+        if a[1:2] == ["build"]: truth_build()
+        elif a[1:2] == ["run"]: truth_run(a[2:]); truth_report()
+        else: truth_report()
+    elif a[0] == "sep":
+        nm = a[a.index("--chain") + 1] if "--chain" in a else CHAIN; x = read(a[1]); v = chain(x, nm); save(f"{a[2]}-vocals.wav", v); log(f"voice written to {a[2]}-vocals.wav by {nm}")
+    else: print(__doc__)
+
+
+CHAIN = "bs1296"  # the chain used for real work; set by the truth test (see notes/data.md)
+if __name__ == "__main__": main()

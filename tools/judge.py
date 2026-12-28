@@ -470,6 +470,135 @@ def auditions(J):
     print(); agree(J)
 
 
+# ---------- word endings: what kind of sound each instant is, taught by real singers whose every consonant was timed by hand ----------
+CVER = 1; CMODEL = f"{ROOT}/models/judge/coda-v{CVER}.pkl"; KIND = ["sil", "vowel", "stop", "fric", "nasal", "glide", "h"]
+ALIGNED = (f"{ROOT}/models/own/data/dl/gts_en_meta.json", f"{ROOT}/models/own/data/gts")  # GTSinger English as fetched for tools/own.py: read here, never written
+
+
+def cfeat(A):
+    ref = np.percentile(A["L"], 95); return np.c_[np.clip((A["M"] - ref) / 20, -4.5, .5), np.clip((A["L"] - ref) / 20, -4, .5), A["per"]].astype("f4")
+
+
+def ckind(p):
+    p = p.split("_")[0].rstrip("012"); return KIND.index(CON[p]["kind"]) if p in CON else 0 if p.startswith("<") or not p else 1
+
+
+def _conv(h, W, b, dil):
+    K = W.shape[2]; n = len(h); pad = dil * (K // 2); hp = np.pad(h, ((pad, pad), (0, 0))); return np.concatenate([hp[j * dil:j * dil + n] for j in range(K)], 1) @ W.transpose(2, 1, 0).reshape(K * W.shape[1], W.shape[0]) + b
+
+
+def kinds(C, A):
+    """For every 5 ms of a file: the chance that it is silence, a vowel, a stop (t d k), a hiss (s f), a hum (m n), a glide (l r w) or an h."""
+    h = (cfeat(A) - C["mu"]) / C["sd"]
+    for i, (W, b, dil) in enumerate(C["layers"]): h = _conv(h, W, b, dil); h = np.maximum(h, 0) if i < len(C["layers"]) - 1 else h
+    h = h - h.max(1, keepdims=True); q = np.exp(h); return q / q.sum(1, keepdims=True)
+
+
+def _path(LP, st, opt):
+    """The best way through the sounds st, in order, for these frames (opt = may be left out): the first frame of each, -1 if left out; None if it cannot be done."""
+    F = len(LP); S = len(st); opt = np.asarray(opt)
+    if F < S - opt.sum() or F < 1: return None
+    E = LP[:, st]; D = np.full((F, S), -1e18); B = np.zeros((F, S), int); D[0, 0] = E[0, 0]
+    for f in range(1, F):
+        c = np.stack([D[f - 1], np.r_[-1e18, D[f - 1, :-1]], np.r_[-1e18, -1e18, np.where(opt[1:-1], D[f - 1, :-2], -1e18)]]); B[f] = c.argmax(0); D[f] = c.max(0) + E[f]
+    if D[-1, -1] < -1e17: return None
+    s = S - 1; seg = np.full(S, -1)
+    for f in range(F - 1, -1, -1): seg[s] = f; s -= B[f, s]
+    return seg
+
+
+def endings(K, syl, n):
+    """Is the consonant that closes each word there? syl: one (word, kinds of the consonants before the vowel, [(consonant, kind)] after it, a frame inside the vowel, last syllable of
+    the word?, the frame the syllable is written to end) per syllable. Between the vowel of a word's last syllable and the next word's vowel the sound must pass through the written
+    consonants in order (a silence between the words is allowed); how many ms of the closing consonant's own kind of sound it passes through is the evidence.
+    Returns (word, consonant, kind, ms found or None when it cannot be judged, a pause follows) for every word that ends in a consonant."""
+    LP = np.log(K + 1e-6); out = []
+    for i, (w, on, cod, a, last, e) in enumerate(syl):
+        if not (last and cod): continue
+        nx = syl[i + 1] if i + 1 < len(syl) else None; st = [1] + [k for _, k in cod] + [0] + ([*nx[1], 1] if nx else []); opt = [False] * len(st); opt[1 + len(cod)] = nx is not None; z = min(n, nx[3] + 1 if nx else e + 100); j = len(cod)
+        seg = None if nx and nx[1] and nx[1][0] == cod[-1][1] else _path(LP[a:z], st, opt)  # the same kind of sound opens the next word: the two cannot be told apart
+        if seg is None: out.append((w, cod[-1][0], cod[-1][1], None, False)); continue
+        after = lambda q: next((seg[r] for r in range(q + 1, len(st)) if seg[r] >= 0), z - a)
+        out.append((w, cod[-1][0], cod[-1][1], float(5 * K[a + seg[j]:a + after(j), st[j]].sum()), bool(nx is None or (seg[j + 1] >= 0 and after(j + 1) - seg[j + 1] >= 20))))
+    return out
+
+
+def _aligned(per):
+    meta = json.load(open(ALIGNED[0])); by = {}
+    for it in meta:
+        q = it["item_name"].split("#"); f = f"{ALIGNED[1]}/" + "/".join(q) + ".wav"
+        if os.path.exists(f): by.setdefault(q[1], []).append((f, q[1], it))
+    return [c for s_ in sorted(by) for c in by[s_][::max(1, len(by[s_]) // per)][:per]]
+
+
+def _sylreal(it, n):
+    """A timed real clip described the way a written line is: syllables, their consonants, a frame inside each vowel."""
+    st = np.r_[0, np.cumsum(it["ph_durs"])]; ph = [q.split("_")[0] for q in it["ph"]]; w2 = np.array(it["ph2words"]); syl = []
+    for w, t in enumerate(it["txt"]):
+        ii = list(np.flatnonzero(w2 == w)); vow = [i for i in ii if ph[i][-1:].isdigit()]
+        for q, v in enumerate(vow if t not in ("<SP>", "<AP>") else []):
+            syl.append((t, [ckind(ph[i]) for i in range((vow[q - 1] + 1) if q else ii[0], v)], [(ph[i], ckind(ph[i])) for i in range(v + 1, ii[-1] + 1)] if q == len(vow) - 1 else [],
+                        int(min(n - 1, round((st[v] + min(.4 * (st[v + 1] - st[v]), .15)) * FR))), q == len(vow) - 1, int(round(st[ii[-1] + 1] * FR))))
+    return syl
+
+
+def _fitc(D, seed=0):
+    import torch
+    from torch.nn import Sequential, Conv1d, ReLU, Dropout
+    torch.set_num_threads(2); torch.manual_seed(seed); rng = np.random.default_rng(seed); sub = np.concatenate([d[0][::7] for d in D]); mu = sub.mean(0); sd = sub.std(0) + 1e-3; ya = np.concatenate([d[1] for d in D])
+    w = torch.tensor((len(ya) / (len(KIND) * np.maximum(np.bincount(ya, minlength=len(KIND)), 1))) ** .5, dtype=torch.float32); T = 400; B = 24; steps = int(10 * len(ya) / (T * B))
+    net = Sequential(Conv1d(sub.shape[1], 128, 5, padding=2), ReLU(), Dropout(.1), Conv1d(128, 128, 5, dilation=2, padding=4), ReLU(), Dropout(.1), Conv1d(128, 128, 5, dilation=4, padding=8), ReLU(), Conv1d(128, len(KIND), 1))
+    opt = torch.optim.AdamW(net.parameters(), 2e-3, weight_decay=1e-2); X = [torch.from_numpy((d[0] - mu) / sd) for d in D if len(d[1]) > T]; Y = [torch.from_numpy(d[1].astype("int64")) for d in D if len(d[1]) > T]; lev = torch.from_numpy(1 / sd[:-1])
+    for i in range(steps):
+        for g in opt.param_groups: g["lr"] = 2e-3 * .5 * (1 + np.cos(np.pi * i / steps))
+        xb = []; yb = []
+        for j in rng.integers(0, len(X), B):
+            a = int(rng.integers(0, len(Y[j]) - T)); x = X[j][a:a + T].clone(); x[:, :-1] += float(rng.normal() * .2) * lev; xb.append(x); yb.append(Y[j][a:a + T])  # the same clip a little louder or quieter
+        loss = torch.nn.functional.cross_entropy(net(torch.stack(xb).permute(0, 2, 1)).permute(0, 2, 1).reshape(-1, len(KIND)), torch.stack(yb).reshape(-1), weight=w); opt.zero_grad(); loss.backward(); opt.step()
+    return dict(mu=mu, sd=sd, layers=[(l.weight.detach().numpy().copy(), l.bias.detach().numpy().copy(), l.dilation[0]) for l in net if isinstance(l, Conv1d)])
+
+
+def _checkc(C, D):
+    """On clips of a singer the classifier never heard: how many ms of each closing consonant it finds when the consonant was sung, and when it was not (the same test run on
+    words that end in their vowel, with a consonant written after them that nobody sang). The bar for 'there' is what 9 in 10 of the unsung ones stay under."""
+    hit = {}; fa = {}; acc = []
+    for X, lab, s_, it, A in D:
+        K = kinds(C, A); n = len(lab); syl = _sylreal(it, n); acc.append((K.argmax(1), lab))
+        for w, c, k, ms, pause in endings(K, syl, n):
+            if ms is not None: hit.setdefault((KIND[k], "pause" if pause else "run"), []).append(ms)
+        for k in (2, 3, 4, 5):
+            for w, c, k_, ms, pause in endings(K, [(w, on, [("?", k)] if last and not cod else [], a, last, e) for w, on, cod, a, last, e in syl], n):
+                if ms is not None: fa.setdefault((KIND[k], "pause" if pause else "run"), []).append(ms)
+    pr = np.concatenate([a for a, _ in acc]); yy = np.concatenate([b for _, b in acc]); out = dict(frames=float(np.mean(pr == yy)), by={k: float(np.mean(pr[yy == i] == i)) for i, k in enumerate(KIND) if (yy == i).any()}, bar={}, found={}, false={}, n={})
+    for k in sorted(hit):
+        h = np.array(hit[k]); f = np.array(fa.get(k, [0.])); bar = max(15., float(np.percentile(f, 90))); out["bar"][k] = bar; out["found"][k] = float(np.mean(h >= bar)); out["false"][k] = float(np.mean(f >= bar)); out["n"][k] = (len(h), len(f))
+    return out
+
+
+def coda_train(per=200):
+    """Teach the classifier on real singing with timed consonants, test it on a singer it never heard, then teach it on everyone. About six minutes, once."""
+    t0 = time.time(); D = []
+    for f, s_, it in _aligned(per):
+        A = analyse(load(f)); n = len(A["L"]); st = np.r_[0, np.cumsum(it["ph_durs"])]; A = dict(M=A["M"].astype("f4"), L=A["L"].astype("f4"), per=A["per"].astype("f4"))
+        D.append((cfeat(A), np.array([ckind(q) for q in it["ph"]])[np.clip(np.searchsorted(st, np.arange(n) / FR, "right") - 1, 0, len(it["ph"]) - 1)], s_, it, A))
+    who = sorted({d[2] for d in D}); hold = who[len(who) // 2]; print(f"{len(D)} timed clips of {', '.join(who)}: {sum(len(d[1]) for d in D) / FR / 60:.0f} minutes, read in {time.time() - t0:.0f} s", flush=True)
+    V = _checkc(_fitc([d for d in D if d[2] != hold]), [d for d in D if d[2] == hold][::2]); C = _fitc(D); C.update(check=V, hold=hold, clips=len(D), at=time.strftime("%Y-%m-%d %H:%M"))
+    C["bar"] = {f"{k[0]} {k[1]}": v for k, v in V["bar"].items()}; C["ok"] = {f"{k[0]} {k[1]}": bool(V["found"][k] >= .6 and V["false"][k] <= .15) for k in V["bar"]}; C["check"] = {a: ({f"{k[0]} {k[1]}": v for k, v in b.items()} if a in ("bar", "found", "false", "n") else b) for a, b in V.items()}
+    pickle.dump(C, open(CMODEL, "wb")); print(coda_says(C) + f"\nsaved {os.path.relpath(CMODEL, ROOT)} ({time.time() - t0:.0f} s)"); return C
+
+
+def coda_says(C):
+    V = C["check"]; name = dict(stop="stops (t d k p b g)", fric="hisses (s z f v th sh)", nasal="hums (m n ng)", glide="glides (l r)")
+    return (f"word-ending detector (taught on {C['clips']} timed clips of real singers, {C['at']}), tested on a singer it never heard ({C['hold']}): names the kind of sound right in {V['frames']:.0%} of instants.\n" +
+            "\n".join(f"  {name[k.split()[0]]} {'before a pause' if k.endswith('pause') else 'running into the next word'}: found {V['found'][k]:.0%} of {V['n'][k][0]} that were sung, and {V['false'][k]:.0%} of {V['n'][k][1]} that were not"
+                      f" (bar {V['bar'][k]:.0f} ms): {'counted' if C['ok'][k] else 'NOT reliable enough, left out of the count'}" for k in sorted(V["bar"]) if k.split()[0] in name))
+
+
+def coda_model():
+    if os.path.exists(CMODEL): return pickle.load(open(CMODEL, "rb"))
+    return coda_train() if os.path.exists(ALIGNED[0]) else None
+
+
 # ---------- the scoreboard for the studio's own singing model ----------
 PVER = 2
 HELP = r"""
@@ -704,5 +833,6 @@ if __name__ == "__main__":
     elif a[0] == "calibrate": calibrate(judge())
     elif a[0] == "auditions": auditions(judge())
     elif a[0] == "progress": progress(judge())
+    elif a[0] == "codas": coda_train(int(a[1]) if len(a) > 1 else 200)
     elif a[0] == "rank": show(judge(), a[1:], rank=True)
     else: show(judge(), a)
