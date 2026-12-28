@@ -16,7 +16,11 @@ Controls (after a take's own words in a score comment `# neural BODY = VOICE key
   speed    0.5..2  how quickly the mouth moves into each sound (consonants snap or drawl)
   keep     0.3..0.5  the share of a short note its vowel keeps (0.5, as the listener rated it: consonants are clipped). Lower, for the teacher's run clips only: consonants take up to real singers' lengths
   expr     0..1    how much the model's own pitch style (slides, vibrato) is used; 0 is plain
-  tune     0..1    1 pulls every note's centre exactly onto the score; 0 leaves the model's own intonation
+  tune     0..1    1 pulls every note's centre exactly onto the score (the middle of the whole note, consonants included); 0 leaves the model's own intonation
+           vowel   short for tune=1 near=35
+  near     cents   0: off. Otherwise the steady part of every vowel is looked at after all the above, and where its middle sits further than this from the written note, that note's whole curve
+                   is moved by the difference and joined smoothly to its neighbours. A shift, not a flattening: the slide in, the drift, the vibrato and the release keep their shape and size,
+                   and a vowel within the limit is not touched. (Why: on a note that is half consonants, tune centres the consonants and can leave the vowel two or three semitones off.)
   vib      0..2    scales the vibrato and wobble the model sang around each note
   air      0/1     take a breath before each phrase     steps  diffusion steps (20 as rated; more: cleaner, slower)     depth  0..1  how much the diffusion repaints
   draft    0/1     1: a quick first listen, about half the wait: 6 diffusion steps instead of 20. The words, notes and timing are the same; the tone has a little less fine detail (measured in research/voice/notes/fast.md)
@@ -97,7 +101,7 @@ from vocal import phrase, degree, midi, match, TAKE, BODY, BODIES
 
 SR = 44100
 REAL = {**dict.fromkeys("P T K CH".split(), .081), **dict.fromkeys("B D G JH".split(), .058), **dict.fromkeys("S SH F TH HH Z ZH V DH".split(), .104), **dict.fromkeys("M N NG L R W Y".split(), .093)}  # seconds a real singer keeps each consonant beside a vowel under 90 ms (measured on the own model's singers, research/voice/LOG.md 12-28 02:41)
-CTL = dict(gender=0., breath=0., tension=0., energy=0., voicing=0., speed=1., keep=.5, expr=1., tune=1., vib=1., air=1., steps=0, depth=0., key=0., cfg=0., push=0., tight=0., draft=0., life=1., rate=5.4, pitch="model", body="")
+CTL = dict(gender=0., breath=0., tension=0., energy=0., voicing=0., speed=1., keep=.5, expr=1., tune=1., vib=1., air=1., steps=0, depth=0., key=0., cfg=0., push=0., tight=0., draft=0., life=1., rate=5.4, near=0., pitch="model", body="")
 # which voice sings each of vocal.py's bodies, and what of the body's character is passed on. Filled from what is installed: see cast().
 # Only banks recorded by native English singers are chosen automatically; the others (chiaki: Japanese and Chinese first, its English has an accent) sing when a score names them.
 PREFER = dict(female=["azure", "leona"], male=["tiger", "canary"])
@@ -258,6 +262,17 @@ def cast(body, own=None):
 def frames(t, hop): return int(round(t / hop))
 
 
+def val(k, v):
+    """A control's value as it is written in a score or a command: a number, but for the names of `pitch` and `body` and the one named setting of `tune`."""
+    return v if k in ("pitch", "body") or (k, v) == ("tune", "vowel") else float(v)
+
+
+def settle(C):
+    """Named settings become the numbers they stand for: tune=vowel is tune=1 with near=35 (or the `near` that was given)."""
+    if C["tune"] == "vowel": C["tune"] = 1.; C["near"] = C["near"] or 35.
+    return C
+
+
 def noisy(p):
     """Does this model draw random numbers itself (the hiss inside some sound stages)? Then it must be loaded anew for every phrase, or the same phrase would not come out the same twice."""
     import mmap
@@ -278,7 +293,7 @@ def fresh(spec):
 def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
     """One singer, one phrase (the syllables phrase() returns). Returns audio that starts `lead` seconds before the first beat, so the breath and first consonant fit, and the lead."""
     if reference(spec): return croon(syl, reference(spec), seed, lead, tail, **ctl)
-    C = dict(CTL, **ctl); b, mix = voice(spec); b.seed = int(seed); hop = b.hop; A = b.cfg; shift = float(C["key"])
+    C = settle(dict(CTL, **ctl)); b, mix = voice(spec); b.seed = int(seed); hop = b.hop; A = b.cfg; shift = float(C["key"])
     if C["draft"] and not C["steps"]: C["steps"] = 6  # a first listen: the three diffusion models take 6 steps instead of 20
     # ---- the sounds, in groups that each start on a vowel: the consonants that follow belong to it, up to the next vowel. The first group is silence (and a breath) and the first consonants.
     G = []; t0 = -lead; pre = ["SP"]
@@ -338,7 +353,7 @@ def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
     P = b.sub["dspitch"]; got = None
     if not P and C["pitch"] == "model": C = dict(C, pitch=next((v for v in (LEND.get(b.name), *PREFER["male"], *PREFER["female"]) if v and v != b.name and v in banks() and bank(v).sub["dspitch"]), "model"))
     if C["pitch"] not in ("model", "notes") and C["pitch"] not in banks(): raise ValueError(f"pitch is model, notes or an installed voice, not '{C['pitch']}'")
-    if C["pitch"] in banks() and C["pitch"] != b.name: got = np.interp(np.arange(N), *(lambda p_, h_, _: (np.arange(len(p_)) * h_ / hop, p_))(*perform(syl, C["pitch"], seed, lead, tail, sketch=True, **{k: v for k, v in ctl.items() if k in ("expr", "tune", "vib", "air", "steps", "draft", "key")})))  # another voice's pitch model draws it
+    if C["pitch"] in banks() and C["pitch"] != b.name: got = np.interp(np.arange(N), *(lambda p_, h_, _: (np.arange(len(p_)) * h_ / hop, p_))(*perform(syl, C["pitch"], seed, lead, tail, sketch=True, **{k: C[k] if k == "tune" else v for k, v in ctl.items() if k in ("expr", "tune", "vib", "air", "steps", "draft", "key")})))  # another voice's pitch model draws it
     if got is not None: pit = got
     elif P and C["pitch"] != "notes":
         f = tok(P); f.update(ph_dur=[dur]); e = b.run(P, "linguistic", f)
@@ -359,8 +374,21 @@ def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
             slow = gaussian_filter1d(pit, .09 / hop); pit = slow + (pit - slow) * C["vib"]
     L = alive(pit, list(zip(nmidi, nd, nrest)), hop, float(C["life"]), float(C["rate"]), int(seed)) if C["life"] > 0 else None
     if L: pit = L["pitch"]
+    # ---- vowels on their notes (near): the ear takes a syllable's pitch from the steady part of its vowel, the calmest half of it. Where the middle of that sits further than `near` cents
+    # from the written note, the note's whole curve is moved by the difference and joined smoothly to its neighbours; every other note stays as it was drawn
+    isv = np.zeros(N, bool); i = 0; a = 0; base = np.zeros(N); moved = []
+    for g, k, e_ in zip(G, wdiv, edge):
+        if not g.get("rest"): isv[e_:e_ + dur[i]] = True  # a group that is sung starts with its vowel
+        i += k
+    for m, d, r in zip(nmidi, nd, nrest) if C["near"] > 0 else ():
+        s = a; a += d; w = isv[s:s + d]; v0 = int(np.argmax(w)) if d else 0; nv = (int(np.argmin(w[v0:])) or d - v0) if d and w[v0] else 0  # the vowel's frames inside this note
+        if r or nv < 3: continue
+        x = pit[s + v0:s + v0 + nv]; k = max(3, (nv + 1) // 2); q = min(range(nv - k + 1), key=lambda q: x[q:q + k].max() - x[q:q + k].min()); off = float(np.median(x[q:q + k])) - m
+        if abs(off) * 100 > C["near"]: base[s:s + d] = off; moved.append((float(m), off * 100))
+    if moved: pit = pit - gaussian_filter1d(base, .03 / hop)
+    perform.moved = moved  # (note, cents it sat off) for every note that was moved
     f0 = 440 * 2 ** ((pit - 69) / 12)
-    if sketch: perform.last = dict(names=names, dur=dur, hop=hop, pitch=pit); return pit, hop, sung  # only the pitch was wanted
+    if sketch: perform.last = dict(names=names, dur=dur, hop=hop, pitch=pit, notes=list(zip(nmidi, nd, nrest)), vowel=isv); return pit, hop, sung  # only the pitch was wanted
     # ---- breath, effort and tone, frame by frame
     var = {}; Vc = b.sub["dsvariance"]; want = [k for k in ("energy", "breathiness", "voicing", "tension") if A.get(f"use_{k}_embed")]
     if Vc and want:
@@ -407,7 +435,7 @@ def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
     x = b.run(vc, "model", dict(mel=mel, f0=[f0]))
     x = np.asarray(next(iter(x.values()))).reshape(-1).astype(float); sr = vc.get("sample_rate", 44100)
     if sr != SR: x = resample_poly(x, SR, sr)
-    perform.last = dict(names=names, dur=dur, hop=hop, pitch=pit, notes=list(zip(nmidi, nd, nrest)), var=var, own=[o for g in G for o in g["own"]], tokens=tok(A)["tokens"][0], syl=syl, lead=lead, voice=spec)
+    perform.last = dict(names=names, dur=dur, hop=hop, pitch=pit, notes=list(zip(nmidi, nd, nrest)), vowel=isv, var=var, own=[o for g in G for o in g["own"]], tokens=tok(A)["tokens"][0], syl=syl, lead=lead, voice=spec)
     return x, lead
 
 
@@ -623,7 +651,7 @@ def read(path):
     bpm = 120.; key = "A minor"; cur = None; S = {}; own = {}; who = {}
     for no, l in enumerate(open(path), 1):
         m = re.match(r"\s*#\s*neural\s+(\S+)\s*=\s*(\S+)(.*)", l)
-        if m: who[m[1]] = (m[2], {k: v if k in ("pitch", "body") else float(v) for k, v in (a.split("=") for a in m[3].split())}); continue
+        if m: who[m[1]] = (m[2], {k: val(k, v) for k, v in (a.split("=") for a in m[3].split())}); continue
         raw = l; l = re.sub(r"(^|\s)#.*", "", l).strip()
         if not l: continue
         w = l.split()
@@ -637,7 +665,7 @@ def read(path):
                 d = dict(a.split("=") for a in w[1:])
                 if set(d) - set(TAKE): raise ValueError(f"a take has: {', '.join(TAKE)}")
                 S[cur]["takes"].append(dict(TAKE, **{k: v if k == "body" else float(v) for k, v in d.items()}))
-            elif w[0].startswith("@"): S[cur]["own"].append({k: v if k in ("pitch", "body") else float(v) for k, v in re.findall(r"(\w+)=([-\w.]+)", raw.partition("#")[2])}); S[cur]["lines"].append((float(w[0][1:]) * 60 / bpm, phrase(" ".join(w[1:]), bpm), " ".join(x.split(":")[0].strip("!?") for x in w[1:] if not x.startswith("_"))))
+            elif w[0].startswith("@"): S[cur]["own"].append({k: val(k, v) for k, v in re.findall(r"(\w+)=([-\w.]+)", raw.partition("#")[2])}); S[cur]["lines"].append((float(w[0][1:]) * 60 / bpm, phrase(" ".join(w[1:]), bpm), " ".join(x.split(":")[0].strip("!?") for x in w[1:] if not x.startswith("_"))))
             else: raise ValueError("a line starts with @BEAT, take, sound, body, bpm or key")
         except (ValueError, IndexError) as e: raise ValueError(f"{path} line {no}: {e}")
     return bpm, key, S, own, who
@@ -647,7 +675,7 @@ def stamp(spec, seed, syl, c, lead=.6, tail=.5):
     """The name a sung phrase is kept under: a hash of everything that decides its sound. The voice's model files (by size and time), the words as sounds, every start, length and note,
     the controls and the seed. None for a phrase that is not kept (a voice from a recording, or a pitch lent by another voice)."""
     import hashlib
-    C = dict(CTL, **c)
+    C = settle(dict(CTL, **c))
     if reference(spec) or C["pitch"] not in ("model", "notes"): return None
     b, _ = voice(spec)
     if C["pitch"] == "model" and not b.sub["dspitch"]: return None
@@ -903,7 +931,7 @@ def voices():
 
 
 def main(a):
-    kv = r"[a-z]+=[-\w.]+"; ctl = {k: v if k in ("pitch", "body") else float(v) for k, v in (x.split("=") for x in a if re.fullmatch(kv, x))}; a = [x for x in a if not re.fullmatch(kv, x)]
+    kv = r"[a-z]+=[-\w.]+"; ctl = {k: val(k, v) for k, v in (x.split("=") for x in a if re.fullmatch(kv, x))}; a = [x for x in a if not re.fullmatch(kv, x)]
     if "--pitch" in a: ctl["pitch"] = a.pop(a.index("--pitch") + 1); a.remove("--pitch")
     if set(ctl) - set(CTL) - {"shift"}: raise ValueError(f"controls are: {', '.join(CTL)}")
     only = a.pop(a.index("--voice") + 1) if "--voice" in a else None; a = [x for x in a if x != "--voice"]; c = a[0] if a else ""

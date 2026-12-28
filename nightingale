@@ -39,7 +39,7 @@ function engine() {
   }
   const c = run(["cc", "-O3", "-ffast-math", "-pthread", "engine/tt.c", "-o", "bin/tt", "-lm"]); if (!c.ok) fail(c.err);
 }
-const SUNG = "2"; // the same number as SUNGV in tools/steer.py: raise both when a sung line would come out sounding different
+const SUNG = "3"; // the same number as SUNGV in tools/steer.py: raise both when a sung line would come out sounding different
 let waiting = false, held: string[] = [], took = { sung: "0.0", render: "0.0" }; const sec = (t: number) => ((Date.now() - t) / 1000).toFixed(1);
 // Sung lines (`sing NAME voice=V | @BEAT word:NOTE:BEATS ...`). Beside each sung file is the text it was made from, with the song's tempo, swing and groove.
 // A render with no sung line, or with none changed, starts nothing here; otherwise tools/steer.py sings the changed ones in one call. draft: a line waiting to be re-recorded as a real singer plays as sung first.
