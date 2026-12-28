@@ -983,12 +983,18 @@ def echoes(sm, bpm=None, thr=.5, win=.12):
     return out
 
 
+ECHO_ON = os.environ.get("CORPUS_ECHO", "0") == "1"   # the repeat finder failed its truth test (12-28: on dry voices it called 3.5 s a minute a copy and flagged
+                                                      # every plain phrase; a held, fading note is its own copy at any delay). Off until it passes: nothing is cut
+                                                      # out of a clip and no clip is graded on it. `corpus.py truth rules` is the test; CORPUS_ECHO=1 tries it.
+
+
 def produced(stem, f0, clips, bpm=None):
     """What the producer did to the voice in one stretch, per clip. clips: [(start, end)] in seconds of the stretch. Returns (list of dicts, gain per sample):
     echo_s (seconds of repeats standing alone, which are cut out), echo_next (a repeat runs straight into the next sung words), echo_always,
     ramp_db (the level over the phrase goes steadily up or down: a fade), top_hz (how high the voice's spectrum reaches), top_ref (the same for the
     stretch's other phrases), sweep_oct (the top moves while the voice sings: a filter sweep), thin (the lowest part of the voice is missing: a high-pass)."""
-    sm = stem.mean(1) if stem.ndim > 1 else stem; ec = echoes(sm, bpm); v = (f0 > 0)[:len(ec["mask"])]; em = ec["mask"][:len(v)]; n = len(v)
+    sm = stem.mean(1) if stem.ndim > 1 else stem; nfr = len(sm) // HOPC
+    ec = echoes(sm, bpm) if ECHO_ON else dict(mask=np.zeros(nfr, bool), lag=np.zeros(nfr, "f4"), drop=None, always=None, lags=[]); v = (f0 > 0)[:len(ec["mask"])]; em = ec["mask"][:len(v)]; n = len(v)
     # how high each sung moment reaches: the highest third-octave within 45 dB of the loudest one
     S = np.abs(spec(np.pad(sm, (1024, 1024)), 2048, HOPC)[:n]) ** 2; fr = np.arange(S.shape[1]) * SR / 2048; ed = 100 * 2 ** (np.arange(0, 23) / 3.); ed = ed[ed < 17000]
     B = np.stack([S[:, (fr >= a) & (fr < b)].sum(1) for a, b in zip(ed[:-1], ed[1:])], 1); cb_ = np.sqrt(ed[:-1] * ed[1:]); k = 15; Bs = np.stack([np.convolve(B[:, j], np.ones(k) / k, "same") for j in range(B.shape[1])], 1)
@@ -1202,7 +1208,7 @@ def phrases(v, words, total, least=3., most=12., gap=.3, edge=.3):
 
 def notes_of(al, f0, off=0.):
     """A note for every sound. al: alignment of the clip. f0: sung pitch per 10 ms of the clip. A vowel sung over several notes is repeated once per note.
-    Returns (ph, durs, notes, words, syllables); syllables: [vowel start, end, sounds before the vowel, midi]."""
+    Returns (ph, durs, notes, words, syllables); syllables: [vowel start, end, sounds before the vowel, midi, index of its word among the words heard]."""
     import phones
     st = np.where(f0 > 0, 69 + 12 * np.log2(np.maximum(f0, 1) / 440), np.nan) - off; ph, S, E, W = al["ph"], al["starts"], al["ends"], al["word"]
     out = []; syl = []; i = 0; n = len(ph)
@@ -1241,7 +1247,7 @@ def notes_of(al, f0, off=0.):
             for q in range(k, vi): out.append((ph[q], S[q], E[q], n1, W[i]))
             for a_, b_, m_ in P: out.append((ph[vi], a_, b_, int(round(m_)) if m_ is not None else n1, W[i]))
             for q in range(vi + 1, vi + 1 + len(co)): out.append((ph[q], S[q], E[q], n2, W[i]))
-            syl.append([round(S[vi], 3), round(E[vi + len(co)] if co else E[vi], 3), " ".join(on), n1 if n1 else None]); k = vi + 1 + len(co)
+            syl.append([round(S[vi], 3), round(E[vi + len(co)] if co else E[vi], 3), " ".join(on), n1 if n1 else None, W[i]]); k = vi + 1 + len(co)
         i = j
     wmap = {}; words = []
     for p_, a_, b_, n_, w_ in out:
@@ -1415,7 +1421,7 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
                 if len(on) and on[-1] + int(.15 * SR) < len(y): y = y[:on[-1] + int(.15 * SR)]
             fc = f0[int(ca * FPS):int(ca * FPS) + int(len(y) / SR * FPS) + 1]; m = L.measure(ca, ca + len(y) / SR); wp = float(np.mean([q[3] for q in cw]))
             tier, why = grade(m, False, wp, lang, pr); cid = f"{key}-{n:03d}"; n += 1; used += cb - ca
-            c = dict(id=cid, src=src, origin=origin, track=key, region=ri, at=round(a + ca, 3), seconds=round(len(y) / SR, 3), tier=tier, why=why, chain=chain_name if kind == "track" else "acapella", engine=ENGINE if kind == "track" else None, checks=m, prod=pr,
+            c = dict(id=cid, src=src, origin=origin, track=key, region=ri, echo_on=ECHO_ON, at=round(a + ca, 3), seconds=round(len(y) / SR, 3), tier=tier, why=why, chain=chain_name if kind == "track" else "acapella", engine=ENGINE if kind == "track" else None, checks=m, prod=pr,
                      text=" ".join(q[0] for q in cw), heard=cw, words_sure=round(wp, 3), lang=lang, lang_sure=round(lp_, 2), tuning_cents=round(tune * 100), f0=[int(round(q)) for q in fc], labels="none", made=time.strftime("%Y-%m-%d %H:%M"))
             y = y.copy(); k = int(.008 * SR); y[:k] *= np.linspace(0, 1, k); y[-k:] *= np.linspace(1, 0, k); save(f"{d}/c{n - 1:03d}.wav", y)  # kept whatever the tier, so the bars can be moved without separating again
             c["room"], c["sung"] = room_of(c, y, sm[int(ca * SR):int(ca * SR) + len(y)])
@@ -1467,7 +1473,10 @@ def steer_lines(src):
             g = c.get("grid") or {}; sure = "high" if g.get("source") == "track" and g.get("steady") and (g.get("beat_sure") or 0) >= 1.3 else "low"
             f.write(json.dumps(dict(id=c["id"], source=c["track"], at=c["at"], seconds=c["seconds"], tier=c["tier"], repeat=bool(c.get("repeat")), bpm=c.get("bpm"), first_bar=c.get("first_bar"),
                                     tempo_sure=sure if c.get("bpm") else "none", bar_sure="high" if sure == "high" and (g.get("bar_sure") or 0) >= 1.5 else "low" if c.get("bpm") else "none",
-                                    grid_from=g.get("source"), syllables=[sy[:4] for sy in c["syllables"]], grid_ms=[sy[5] if len(sy) > 5 else None for sy in c["syllables"]])) + "\n"); n += 1
+                                    grid_from=g.get("source"), key=c.get("key"), words=[q[0] for q in c.get("heard", [])], labels_ok=bool(c.get("labels_ok")),
+                                    syllables=[sy[:5] for sy in c["syllables"]],                       # [vowel start s, end s, sounds before the vowel, midi, index into words]
+                                    beat=[sy[5] if len(sy) > 6 else None for sy in c["syllables"]],    # per syllable: where in the bar its vowel starts, in beats (0 = the bar's first beat)
+                                    grid_ms=[sy[6] if len(sy) > 6 else None for sy in c["syllables"]])) + "\n"); n += 1   # per syllable: ms from the nearest sixteenth (minus = early)
     os.replace(f"{out}/{src}.jsonl.tmp", f"{out}/{src}.jsonl"); return n
 
 
@@ -1511,13 +1520,14 @@ def room_of(c, y=None, raw=None):
     reads about 14 dB lower than the truth on the truth test and too high when the voice carries reverb; None for a recording that came as voice
     only), band_gap_db (the same between phrases), band_level_db (how loud the rest of the track was against the voice there), echo (None when no
     repeat was found, else delay_s, drop_db per repeat, into_words: repeats run under the next words and are still in the clip, always: the delay
-    never stops), double: None (a doubled take or a chorus effect is not measured yet).
+    never stops), echo_measured (False: the repeat finder is switched off because it failed its truth test, so echo is unknown, not absent; a delay's
+    repeats then show up in tail_db, decay_s and floor_db like any other ring), double: None (a doubled take or a chorus effect is not measured yet).
     sung: [[start, end], ...] seconds of the clip with a sung pitch and sound; everything else is gap, consonant or breath."""
     m = c.get("checks") or {}; p = c.get("prod") or {}; al = p.get("echo_always"); echo = None
     r, sung = room_numbers(y, c.get("f0") or [], raw) if y is not None else ({}, [])
     if p.get("echo_s") or p.get("echo_next") or al: echo = dict(delay_s=p.get("echo_lag") or (al[0] if al else None), drop_db=p.get("echo_drop"), into_words=bool(p.get("echo_next")), always=bool(al))
     return dict(tail_db=r.get("tail_db"), tail_n=r.get("tail_n", 0), decay_s=r.get("decay_s"), decay_n=r.get("decay_n", 0), floor_db=r.get("floor_db"), on="voice before cuts" if raw is not None else "clip", cut_s=p.get("echo_s", 0.),
-                band_db=m.get("leak"), band_gap_db=m.get("leak_gap"), band_level_db=m.get("rest_level"), echo=echo, double=None), sung
+                band_db=m.get("leak"), band_gap_db=m.get("leak_gap"), band_level_db=m.get("rest_level"), echo=echo if c.get("echo_on", ECHO_ON) else None, echo_measured=bool(c.get("echo_on", ECHO_ON)), double=None), sung
 
 
 def room_fill(src="library", again=False):

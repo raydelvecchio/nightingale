@@ -2,6 +2,22 @@
 
 Running notes. A fresh agent can continue from this file alone. Last update: 2026-12-27 23:25.
 
+## Ask in words, get a sung line (`steer.py say`)
+
+    nice -n 10 .venv/bin/python tools/steer.py say "my booty shake from the left to the right" --who "a latina woman" --bpm 128 --key "A minor" --sing
+    steer.py say "WORDS" [--who "a low husky man"] [--song SONG [--bar N] | --bpm N --key "A minor"] [--bars 2] [--feel chant|sung] [--seed N] [--takes 3] [--once] [--sing] [--out NAME]
+    steer.py cast "a woman belting, bright"      only the casting
+    steer.py study                               learn the listener's records' habits from TEMPORARY/steer/labels/library.jsonl (numbers only)
+
+What it does, in order:
+
+1. **Casting.** It asks the own model, as a command, which singers the checkpoint in use has learned, with each one's sex, range and usual pitch (remembered in `models/steer/cast.json` until the checkpoints change). Words of the description are turned into a singer and settings: woman or man picks among the real singers of that sex; low or high picks the lowest or highest of them and writes the notes low or high; soft, breathy, belting, husky, bright, warm, falsetto, vibrato, straight, lively, calm, young become `breath`, `tension`, `energy`, `tech`, `vibrato`, `life`, `size`; Spanish or Latina (and Italian, German, French ...) picks a real singer of that language when the checkpoint has one; London, American, Caribbean ... ask for an accent. It prints three lists: honoured, approximated (and by what), and `! cannot yet`. Nothing is swapped silently: with today's checkpoint (step 17,000: two English altos and one English tenor with known ranges) "latina" prints `! cannot yet ... Nothing Spanish is in this voice`, and every accent prints that accents come with version 3. When a checkpoint that knows the Spanish soprano is in use, the same words pick her and say that her English has no Spanish accent yet.
+2. **The line writer.** Words become syllables with stress (`tools/phones.py` and the dictionary's stress marks; words like the, to, my count as weak). 700 rhythms are drawn on the 16th grid by rule (weak syllables one or two 16ths apart, stressed ones longer, up to two beats of pick-up before the bar, the last syllable held, two 16ths left to breathe), every one that would make a syllable shorter than its sounds can be sung is thrown out (consonant lengths and the late CH come from `steer.py prove`), and the rest are ranked by a stated score out of 100: 35% stress (stressed syllables on a beat, or pushed a 16th or 8th ahead of one and held across it; weak ones between the beats and short), 25% singable (every syllable long enough for its own end sounds and the next one's start), 15% shape (held end, breath, first stress on the bar, words kept together), 25% tune. A chant sits on one note and lifts stressed syllables a third or more; a sung line moves by step and leans on the home chord; with `--song` long notes are pulled to the chord the song plays there. The line sits in the middle of the singer's range, on the key note or, when that sits badly, the fifth. The answer is the same line with its ending brought home (and its peak moved, for a sung line). `--feel` is chosen from how many syllables a bar holds when not given.
+3. **The score** goes to `songs/NAME.txt` (not committed; `--out` names another place) with a `voice who ...` line and one sound per candidate (`line`, `line2`, `line3`). With `--song` the song's swing and groove are applied.
+4. **`--sing`** has the own model sing every candidate, runs `check` (vowel starts against the beat, notes in cents, words heard), prints one `result` line per take and ends with `could not honour: ...`.
+
+Once `steer.py study` has run on the labels, 15% of the score is how close the rhythm is to the records' own habits (where in the bar syllables start, how far apart). Only counts are kept; no line of a record is ever stored or written into a score.
+
 ## What this is for
 
 The person asked for vocals that are steerable and sit in a track: on the song's tempo, key, swing and groove, with the voice placed where a producer would place it. `tools/steer.py` works on score text, rendered audio and song files, so it serves every engine. The target is the studio's own model (`tools/own.py`); the neural singer is only a stand-in to test the measuring. It never edits `tools/own.py`, `tools/neural.py` or `tools/vocal.py`.

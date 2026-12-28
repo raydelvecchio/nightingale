@@ -1469,9 +1469,17 @@ PACK_LICENCE = 'as the page states: royalty-free for use in music, not to be pas
 def packs_tasks(args):
     for name, page, sex, folders in PACKS:
         url = PACK_HOST + name + '.zip'
-        with Slot(url):
-            with _open(url, method='HEAD') as r:
-                size = int(r.headers['Content-Length'])
+        known = os.path.join(CACHE, 'packs', name + '.size')
+        if os.path.exists(known):
+            with open(known) as f:
+                size = int(f.read().strip())
+        else:
+            with Slot(url):
+                with _open(url, method='HEAD') as r:
+                    size = int(r.headers['Content-Length'])
+            os.makedirs(os.path.dirname(known), exist_ok=True)
+            with open(known, 'w') as f:
+                f.write(str(size))
         rz = RemoteZip([(url, size)], 'packs/%s.entries.json' % name)
         wanted = []
         for e in rz.entries():
