@@ -56,11 +56,11 @@ Making it better (repeatable; every run continues from the last checkpoint)
 """
 import glob, json, math, os, random, re, sys, time
 
-ROOT = os.environ.get("OWN_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.environ.get("OWN_ROOT") or os.path.abspath(os.path.join(__file__, "../../../.."))  # this file is in research/voice/tools: four steps up is the repository
 OWN = f"{ROOT}/models/own"; PY = f"{OWN}/.venv/bin/python"
 if os.path.exists(PY) and os.path.realpath(sys.prefix) != os.path.realpath(f"{OWN}/.venv") and not (len(sys.argv) > 1 and sys.argv[1] == "setup"):
     os.execv(PY, [PY, os.path.abspath(__file__), *sys.argv[1:]])
-sys.path.insert(0, f"{ROOT}/tools")
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), f"{ROOT}/tools"]  # the research tools beside this file, then the studio's tools (phones)
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 NTH = os.environ.get("OWN_THREADS", "2")  # the machine is shared with the data work: every process this file starts keeps to two processor threads
 for _k in ("OMP_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"): os.environ.setdefault(_k, NTH)
@@ -2139,7 +2139,7 @@ def setup():
     if not glob.glob(f"{OWN}/voc/**/config.json", recursive=True):
         u = "https://github.com/openvpi/vocoders/releases/download/pc-nsf-hifigan-44.1k-hop512-128bin-2025.02/pc_nsf_hifigan_44.1k_hop512_128bin_2025.02.zip"
         subprocess.check_call(["curl", "-L", "-o", f"{OWN}/voc/pc.zip", u]); subprocess.check_call(["unzip", "-o", "-q", f"{OWN}/voc/pc.zip", "-d", f"{OWN}/voc"])
-    print("ready. Next: put singing in TEMPORARY/own/data (see the top of tools/own.py), then own.py prep, own.py train all")
+    print("ready. Next: put singing in TEMPORARY/own/data (see the top of research/voice/tools/own.py), then own.py prep, own.py train all")
 
 
 if __name__ == "__main__":

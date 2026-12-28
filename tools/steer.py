@@ -1,13 +1,14 @@
-"""Steering: makes a sung vocal follow a track, the way a producer places a voice. It works on score text, rendered takes and song files, so it serves every singer (own.py, neural.py).
+"""Steering: makes a sung vocal follow a track, the way a producer places a voice. It works on score text, rendered takes and song files, so it serves any singer: the neural one (neural.py), and the research model (research/voice/tools/own.py) while that file is there.
 steer.py say "WORDS" [--who "a deep man, warm"] [--engine neural|own] [--song SONG [--bar N] | --bpm N --key "A minor"] [--bars 2] [--feel chant|sung] [--seed N] [--takes 3] [--once] [--rules] [--sing] [--out NAME]
-                                                            ask in words, get a line a singer can sing: rhythm on the grid, notes in the key, a voice cast from the description; --sing sings and checks it. The singer is the neural one (DiffSinger voices, rated 4) unless --engine own;
+                                                            ask in words, get a line a singer can sing: rhythm on the grid, notes in the key, a voice cast from the description; --sing sings and checks it. The singer is the neural one (DiffSinger voices, rated 4) unless --engine own
+                                                            (the research model, stopped on 28 Dec: research/voice/tools/own.py, which may be absent; nothing else here needs it);
                                                             what `study` learned is used by itself (and learned again when the labels have grown); --rules writes by rule alone
 steer.py line SONG.song "WORDS" [--who "a deep man"] [--voice tiger] [--as f1] [--at SECTION | --bar N] [--name NAME] [--level -9] [--bars 2] [--feel chant|sung] [--seed N] [--once]
                                                             the same line written INTO a song, as `./nightingale sing` does: a `sing NAME voice=V [as=SINGER] | @BEAT word:NOTE:BEATS ...` statement,
                                                             a vox track in front and a pattern in the section; the same name again replaces the line and keeps its place. Nothing is sung here
 steer.py lines SONG.song OUTDIR [--draft]                   what a render runs first: sings every `sing` statement that changed (all in one call of the neural singer, once, tight=0) into
                                                             OUTDIR/NAME.wav and re-records the ones with as=SINGER in that real singer's voice; prints the seconds of each step
-steer.py cast "a low husky man"                             only the casting for the own model: which singer and settings, what is honoured, approximated or not possible yet
+steer.py cast "a low husky man"                             only the casting for the own model (research): which singer and settings, what is honoured, approximated or not possible yet
 steer.py study [LABELS]                                     learn how the listener's records place syllables and move between notes (counts only, never a line or a word of a record), from
                                                             TEMPORARY/steer/labels/library.jsonl; says how many clips each count rests on; safe to run again as the file grows
 steer.py fit SCORE SONG [--out NEW] [--half] [--straight] [--snap] [--range A3-E5]      a copy of the score on the song's tempo, key, swing and groove
@@ -22,7 +23,7 @@ steer.py adlibs SCORE [SOUND] [--write]                     the gaps of a beat o
 steer.py place SCORE SONG [--bar N] [--write NAME] [--short] [--level -11] [--back A,B]  the track, pattern and section lines the song needs; --write saves a copy of the song with them,
                                                             renders it and measures the voice inside it (--short: only the section the voice is in)
 steer.py click SCORE SET SOUND OUT.wav [--song SONG]        the take with a click on every beat, to hear whether it is on it
-steer.py prove [own|neural] [--voice V] [--bpm 128,140] [--lines 12] [--takes 2]                   test lines sung once: which sounds make a vowel open early or late against the beat, at each tempo
+steer.py prove [neural|own] [--voice V] [--bpm 128,140] [--lines 12] [--takes 2]                   test lines sung once: which sounds make a vowel open early or late against the beat, at each tempo
 steer.py learn [--hold SINGER] [--dry]                      teach the timing ruler from hand-marked real singers and test it on songs it never saw (log every run in research/voice/LOG.md)
 A score is never changed: every command writes a new one (to songs/, which stays on this computer) and says where.
 Numbers are printed with their units; a line that starts with ! is something to fix before the person hears it. (gradual start) marks a vowel after l r w y h, which no ruler times finely.
@@ -541,13 +542,22 @@ def room(least=30, wait=600):
         print(f"  (waiting: only {m[1]}% of memory is free)", flush=True); time.sleep(20)
 
 
+OWN = f"{ROOT}/research/voice/tools/own.py"  # the studio's own singing model: research, stopped on 28 Dec. `--engine own`, `cast` and `prove own` need this file and models/own; nothing else here does
+
+
+def own_py():
+    """The research model's file, or a plain refusal when it is not on this computer."""
+    if not os.path.exists(OWN): raise ValueError(f"the own model is research and is not here ({rel(OWN)} is missing): use the neural singer, which is the default")
+    return OWN
+
+
 def sing(engine, path, voice=None, more=()):
     """Have a singer sing a score into sounds/SET/, where SET is the score's file name. One at a time, two threads, low priority."""
     import subprocess
     st = setname(path); own = f"{ROOT}/models/own/.venv/bin/python"
-    if engine == "own": c = [own if os.path.exists(own) else sys.executable, "tools/own.py", "write", path, "--out", st, *(["--voice", voice] if voice else []), *more]
+    if engine == "own": c = [own if os.path.exists(own) else sys.executable, own_py(), "write", path, "--out", st, *(["--voice", voice] if voice else []), *more]
     elif engine == "neural": c = [f"{ROOT}/.venv/bin/python", "-c", BOOT, "tools/neural.py", "write", path, "tight=0", *(["--voice", voice] if voice else []), *more]  # tight=0: sung once, as the model timed it; the locking is done here
-    else: raise ValueError("singers: neural (DiffSinger voices, the default), own (the studio's model)")
+    else: raise ValueError("singers: neural (DiffSinger voices, the default), own (the research model, while research/voice/tools/own.py is there)")
     room(); r = subprocess.run(["nice", "-n", "10", *c], cwd=ROOT, capture_output=True, text=True, env=dict(os.environ, HF_HUB_OFFLINE="1"))
     if r.returncode: raise ValueError(f"{engine} could not sing {rel(path)}: {((r.stderr or r.stdout).strip().splitlines() or ['no message'])[-1]}")
     return r.stdout
@@ -934,7 +944,7 @@ LINES = ["hold:A4:1 me:G4:0.5 close:E4:1.5 to/night:G4/A4:0.5/2.5 _:2 don't:C5:1
          "voic/es:E4/D4:0.5/0.5 jump:C4:0.5 and:D4:0.5 shout:E4:1 a/bove:G4/A4:0.5/1.5 _:1 thou/sand:A4/G4:0.5/0.5 riv/ers:E4/D4:0.5/0.5 join:C4:1 the:D4:0.5 sea:E4:2",
          "give:A3:0.5 it:C4:0.5 back:D4:1 to:C4:0.5 me:A3:1.5 _:1 I:C4:0.5 can:D4:0.5 feel:E4:1 your:D4:0.5 heart/beat:C4/D4:0.5/0.5 near:A3:2"]
 ASK = dict(own="""import sys, json
-sys.path.insert(0, "tools"); import own, soundfile as sf
+sys.path[:0] = ["research/voice/tools", "tools"]; import own, soundfile as sf
 J = json.load(open(sys.argv[1])); out = []
 for k, (bpm, text) in enumerate(J["lines"]):
     syl = own.phrase(text, bpm); x, lead = own.perform(syl, dict(own.voice(J["voice"] or "ana")), k + 1); tl = own.timeline([dict(s) for s in syl], own._durs(), .45)
@@ -951,11 +961,12 @@ for k, (bpm, text) in enumerate(J["lines"]):
 json.dump(out, open(f"{J['dir']}/fed.json", "w"))""")
 
 
-def prove(engine="own", voice=None, bpms=(128, 140), octave=0, lines=None, takes=1):
+def prove(engine="neural", voice=None, bpms=(128, 140), octave=0, lines=None, takes=1):
     """Test lines are sung once, as the singer times them, and the start of every vowel as the ear hears it is set against the boundary the singer was given, which is the written beat.
     The ear's own error is known from real singers (`steer.py learn`), so what is left is the singer: which sounds make a vowel open early or late, at each tempo."""
     import numpy as np, soundfile as sf, json, subprocess, tempfile, shutil
-    if engine not in ASK: raise ValueError("singers: own, neural")
+    if engine not in ASK: raise ValueError("singers: neural, own")
+    if engine == "own": own_py()
     py = f"{ROOT}/models/own/.venv/bin/python" if engine == "own" else f"{ROOT}/.venv/bin/python"; d = tempfile.mkdtemp(prefix="steer"); W = ear(); rows = []
     try:
         L = [(b, " ".join(t if t.startswith("_") else ":".join([t.split(":")[0], "/".join("~".join(note(midi(n) + 12 * int(octave)) for n in s.split("~")) for s in t.split(":")[1].split("/")), t.split(":")[2]]) for t in x.split())) for b in bpms for x in LINES[:lines] for _ in range(takes)]
@@ -1234,7 +1245,7 @@ def phrase(syl, o, notes, start, feel):
 
 # ---------------------------------------------------------------- casting: a description in words -> a voice of the own model
 CASTQ = """import sys, json
-sys.path.insert(0, "tools"); import own
+sys.path[:0] = ["research/voice/tools", "tools"]; import own
 M = own._models(); ck = M.get("acoustic"); net = ck["net"] if ck else None; out = dict(step=int(ck["step"]) if ck else 0, singers={}, accents=[], styles=[])
 import re
 for s in (ck["spk"] if ck else []):
@@ -1273,7 +1284,7 @@ FILL = set("a an and with very who sings singing singer voice vocal vocals in th
 def castinfo():
     """What the own model can sing right now, asked from it as a command and remembered until its checkpoints change: its singers with sex, range and what they are, the accents and styles it has learned."""
     import json, subprocess, glob
-    ck = glob.glob(f"{ROOT}/models/own/ckpt/*"); use = f"{ROOT}/models/own/ckpt/use.json"; stamp = (open(use).read() if os.path.exists(use) else "") + str(max((int(os.path.getmtime(f)) for f in ck if not (os.path.exists(use) and f.endswith(".pt"))), default=0)) + os.environ.get("OWN_ACOUSTIC", "") + os.environ.get("OWN_PITCH", "") + str(int(os.path.getmtime(f"{ROOT}/tools/own.py")))  # a checkpoint named outright for one run is another model; a new own.py may know new accents
+    own_py(); ck = glob.glob(f"{ROOT}/models/own/ckpt/*"); use = f"{ROOT}/models/own/ckpt/use.json"; stamp = (open(use).read() if os.path.exists(use) else "") + str(max((int(os.path.getmtime(f)) for f in ck if not (os.path.exists(use) and f.endswith(".pt"))), default=0)) + os.environ.get("OWN_ACOUSTIC", "") + os.environ.get("OWN_PITCH", "") + str(int(os.path.getmtime(OWN)))  # a checkpoint named outright for one run is another model; a new own.py may know new accents
     memo = f"{ROOT}/models/steer/cast.json"
     if os.path.exists(memo):
         J = json.load(open(memo))
@@ -1282,7 +1293,7 @@ def castinfo():
     got = next((l[4:] for l in r.stdout.splitlines() if l.startswith("CAST")), None)
     if got: J = json.loads(got)
     else:  # own.py was replaced by a version this question does not fit: fall back on what `own.py voices` prints and the singers' cards on disk
-        r = subprocess.run(["nice", "-n", "10", py if os.path.exists(py) else sys.executable, "tools/own.py", "voices"], cwd=ROOT, capture_output=True, text=True); m = re.search(r"singers learned: ([^|]*)\|.*?step (\d+)", r.stdout)
+        r = subprocess.run(["nice", "-n", "10", py if os.path.exists(py) else sys.executable, OWN, "voices"], cwd=ROOT, capture_output=True, text=True); m = re.search(r"singers learned: ([^|]*)\|.*?step (\d+)", r.stdout)
         if not m: raise ValueError("the own model did not say which singers it has learned (`own.py voices` failed)")
         J = dict(step=int(m[2]), singers={}, accents=[], styles=[])
         for s in [x.strip() for x in m[1].split(",") if x.strip()]:
@@ -1382,7 +1393,7 @@ def say(text, who="", song_path=None, bar=None, bpm=None, key=None, bars=2, feel
     for s in short: print(f"! tight: {s}; the singer will hurry it")
     tb = habits(fresh=False); res = dict(path=out, set=st, cast=who_, cands=cands, feel=R["feel"], syl=syl, near=[near_records(syl, c["steps"], tb) for c in cands] if tb else None)
     if not do_sing:
-        print(f"next    steer.py say ... --sing, or: python tools/{'own.py write ' + rel(out) + ' --out ' + st if engine == 'own' else 'neural.py write ' + rel(out)}; steer.py lock {rel(out)}{' --engine own' if engine == 'own' else ''}" + (f"; steer.py place {rel(out)[:-4]}_lock.txt {rel(song_path)} --bar {max(1, b0 - 1)} --write NAME --short" if G else "")); return res
+        print(f"next    steer.py say ... --sing, or: python {rel(OWN) + ' write ' + rel(out) + ' --out ' + st if engine == 'own' else 'tools/neural.py write ' + rel(out)}; steer.py lock {rel(out)}{' --engine own' if engine == 'own' else ''}" + (f"; steer.py place {rel(out)[:-4]}_lock.txt {rel(song_path)} --bar {max(1, b0 - 1)} --write NAME --short" if G else "")); return res
     sing(engine, out); import soundfile as sf, warnings
     warnings.filterwarnings("ignore"); import pyworld
     from scipy.signal import resample_poly
@@ -1746,7 +1757,7 @@ def main(a):
     elif c == "place" and len(pos) >= 2: place(find(pos[0]), find(pos[1], ("songs", "starters")), o.get("bar"), o.get("write"), float(o.get("level", -11)), o.get("sound"), o.get("back"), bool(o.get("short")))
     elif c == "from" and pos: track(pos[0] if os.path.exists(pos[0]) else f"{ROOT}/{pos[0]}", o.get("out"), not o.get("dry"))
     elif c == "click" and len(pos) >= 4: click(find(pos[0]), pos[1], pos[2], pos[3], find(o["song"], ("songs", "starters")) if o.get("song") else None)
-    elif c == "prove": prove(pos[0] if pos else "own", o.get("voice"), tuple(int(b) for b in o.get("bpm", "128,140").split(",")), int(o.get("oct", 0)), int(o["lines"]) if o.get("lines") else None, int(o.get("takes", 1)))
+    elif c == "prove": prove(pos[0] if pos else "neural", o.get("voice"), tuple(int(b) for b in o.get("bpm", "128,140").split(",")), int(o.get("oct", 0)), int(o["lines"]) if o.get("lines") else None, int(o.get("takes", 1)))
     elif c == "say" and pos: say(pos[0], o.get("who") or "", find(o["song"], ("songs", "starters")) if o.get("song") else None, o.get("bar"), o.get("bpm"), o.get("key"), int(o.get("bars", 2)), o.get("feel") if o.get("feel") is not True else None, int(o.get("seed", 1)), int(o.get("takes", 3)), bool(o.get("sing")), o.get("out"), bool(o.get("once")), bool(o.get("rules")), o.get("engine", "neural"), o.get("voice"))
     elif c == "line" and len(pos) >= 2: line(find(pos[0], ("songs",)), pos[1], o.get("who") or "", o.get("as"), o.get("at"), o.get("bar"), o.get("name"), o.get("level"), o.get("voice"), int(o.get("bars", 2)), o.get("feel") if o.get("feel") is not True else None, int(o.get("seed", 1)), bool(o.get("once")), bool(o.get("rules")))
     elif c == "lines" and len(pos) >= 2: sung(pos[0], pos[1], bool(o.get("draft")))

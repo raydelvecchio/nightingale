@@ -5,7 +5,7 @@ written-down forecasts did. Read that line before trusting a number: on a kind o
 score: "fools the judge", 100 x the chance over 1.5 s windows that a discriminator takes the voice for a real singer it never heard, times the chance that it lies where real singing lies at all.
 `train` renders fresh phrases with the current vocal.py and keeps every older render, so the judge only gets harder. `why` says what gives a file away, in which bands, rates and seconds.
 `auditions` scores every take on the auditions page and freezes its first verdict on each unrated one.
-`progress`: one row for every render of the own model (tools/own.py): words heard, word endings, pitch, timing, tone and mud, and whether the newest beats the one before it.
+`progress`: one row for every render of the own model (research/voice/tools/own.py): words heard, word endings, pitch, timing, tone and mud, and whether the newest beats the one before it.
 `sweep`: sings the hook with the own model's current checkpoint over a small grid of its render settings, three seeds each, and says which are best and whether the checkpoint beats the last one swept.
 `codas` teaches the word-ending classifier again. Tables go to research/voice/notes/judge.md, one line per new measurement to research/voice/LOG.md.
 Lives in its own environment (models/judge/.venv); `setup` builds it. Whatever is derived from recordings of real singers is kept under TEMPORARY/judge and goes when training ends.
@@ -478,7 +478,7 @@ def auditions(J):
 # ---------- word endings: what kind of sound each instant is, taught by real singers whose every consonant was timed by hand ----------
 CVER = 1; CMODEL = f"{ROOT}/models/judge/coda-v{CVER}.pkl"; KIND = ["sil", "vowel", "stop", "fric", "nasal", "glide", "h"]
 ALIGNED = next(((m, r) for m in [f"{ROOT}/models/own/data/dl/gts_en_meta.json", *glob.glob(f"{ROOT}/TEMPORARY/*/dl/gts_en_meta.json"), *glob.glob(f"{ROOT}/TEMPORARY/*/*/gts_en_meta.json")]
-                for r in [f"{ROOT}/models/own/data/gts", *glob.glob(f"{ROOT}/TEMPORARY/*/gts"), *glob.glob(f"{ROOT}/TEMPORARY/*/*/gts")] if os.path.exists(m) and os.path.isdir(f"{r}/English")), ("", ""))  # GTSinger English as fetched for tools/own.py: read here, never written
+                for r in [f"{ROOT}/models/own/data/gts", *glob.glob(f"{ROOT}/TEMPORARY/*/gts"), *glob.glob(f"{ROOT}/TEMPORARY/*/*/gts")] if os.path.exists(m) and os.path.isdir(f"{r}/English")), ("", ""))  # GTSinger English as fetched for research/voice/tools/own.py: read here, never written
 
 
 def cfeat(A):
@@ -835,7 +835,7 @@ def progress(J):
 def sweep(J, args):
     """Sing one sound of scores/grid.txt with the own model's current checkpoint over a small grid of its render settings, measure each, and say which settings are best.
     judge.py sweep [same] [SOUND] [KEY=V1,V2 ...] [seeds=N]   (hook, the grid in GRID and 3 seeds by default: one render's words move a lot with the seed, so every setting is sung N times
-    and averaged). One render at a time through `tools/own.py write`, at low priority; renders already made for this checkpoint are reused."""
+    and averaged). One render at a time through `research/voice/tools/own.py write`, at low priority; renders already made for this checkpoint are reused."""
     import shutil
     from scipy.stats import rankdata
     same = "same" in args; args = [a for a in args if a != "same"]  # `same`: the checkpoint copy of the last sweep again (nothing is sung twice), instead of the newest checkpoint
@@ -874,7 +874,7 @@ def sweep(J, args):
             elif on: lines += ([f"take body=ana {ex}"] if not took else []) + [" ".join(q)]; took = True
         open(f"{SWEEP}/score.txt", "w").write("\n".join(lines) + "\n"); gate(); env = {k: v for k, v in os.environ.items() if k not in ("HF_HOME", "TORCH_HOME")}
         env.update(OWN_ACOUSTIC="../../judge/sweep/ck/acoustic", OMP_NUM_THREADS="2", **({"OWN_PITCH": "../../judge/sweep/ck/pitch"} if os.path.exists(f"{SWEEP}/ck/pitch.pt") else {}))
-        try: r = subprocess.run(["nice", "-n", "10", py if os.path.exists(py) else "python3", f"{ROOT}/tools/own.py", "write", f"{SWEEP}/score.txt", "--out", "judge-sweep"], capture_output=True, text=True, env=env, timeout=900, cwd=ROOT); err = (r.stderr or r.stdout)[-300:] if r.returncode else ""
+        try: r = subprocess.run(["nice", "-n", "10", py if os.path.exists(py) else "python3", f"{ROOT}/research/voice/tools/own.py", "write", f"{SWEEP}/score.txt", "--out", "judge-sweep"], capture_output=True, text=True, env=env, timeout=900, cwd=ROOT); err = (r.stderr or r.stdout)[-300:] if r.returncode else ""
         except subprocess.TimeoutExpired: err = "took more than 15 minutes"
         got = f"{ROOT}/sounds/judge-sweep/{sound}-v1-1.wav"
         if err or not os.path.exists(got): print(f"  {nm}, seed {seed}: the render failed: {err}", file=sys.stderr, flush=True); return None

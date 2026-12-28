@@ -7,12 +7,13 @@ from scipy.fft import rfft, irfft, dct
 from scipy.signal import resample_poly, stft, butter, sosfiltfilt
 from scipy.ndimage import median_filter
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.abspath(os.path.join(__file__, "../../../.."))  # this file is in research/voice/tools: four steps up is the repository
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), f"{ROOT}/tools"]  # the research tools beside this file, then the studio's tools (vocal, phones, ear)
 import vocal
-from vocal import blur, SR, ROOT
+from vocal import blur, SR
 from phones import say, syllables, VOW
 
-DIR = os.environ.get("MIMIC_DIR", f"{ROOT}/build/mimic"); WORDS = f"{ROOT}/scores/singers.json"; LAB = f"{ROOT}/scores/voice-lab.json"
+DIR = os.environ.get("MIMIC_DIR", f"{ROOT}/build/mimic"); WORDS = f"{ROOT}/scores/singers.json"; LAB = f"{ROOT}/research/voice/data/voice-lab.json"
 HP, HM = 200, 100  # pitch and loudness are measured 200 times a second, the spectrum 100 times
 TUNE = [0, 0, 0, 2, 4, 4, 2, 4, 5, 7, 12, 12, 12, 7, 7, 7, 4, 4, 4, 0, 0, 0, 7, 5, 4, 2, 0]  # the round the singers sing, as semitones above its home note, one per syllable
 SPLIT = dict(gently=(2, 1))  # how a word's time is shared between its syllables when it is not even
@@ -539,7 +540,7 @@ def match(rec, name, rounds=6, box=False):
             R = [t for t, _ in ex.map(_fit1, [(path, c, "puppet", known) for c in C])]; b = int(np.argmax(R)); V = C[b]; step *= 1.1 if b else .7; print(f"round {r + 1}: {R[0]:.1f} -> {R[b]:.1f}", flush=True)
         (tp, rp), (to, ro) = ex.map(_fit1, [(path, V, "puppet", known), (path, V, "own", known)])
     line = f"body {name} like={base} " + " ".join(f"{k}={V[k]:g}" for k in V if abs(V[k] - V0[k]) > 1e-9); print(line); print(f"as a puppet {tp:.0f}%, on its own {to:.0f}%" + ("" if known else "  (words unknown: sung on open vowels, so only colour, noise and manner were compared)"))
-    with open(f"{ROOT}/scores/bodies.txt", "a") as f: f.write(f"# fitted to {os.path.basename(path)} by mimic.py match: puppet {tp:.0f}%, own {to:.0f}%\n{line}\n")
+    with open(f"{ROOT}/research/voice/data/bodies.txt", "a") as f: f.write(f"# fitted to {os.path.basename(path)} by mimic.py match: puppet {tp:.0f}%, own {to:.0f}%\n{line}\n")
     return V
 
 
@@ -556,7 +557,7 @@ def held(A, least=.6):
 
 
 def rules():
-    """The numbers behind the habits in vocal.py: what real singers do, measured on singers/. Printed, and kept in scores/voice-lab.json under "rules"."""
+    """The numbers behind the habits in vocal.py: what real singers do, measured on singers/. Printed, and kept in research/voice/data/voice-lab.json under "rules"."""
     lab = crowd(); out = {}
     for nm, vib in (("with vibrato", True), ("straight tone", False)):
         P = people(vib=vib); R = [r for k in P for r in held(hear(f"{ROOT}/singers/{k}.wav"))]; md = lambda q: [round(float(v), 2) for v in np.nanmedian([r[q] for r in R], 0)] if np.ndim(R[0][q]) else round(float(np.median([r[q] for r in R])), 2)

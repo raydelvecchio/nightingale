@@ -184,7 +184,7 @@ const C: Record<string, (...x: any[]) => any> = {
     if (what === "try") { py("tools/vocal.py", "try", ...r); await C.hear("lab/try"); }
     else if (what === "judge" || what === "bodies") py("tools/vocal.py", what, ...r);
     else if (what === "check" || what === "compare") py("tools/ear.py", what, ...r.map(f => existsSync(f) ? f : resolve(process.env.PWD ?? ".", f)));
-    else if (what === "lab") py("tools/mimic.py", ...r);
+    else if (what === "lab") py("research/voice/tools/mimic.py", ...r);
     else { const f = [what, `scores/${what}.txt`].find(q => q.endsWith(".txt") && existsSync(q)) ?? fail(`no score '${what}'`); py("tools/vocal.py", "write", f); await C.hear(basename(f, ".txt")); }
   },
   spark() { const l = read(".claude/skills/nightingale/sparks.txt").split("\n").filter(x => x && !x.startsWith("#")); const by: Record<string, string[]> = {}; for (const x of l) { const [k, ...v] = x.split(": "); (by[k] ??= []).push(v.join(": ")); } for (const [k, v] of Object.entries(by)) console.log(`${k}: ${v[Math.floor(Math.random() * v.length)]}`); },

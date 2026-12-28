@@ -1,6 +1,6 @@
-"""The teacher: writes sung English lines with their exact alignment, for the studio's own model (tools/own.py) to learn from.
+"""The teacher: writes sung English lines with their exact alignment, for the studio's own model (research/voice/tools/own.py) to learn from.
 teach.py make [N] [--kind general|runs|house] [--voices azure,leona,tiger,canary] | mix KIND:TARGET:STEP ... | again [RECORD.jsonl] | check [K] [--kind K] | count | plan N [--kind K]
-Each clip is a few seconds of lyric sung by a DiffSinger voice through neural.py, saved where tools/own.py reads extra clips (its data folder, extra/T-VOICE/NAME.wav with NAME.json beside it), in the
+Each clip is a few seconds of lyric sung by a DiffSinger voice through neural.py, saved where research/voice/tools/own.py reads extra clips (its data folder, extra/T-VOICE/NAME.wav with NAME.json beside it), in the
 data contract of research/voice/notes/own.md: the phonemes, how long each lasted, the written note under each, which word each belongs to, tempo and where the beat is. `source` is "teacher".
 Three kinds, named apart so each can grow:
   general  tNNNNN  house-style lines: tempo 80 to 150, the voice's whole comfortable range, notes from sixteenths to four-beat holds, rests, one to four syllables a word, the bank's colours,
@@ -23,9 +23,9 @@ from neural import ROOT, SR, VOW
 from phones import say, syllables
 
 def home():
-    """The folder tools/own.py reads extra clips from, read out of its source (it lives in another environment and cannot be imported here), so the two never disagree."""
+    """The folder research/voice/tools/own.py reads extra clips from, read out of its source (it lives in another environment and cannot be imported here), so the two never disagree."""
     try:
-        src = open(f"{ROOT}/tools/own.py").read(); d = re.search(r'f"([^"]*/extra)/\*/\*\.json"', src)[1]
+        src = open(f"{ROOT}/research/voice/tools/own.py").read(); d = re.search(r'f"([^"]*/extra)/\*/\*\.json"', src)[1]
         for _ in range(6):
             m = re.search(r"\{(\w+)\}", d)
             if not m: break

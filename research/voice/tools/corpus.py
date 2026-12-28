@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Corpus: real house vocals, cleaned, checked and labelled, for the studio's own singer (tools/own.py).
+"""Corpus: real house vocals, cleaned, checked and labelled, for the studio's own singer (research/voice/tools/own.py).
 
 corpus.py setup                         its own Python (models/corpus/.venv) and the separation models
 corpus.py truth build | run CHAIN... | report      the truth test: known voices mixed with known bands, separated, measured against the truth
@@ -1179,7 +1179,7 @@ _E = {}
 
 
 def voiceprint(y):
-    """Whose voice: the CAM++ embedding (length 1) of mono 44.1 kHz audio, made the way tools/own.py makes it so the two agree. None without the model file."""
+    """Whose voice: the CAM++ embedding (length 1) of mono 44.1 kHz audio, made the way research/voice/tools/own.py makes it so the two agree. None without the model file."""
     if not os.path.exists(SPKM) or len(y) < SR // 2: return None
     from scipy.signal import resample_poly
     if "s" not in _E:
@@ -1854,7 +1854,7 @@ def export(src="library", confirmed=None):
 # ---------------------------------------------------------------- talking: the accent speech sets, for the own model's `spoken` shelf
 # People reading sentences, one person a file, with the text, the accent and the sex stated by the set. They give the own model two things singing
 # lacks: consonants at the speed of talk, and accents. What the set says about the accent is kept word for word (`accent_said`); `accent` is the name
-# of the own model's slot for it (tools/own.py ACCENTS) where there is one. Southern English (England) goes into `london`: the nearest slot, and the
+# of the own model's slot for it (research/voice/tools/own.py ACCENTS) where there is one. Southern English (England) goes into `london`: the nearest slot, and the
 # set does not say London; Northern English has no slot and is handed over with `accent_said` alone.
 SPOKEN = f"{H}/spoken"; SPOKEN_REC = f"{REC}/corpus-spoken.jsonl"
 SLOT = {"Nigerian English": "westafrican", "Southern English (England)": "london", "Spanish first language, speaking English": "spanish"}

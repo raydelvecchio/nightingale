@@ -676,7 +676,7 @@ def fetch(which, per=0):
 # ---------------------------------------------------------------- the real singers the studio has audio for (what the own model learns its voices from)
 DATA = f"{ROOT}/models/own/data"; SINGERS = f"{CAST}/singers.json"
 def corpora():
-    """Every real singer with audio on this computer: {name: dict(corpus, sex, part, language, names, files=[(path, tag)])}. The name is the one tools/own.py knows the singer by."""
+    """Every real singer with audio on this computer: {name: dict(corpus, sex, part, language, names, files=[(path, tag)])}. The name is the one research/voice/tools/own.py knows the singer by."""
     S = {}
     def one(k, **d): return S.setdefault(k, dict(dict(corpus=None, sex=None, part=None, language=None, names=[k], files=[]), **d))
     for p in sorted(glob.glob(f"{ROOT}/singers/*.wav")):  # VocalSet excerpts kept by tools/sing.py: one straight and one vibrato take of a round

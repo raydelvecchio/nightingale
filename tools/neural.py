@@ -724,6 +724,39 @@ def serve(idle=20.):
         if os.path.exists(UP) and open(UP).read().split("\n")[0] == str(port): os.remove(UP)
 
 
+def flat(names=None):
+    """For bin/sing (engine/sing.c), which reads no YAML and no JSON: every installed voice's settings as plain lines in models/svs/voices/NAME/sing.txt, and the word dictionary (first way of
+    saying each word, with its stress marks) as models/svs/words.txt. Run at install time; bin/sing checks the `file` lines against the disk and hands a job back to this singer when a voice
+    has no such file or its files have changed, and this singer then writes it anew. Returns the voices written."""
+    out = []; wf = f"{SVS}/words.txt"
+    if not os.path.exists(wf):
+        import cmudict
+        d = cmudict.dict(); open(wf, "w").write("".join(f"{w} {' '.join(d[w][0])}\n" for w in sorted(d) if re.fullmatch(r"[a-z']+", w)))
+    for nm in names or banks():
+        b = bank(nm); A = b.cfg; top = f"{SVS}/voices/{nm}"; rel = lambda f: os.path.relpath(f, SVS); L = ["sing 1", f"voice {nm}", f"hop {b.hop!r}", f"lim {GENDER.get(nm, .15)!r}"]
+        vd = next((d for d in (os.path.join(A["_dir"], str(A.get("vocoder", "dsvocoder"))), A["_dir"] + "/dsvocoder", f"{SVS}/vocoders/{A.get('vocoder')}") if os.path.exists(d + "/vocoder.yaml")), None)
+        try:
+            if not vd: raise ValueError("no vocoder")
+            r = span(nm); L += [f"span {r[0]!r} {r[1]!r}"] if r else []; L.append("colours " + " ".join(b.colours))
+            for k, cfg, model in (("dur", b.sub["dsdur"], "dur"), ("pitch", b.sub["dspitch"], "pitch"), ("variance", b.sub["dsvariance"], "variance"), ("acoustic", A, "acoustic")):
+                if not cfg: continue
+                ph, lg = b.tokens(cfg); en = b.english(cfg); t = dict(SP=ph["SP"], AP=ph.get("AP", ph["SP"]), AX=ph["en/ax"] if "en/ax" in ph else ph["ax"] if "ax" in ph else ph[en["AH"]], **{a: ph[c] for a, c in en.items()})
+                L.append(f"stage {k} {rel(cfg['_dir'])} {cfg.get('linguistic', '-') if k != 'acoustic' else '-'} {cfg[model]} {lg.get('en', 0)}"); L.append(f"tok {k} " + " ".join(f"{a}={v}" for a, v in t.items()))
+                L.append(f"spk {k} " + " ".join(f"{b.short(x)}={rel(os.path.join(cfg['_dir'], x) + ('' if str(x).endswith('.emb') else '.emb'))}" for x in cfg.get("speakers") or []))
+            L.append("predict " + " ".join(k for k in ("energy", "breathiness", "voicing", "tension") if (b.sub["dsvariance"] or {}).get(f"predict_{k}")))
+            L.append("use " + " ".join(k for k in ("energy", "breathiness", "voicing", "tension") if A.get(f"use_{k}_embed")))
+            md = float(A.get("max_depth", 0) or 0); L.append(f"mel {A.get('mel_base', '10')} {float(A.get('mel_fmin', 40))!r} {float(A.get('mel_fmax', 16000))!r} {(md if 0 < md <= 1 else md / 1000 if md > 1 else 1.)!r}")
+            vc = yaml.safe_load(open(vd + "/vocoder.yaml")); L.append(f"vocoder {rel(vd)} {vc['model']} {vc.get('mel_base', '10')} {vc.get('sample_rate', 44100)}")
+            fs = sorted(f"{d}/{f}" for t_ in [top, *([vd] if not vd.startswith(top + "/") else [])] for d, _, ff in os.walk(t_) for f in ff if f.endswith((".onnx", ".emb", ".yaml", ".json", ".txt")) and f != "sing.txt")
+            L += [f"file {rel(f)} {os.path.getsize(f)} {os.stat(f).st_mtime_ns}" for f in fs] + ([] if os.path.exists(f"{top}/range.json") else [f"file {rel(top)}/range.json -1 0"])
+            if any(len(rel(f).split()) != 1 for f in fs): raise ValueError("a file name with a space in it")
+        except (ValueError, KeyError, OSError) as e:
+            if os.path.exists(f"{top}/sing.txt"): os.remove(f"{top}/sing.txt")
+            print(f"  {nm}: bin/sing cannot sing it ({e}); tools/neural.py does"); continue
+        tmp = f"{top}/sing.txt.{os.getpid()}"; open(tmp, "w").write("\n".join(x.rstrip() for x in L) + "\n"); os.replace(tmp, f"{top}/sing.txt"); out.append(nm)
+    return out
+
+
 def judge(st):
     W = json.load(open(f"{ROOT}/sounds/{st}/words.json")); tot = []
     for nm, t in W.items():
@@ -795,6 +828,7 @@ def main(a):
     al = "--align" in a; js = "--json" in a; ag = "--again" in a; a = [x for x in a if x not in ("--align", "--json", "--again")]; c = a[0] if a else ""
     if c == "write": write(a[1], only, al, ag, **ctl)
     elif c == "serve": serve(float(a[1]) if len(a) > 1 else 20.)
+    elif c == "flat": print("written for bin/sing: " + (", ".join(flat(a[1:] or None)) or "nothing"))
     elif c == "timing":
         r = timing(a[1], a[2], a[3] if len(a) > 3 else None, float(ctl.get("shift", 0)))
         if js: print(json.dumps(r))

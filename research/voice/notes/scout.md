@@ -82,7 +82,7 @@ Notes for whoever uses them:
 
 - **Where:** `models/ying/` (4.1 GB: weights 2.7 GB in `ckpt/`, environment 1.1 GB in `venv/`, the project's code in `src/`). Our runner and guide maker are in `models/scout/` (`ying_run.py`, `guide.py`, job lists, takes in `out/ying/`). Remove both folders to remove it.
 - **What it needs:** the words as text, a guide recording that carries the melody and rhythm, and 8 to 12 s of the target voice with its words. No note labels, no phoneme timings.
-- **Speed:** on the processor, 25 to 45 s for a 10 s take (4 threads). Not tried on the graphics chip.
+- **Speed:** on the processor, 25 to 45 s for a 10 s take (4 threads). On the graphics chip, 13 s for the same take after 13 s of loading, and it measured the same (words 100%, +2 ms spread 20, 29 cents, ear.py 98). Kept loaded it would sing a four-bar line in about its own length.
 - **Steering, as tested:**
   - Words: 100% heard on every take checked (12 takes, two sentences).
   - Rhythm: each phrase is given a start time; inside the phrase it follows the guide. Guided by a sung take, vowels open +5 to +11 ms from the beat (spread 20 to 25). Guided by a plain hum of the written notes, +24 to +29 ms late (spread 10 to 25): a steady lateness that could be taken out by moving the take.

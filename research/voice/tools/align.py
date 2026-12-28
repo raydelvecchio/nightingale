@@ -35,7 +35,7 @@ except OSError: pass
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), f"{ROOT}/tools"]  # the research tools beside this file (corpus), then the studio's tools (phones)
 import numpy as np
 
-# the same picture of sound and the same list of sounds as tools/own.py, so labels made here mean what that model expects
+# the same picture of sound and the same list of sounds as research/voice/tools/own.py, so labels made here mean what that model expects
 SR = 44100; HOP = 512; NFFT = 2048; NMEL = 128; FMIN = 40; FMAX = 16000; FPS = SR / HOP
 VOWS = "IY IH EH AE AA AO UH UW AH ER EY AY OW AW OY".split()
 CONS = "P B T D K G CH JH F V TH DH S Z SH ZH HH M N NG L R W Y".split()
@@ -46,7 +46,7 @@ _mb = None
 
 
 def melspec(y):
-    """ln mel spectrogram, exactly as tools/own.py analyses a recording."""
+    """ln mel spectrogram, exactly as research/voice/tools/own.py analyses a recording."""
     global _mb
     import librosa
     if _mb is None: _mb = librosa.filters.mel(sr=SR, n_fft=NFFT, n_mels=NMEL, fmin=FMIN, fmax=FMAX)
@@ -786,7 +786,7 @@ def es_test(n=60):
     import difflib, random, unicodedata, soundfile as sf
     from scipy.signal import resample_poly
     GT = {"a": "AA", "e": "e", "i": "IY", "o": "o", "u": "UW", "s": "S", "n": "N", "ɾ": "ɾ", "t̪": "T", "m": "M", "l": "L", "k": "K", "d̪": "D", "p": "P", "ð": "DH", "c": "K", "j": "Y", "b": "B", "r": "r", "w": "W", "β": "V", "f": "F",
-          "θ": "TH", "ɟʝ": "JH", "ɣ": "G", "x": "HH", "ʝ": "Y", "ɲ": "N", "ɡ": "G", "ŋ": "NG", "tʃ": "CH", "ç": "HH", "ʎ": "L", "ɟ": "G"}   # as tools/own.py reads GTSinger's Spanish
+          "θ": "TH", "ɟʝ": "JH", "ɣ": "G", "x": "HH", "ʝ": "Y", "ɲ": "N", "ɡ": "G", "ŋ": "NG", "tʃ": "CH", "ç": "HH", "ʎ": "L", "ɟ": "G"}   # as research/voice/tools/own.py reads GTSinger's Spanish
     same = lambda q: {"TH": "S", "JH": "Y", "V": "B", "DH": "D", "NG": "N"}.get(q, q)   # one letter's variants (c and z by region, ll, b and v, d, n before k) count as found
     mf = f"{ROOT}/TEMPORARY/own/data/dl/gts_Spanish_meta.json"
     if not os.path.exists(mf): return log("! the Spanish studio singers are not on disk (TEMPORARY/own/data/dl/gts_Spanish_meta.json)")
