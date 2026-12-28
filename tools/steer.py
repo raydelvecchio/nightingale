@@ -437,12 +437,18 @@ def understood(x, sr, text):
         ctranslate2.set_log_level(logging.ERROR); vocal._w = WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=2)
     x = x.mean(1) if x.ndim > 1 else x
     if sr != 44100: g = math.gcd(44100, int(sr)); x = resample_poly(x, 44100 // g, int(sr) // g)
-    h = vocal.heard(x.astype("f4")); return vocal.match(text, h), h
+    h = vocal.heard(x.astype("f4")); return share(text, h), h
 
 
-def vocal_match(a, b):
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import vocal
-    return vocal.match(a, b)
+def share(a, b):
+    """How much of the written words was heard, 0 to 1: twice the longest run of words the two have in common, in order, over the words of both. (The quick matcher used before
+    could count half of them when a line is sung twice and one of the two has a wrong word: it paired the good line with the wrong copy.)"""
+    p = lambda t: re.sub(r"[^a-z ]", "", t.lower()).split(); A, B = p(a), p(b)
+    if not A or not B: return 0.
+    L = [[0] * (len(B) + 1) for _ in A] + [[0] * (len(B) + 1)]
+    for i, u in enumerate(A):
+        for j, v in enumerate(B): L[i + 1][j + 1] = L[i][j] + 1 if u == v else max(L[i][j + 1], L[i + 1][j])
+    return 2 * L[len(A)][len(B)] / (len(A) + len(B))
 
 
 def intent(path, sc=None):
@@ -506,7 +512,7 @@ def check(path, st=None, only=None, song_path=None, tol=20., cents=30., words=Tr
             LN = sorted(S[nm]["lines"], key=lambda r: r["syl"][0]["edges"][0]); text = " ".join(word(y["word"]) for r in LN for y in r["syl"] if y["k"] == 0); r_, h = understood(x, sr, text); apart = ""
             if r_ < .8 and len(LN) > 1:  # speech-to-text often leaves out a line that repeats the one before: hear each line by itself before believing a low number
                 cut = [0.] + [max(sc.sec(a["syl"][-1]["edges"][-1]) + late, (sc.sec(a["syl"][-1]["edges"][-1]) + sc.sec(b["syl"][0]["edges"][0])) / 2 + late - .1) for a, b in zip(LN, LN[1:])] + [len(x) / sr]
-                hs = [understood(x[int(a * sr):int(b * sr)], sr, text)[1] for a, b in zip(cut, cut[1:])]; r2 = vocal_match(text, " ".join(hs))
+                hs = [understood(x[int(a * sr):int(b * sr)], sr, text)[1] for a, b in zip(cut, cut[1:])]; r2 = share(text, " ".join(hs))
                 if r2 > r_: r_, h, apart = r2, " | ".join(k or "nothing" for k in hs), ", each line heard by itself"
             print(f"  words   {r_:.0%} understood (heard{apart}: {h or 'nothing'})")
             if r_ < .8: warn(f"{nm}: only {r_:.0%} of the words are understood")
@@ -1233,7 +1239,11 @@ try:
     src = getattr(net, "src", None)
     if src is not None: out["styles"] = [a for i, a in enumerate(own.SRCS) if 0 < i < len(src.weight) and float((src.weight[i] - src.weight[0]).abs().max()) > 0]
 except Exception: pass
+try:  # accents made by rule (English words said through the sounds of that language's own singers), where the model in use has those sounds and has not learned the accent from people
+    if ck and ck.get("rel") and net.cfg.get("nph", own.NPH0) > own.NPH0: out["rules"] = {k: v.get("lang", "") for k, v in getattr(own, "ACCENT_RULES", {}).items() if k not in out["accents"]}
+except Exception: pass
 print("CAST" + json.dumps(out))"""
+RULEAMT = dict(spanish=.6)  # how far an accent by rule goes. Spanish: measured by the training agent on the Spanish soprano and bass (28 Dec): words 85% at 0.6 against 89% plain; at 1 "shake" is heard as "take"
 SEXW = dict(woman="woman women female girl lady latina she her diva soprano alto mezzo mujer chica".split(), man="man men male guy boy latino he his him tenor bass baritone hombre dude".split())
 LANGW = dict(es="latina latino spanish mexican colombian cuban dominican argentinian hispanic boricua reggaeton spain".split(), it=["italian"], de=["german"], fr=["french"], ko=["korean"], ja=["japanese"], zh=["chinese"], ru=["russian"], en=["english"])
 CASTABLE = re.compile(r"([A-Z]{2}|NUS|VS)-[A-Za-z0-9-]+$")  # singers recorded in a studio for research. A voice heard on the listener's records (H-, WET-) is its singer's own and is never cast by a description; nor are invented voices (~, T-)
@@ -1251,13 +1261,13 @@ TONE = [("soft gentle quiet tender sweet", dict(energy=-1, tension=-.8), ""), ("
         ("belting belt belted powerful strong loud big shouting", dict(tension=1.5, energy=1.5, tech="mix"), ""), ("husky raspy smoky gravelly hoarse", dict(breath=1.2, tension=-.5), "more air and a softer press: the model has no rasp of its own"),
         ("bright sharp", dict(tension=1), ""), ("warm dark mellow smooth", dict(tension=-1), ""), ("falsetto", dict(tech="falsetto"), ""), ("vibrato operatic", dict(vibrato=1.5), ""), ("straight deadpan flat robotic", dict(vibrato=.2), ""),
         ("lively energetic excited hype", dict(energy=1, life=1.3), ""), ("calm lazy relaxed chill", dict(energy=-.5, life=.7), ""), ("young girlish boyish", dict(size=1), "a slightly smaller throat: the model has no age")]
-FILL = set("a an and with very who sings singing singer voice vocal vocals in the of is that sounding sounds like kind sort bit little really so but house club accent from".split())
+FILL = set("a an and with very who sings singing singer voice vocal vocals in the of is that sounding sounds like kind sort bit little really so but house club accent from no without any plain".split())
 
 
 def castinfo():
     """What the own model can sing right now, asked from it as a command and remembered until its checkpoints change: its singers with sex, range and what they are, the accents and styles it has learned."""
     import json, subprocess, glob
-    ck = glob.glob(f"{ROOT}/models/own/ckpt/*"); use = f"{ROOT}/models/own/ckpt/use.json"; stamp = (open(use).read() if os.path.exists(use) else "") + str(max((int(os.path.getmtime(f)) for f in ck if not (os.path.exists(use) and f.endswith(".pt"))), default=0)) + os.environ.get("OWN_ACOUSTIC", "") + os.environ.get("OWN_PITCH", "")  # a checkpoint named outright for one run is another model
+    ck = glob.glob(f"{ROOT}/models/own/ckpt/*"); use = f"{ROOT}/models/own/ckpt/use.json"; stamp = (open(use).read() if os.path.exists(use) else "") + str(max((int(os.path.getmtime(f)) for f in ck if not (os.path.exists(use) and f.endswith(".pt"))), default=0)) + os.environ.get("OWN_ACOUSTIC", "") + os.environ.get("OWN_PITCH", "") + str(int(os.path.getmtime(f"{ROOT}/tools/own.py")))  # a checkpoint named outright for one run is another model; a new own.py may know new accents
     memo = f"{ROOT}/models/steer/cast.json"
     if os.path.exists(memo):
         J = json.load(open(memo))
@@ -1283,6 +1293,7 @@ def cast(who, info=None):
     real = {s: c for s, c in S.items() if CASTABLE.match(s) and c.get("sex") and c.get("range") and c.get("hz")}
     if not real: raise ValueError("the own model has no studio singer with a known sex and range yet")
     sex = next((k for k in ("woman", "man") if has(SEXW[k])), None); lang = next((k for k in LANGW if has(LANGW[k])), None); reg = -1 if has(REGW["low"]) else 1 if has(REGW["high"]) else 0; pool = dict(real); eng = lambda s: langof(s) == "en"
+    rules = info.get("rules") or {}; byrule = None; plain = bool(re.search(r"\b(no|without)( an| any)? accent\b|\bplain english\b", (who or "").lower()))
     if sex:
         p = {s: c for s, c in pool.items() if c["sex"] == sex}
         if p: pool = p; ok.append(f"{sex}: the singer is a real {sex}")
@@ -1293,8 +1304,9 @@ def cast(who, info=None):
         p = {s: c for s, c in pool.items() if langof(s) == lang}; word_ = ", ".join(w for w in W if w in LANGW[lang])
         if p and lang == "en": pool = p; ok.append(f"{word_}: a singer recorded singing English")
         elif p:
-            pool = p; heard = ACCOF.get(lang) in info["accents"]
-            near.append(f"{word_}: no {LANGN[lang]} accent yet: this is {an(LANGN[lang])} singer's voice singing English" + (f" (the model has begun to hear that accent in its lessons, but nobody has measured it and it is not switched on: add accent={ACCOF[lang]} to the voice line to try it)" if heard else ""))
+            pool = p; a_ = ACCOF.get(lang); heard = a_ in info["accents"]
+            if a_ in rules and not heard and not plain: byrule = a_; near.append(f"{word_}: {an(LANGN[lang])} singer's voice, with {an(LANGN[lang])} accent made by rule (accent={a_}:{num(RULEAMT.get(a_, .6))}): the English words are said with the sounds of this singer's own {LANGN[lang]} singing. It is not learned from {LANGN[lang]} speakers singing English; `no accent` in the description leaves it out")
+            else: near.append(f"{word_}: no {LANGN[lang]} accent {'(asked)' if plain and a_ in rules else 'yet'}: this is {an(LANGN[lang])} singer's voice singing English" + (f" (the model has begun to hear that accent in its lessons, but nobody has measured it and it is not switched on: add accent={ACCOF[lang]} to the voice line to try it)" if heard else ""))
         else: no.append(f"{word_}: no {LANGN[lang]} {sex or 'singer'} is in the model in use (step {info['step']}), and accents are not trained yet. Nothing {LANGN[lang]} is in this voice")
     hz = lambda s: pool[s]["hz"]; word_ = ", ".join(w for w in W if w in REGW["low"] + REGW["high"])
     if reg:  # low or high: by the singers' own cards, over every language (it is the throat that is asked for); among those within three semitones of the edge, one recorded singing English words
@@ -1318,6 +1330,7 @@ def cast(who, info=None):
                 want = V.get(k, 0) + v; V[k] = max(-CAP.get(k, 3.), min(CAP.get(k, 3.), want))
                 if V[k] != want: near.append(f"{', '.join(hit)} on top of the rest: {k} is held at {num(V[k])} instead of {num(want)}; past that this model's words stop being understood")
         (near if how else ok).append(f"{', '.join(hit)}: " + (how + " (" if how else "") + " ".join(f"{k}={v if isinstance(v, str) else num(v)}" for k, v in add.items()) + (")" if how else ""))
+    if byrule: V["accent"] = f"{byrule}:{num(RULEAMT.get(byrule, .6))}"
     if reg > 0 and V.get("tension", 0) > .5: near.append(f"bright or pressed on a high voice: tension is held at 0.5 instead of {num(V['tension'])}; with more, this model's high notes lose their words"); V["tension"] = .5
     for a, vocab in ACCW.items():
         hit = has(vocab)

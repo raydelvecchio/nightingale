@@ -189,6 +189,20 @@ def say(word):
     return None
 
 
+def spell(word):
+    """The sounds of a word the dictionary lacks (a name, a place, slang), guessed from its spelling by a small trained guesser (g2p_en, in this
+    tool's own environment). None when it cannot. The caller notes the word as guessed."""
+    w = re.sub(r"[^a-z]", "", word.lower())
+    if len(w) < 2 or len(w) > 24: return None
+    try:
+        if "g2p" not in _M:
+            os.environ.setdefault("NLTK_DATA", f"{C}/nltk_data")
+            from g2p_en import G2p
+            _M["g2p"] = G2p()
+        p = [re.sub(r"\d", "", x) for x in _M["g2p"].predict(w)]; return p if p and all(x in PID for x in p) else None
+    except Exception: return None
+
+
 STOPS = set("P B T D K G".split()); VID = [PID[v] for v in VOWS]; PRICE = -3.  # another vowel than the dictionary's must be about 20 times likelier (per frame) to be taken
 
 
@@ -235,12 +249,15 @@ def align(y, words, path=None, lp=None, flex=True, swap=False, match=False, pad=
     the dictionary: [index, dictionary sound, sound heard]), or None when no word could be said.
     match=True adds `match`: sure divided by the sure of the same words with every sound swapped for another of its kind. Near 1 the listener cannot
     tell these words from nonsense of the same shape (wrong words, or a voice it cannot read); it does not depend on how bold the listener's numbers are."""
-    lp = posteriors(y, path) if lp is None else lp; T = len(lp); pad = PAD if pad is None else pad; mind = MIND if mind is None else mind; vset = {PID[v] for v in VOWS}
+    lp = posteriors(y, path) if lp is None else lp; T = len(lp); pad = PAD if pad is None else pad; mind = MIND if mind is None else mind; vset = {PID[v] for v in VOWS}; guessed = []
     def build(mind):
-        seq = [(PID["SP"], PID["AP"])]; opt = [True]; wi = [-1]; win = [None]; grp = [0]; unknown = []; g = 0
+        seq = [(PID["SP"], PID["AP"])]; opt = [True]; wi = [-1]; win = [None]; grp = [0]; unknown = []; g = 0; guessed.clear()
         for i, (w, a, b) in enumerate(words):
             p = say(w)
-            if p is None: unknown.append(w); continue
+            if p is None:
+                p = spell(w)
+                if p is None: unknown.append(w); continue
+                guessed.append(w)
             if swap: p = [SWAP.get(x, x) for x in p]
             sq, op = lattice(p, flex and not swap, said); ww = None if a is None else (int((a - pad) * FPS), int((b + pad) * FPS))
             for cl, o in zip(sq, op):  # a sound that must be sung lasts a few frames at least: it is laid out as that many states in a row
@@ -267,7 +284,7 @@ def align(y, words, path=None, lp=None, flex=True, swap=False, match=False, pad=
         else: nm = "AP" if lp[a:b, PID["AP"]].mean() > lp[a:b, PID["SP"]].mean() and b - a >= 8 else "SP"
         if ph and ph[-1] == nm and nm in ("SP", "AP") and W[-1] == -1: E[-1] = b / FPS; continue
         ph.append(nm); S.append(a / FPS); E.append(b / FPS); W.append(w)
-    out = dict(ph=ph, starts=[round(float(x), 4) for x in S], ends=[round(float(x), 4) for x in E], word=W, sure=round(float(np.mean(ps)) if ps else 0., 3), unknown=unknown, heard=heard)
+    out = dict(ph=ph, starts=[round(float(x), 4) for x in S], ends=[round(float(x), 4) for x in E], word=W, sure=round(float(np.mean(ps)) if ps else 0., 3), unknown=unknown, heard=heard, guessed=list(guessed))
     if match:  # like against like: the dictionary's sounds only, against the swapped ones
         a0 = out if not flex else align(y, words, path, lp, False, pad=pad, mind=mind); o = align(y, words, path, lp, False, swap=True, pad=pad, mind=mind); out["match"] = round(a0["sure"] / max(1e-4, o["sure"]), 2) if a0 and o else None
     return out

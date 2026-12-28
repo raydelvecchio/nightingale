@@ -1,6 +1,6 @@
 # Steering sung vocals (`tools/steer.py`)
 
-Running notes. A fresh agent can continue from this file alone. Last update: 2026-12-28 03:20.
+Running notes. A fresh agent can continue from this file alone. Last update: 2026-12-28 03:55.
 
 ## Ask in words, get a sung line (`steer.py say`)
 
@@ -14,12 +14,12 @@ What it does, in order:
 1. **Casting.** It asks the own model, as a command, which singers the checkpoint in use has learned, with each one's card: sex, range, usual pitch (remembered in `models/steer/cast.json` until the checkpoints change, so a newly pinned checkpoint is picked up by itself). Only singers recorded in a studio for research are cast (names like `EN-Alto-1`, `ES-Soprano-1`, `NUS-...`, `VS-...`). A voice heard on the listener's records (`H-...`, `WET-...`) is its singer's own and is never chosen by a description; invented voices (`~`, `T-`) are not chosen either. Words of the description are turned into a singer and settings:
    - woman or man picks among the singers of that sex;
    - Spanish or Latina (and Italian, German, French, Korean ...) picks a singer of that language when the checkpoint has one, and prints in one line `no Spanish accent yet: this is a Spanish singer's voice singing English`; `english` asks for a singer recorded singing English;
-   - low, deep, high, soprano, bass ... go by the cards over every language: the lowest or highest usual pitch, and among the singers within a tone and a half of that edge one who was recorded singing English words, because those say English best; the notes are also written low or high in the range. When the singer chosen is not an English-language one, a line says whose voice it is;
+   - low, deep, high, soprano, bass ... go by the cards over every language: the lowest or highest usual pitch, and among the singers within three semitones of that edge one who was recorded singing English words. For a low voice the notes are also written under where that singer usually sings (measured: words 100, 89, 100%). For a high voice the notes are written where she usually sings and not higher, and `bright` is held at tension 0.5: written higher, or pressed, the words were lost (see "High voices" below). When the singer chosen is not an English-language one, a line says whose voice it is;
    - with nothing said about language or height, the studio singers recorded in English come first;
    - soft, breathy, belting, husky, bright, warm, falsetto, vibrato, straight, lively, calm, young become `breath`, `tension`, `energy`, `tech`, `vibrato`, `life`, `size` (tension and energy are held at 1.5: past that the words are lost);
    - London, American, Caribbean ... ask for an accent. Accents are not trained: the output says so. If the model has begun to hear an accent in its lessons, the output says that nobody has measured it.
 
-   It prints three lists: honoured, approximated (and by what), and `! cannot yet`. Nothing is swapped silently. With the checkpoint in use until the morning of 28 Dec (step 17,000: two English altos and one English tenor) "latina" printed `! cannot yet ... Nothing Spanish is in this voice` and "a deep man" was the one tenor written low. Tried on the cards of the 52 studio singers on disk (26 women, 26 men): "a latina woman" gives the Spanish soprano, "a deep man" a man who usually sings around 168 Hz (the lowest who was recorded singing English), "a high soprano" the Korean soprano at 422 Hz with the line `this is a Korean singer's voice singing English`.
+   It prints three lists: honoured, approximated (and by what), and `! cannot yet`. Nothing is swapped silently. With the checkpoint in use until the morning of 28 Dec (step 17,000: two English altos and one English tenor) "latina" printed `! cannot yet ... Nothing Spanish is in this voice` and "a deep man" was the one tenor written low. On a save that knows the 52 studio singers (26 women, 26 men): "a latina woman" gives the Spanish soprano, "a deep man" a man who usually sings around 168 Hz (the lowest who was recorded singing English), "a high, bright woman" a woman who usually sings around 369 Hz (the very highest, a Korean soprano at 422 Hz, was not recorded singing English).
 2. **The line writer.** Words become syllables with stress (`tools/phones.py` and the dictionary's stress marks; words like the, to, my count as weak). 700 rhythms are drawn on the 16th grid (up to two beats of pick-up before the bar, the last syllable held, two 16ths left to breathe). Three rules protect the words and are never traded:
    - a rhythm is thrown out when a syllable would be shorter than its sounds can be sung (consonant lengths and the late CH come from `steer.py prove`);
    - a 16th goes only to a light syllable: weak, ending on its vowel, and not running into two consonants (at 128 BPM a 16th is 117 ms; the training agent measured 23% of words on dense sixteenths and 46% on light ones). A stressed syllable gets an 8th or more;
@@ -34,11 +34,11 @@ What it does, in order:
    - **arch**: rises to a peak past the middle and comes back;
    - **walk** (only once the records are studied): every move from one note to the next is drawn from the records' own counts of how far their singers move, and stressed syllables are pulled to the scale steps the records use most. Counts only: no line of any record is in it.
 
-   A tune that is meant to move and stays within two semitones is thrown out. With `--song`, long notes are pulled to the chord the song plays there. The line sits in the middle of the singer's range, on the key note or, when that sits badly, the fifth. The answer is the same line with its ending brought home. `--feel` is chosen from how many syllables a bar holds when not given.
+   A tune that is meant to move and stays within two semitones is thrown out. With `--song`, long notes are pulled to the chord the song plays there. The line sits in the middle of the singer's range, on the key note or, when that sits badly, the fifth. No note is written above A4 (440 Hz) for a singer who has five semitones of room under it: above it this model loses the words. The answer is the same line with its ending brought home. `--feel` is chosen from how many syllables a bar holds when not given.
 
    **What the listener's records change** (when `models/steer/lines.json` exists; `--rules` switches it off): half of the stress part becomes how often the singers on those records start a stressed or a weak syllable on that part of the beat; spacings of an 8th or more are drawn the way they space syllables; tunes are also rated on the scale steps and the moves between notes they use; and the walk shape exists. What the records may not do: shorten a syllable (their 16th spacings are not taken, and no rhythm less singable than the best one by rule is kept) or break the three rules above.
 3. **The score** goes to `songs/NAME.txt` (not committed; `--out` names another place) with a `voice who ...` line and one sound per candidate (`line`, `line2`, `line3`). With `--song` the song's swing and groove are applied.
-4. **`--sing`** has the own model sing every candidate, runs `check` (vowel starts against the beat, notes in cents, words heard), prints one `result` line per take and ends with `could not honour: ...`. A vowel more than 20 ms off or a note more than 30 cents off gets a `!` line; `steer.py lock songs/NAME.txt` then moves the late syllables. A `best` line names the take to play: takes under 70% of the words are left out, the others are ranked by words 50%, notes within 30 cents 30%, timing 20%; when none keeps 70% of the words it says so in a `!` line.
+4. **`--sing`** has the own model sing every candidate, runs `check` (vowel starts against the beat, notes in cents, words heard), prints one `result` line per take and ends with `could not honour: ...`. Words heard is the share of the written words that speech-to-text gives back in order; when it reads under 80% each line of the take is heard by itself before the number is believed (see "The words number" below). A vowel more than 20 ms off or a note more than 30 cents off gets a `!` line; `steer.py lock songs/NAME.txt` then moves the late syllables. A `best` line names the take to play: takes under 70% of the words are left out, the others are ranked by words 50%, notes within 30 cents 30%, timing 20%; when none keeps 70% of the words it says so in a `!` line.
 
 ### What the listener's records taught the writer (`steer.py study`)
 
@@ -79,6 +79,26 @@ Two checks on the labels themselves (numbers only, nothing kept):
 - So no timing feel is taken from the records. The lean is smaller than the labels' own error, the clips do not agree on it, and it is no bigger than the own model's mean miss of 10 ms. `lock --feel learned` refuses and says why; `lock --feel late=10` remains for a feel chosen by hand. It switches on by itself when most labels have passed the aligner's test and the middle half of the clips agree within 20 ms.
 
 A caveat on the beat table: even in the clear clips the labels blur some starts onto the neighbouring 16th, so the true share of syllables on the 16ths is probably under the 20% counted. The writer uses the table as an order of preference (the beat, then the 8th, then the 16ths; stressed syllables on the beat more than weak ones), not as a mix to reproduce.
+
+### High voices, and the words number (28 Dec, 03:24 to 03:50)
+
+Dry runs on a newer save named for the run only (acoustic step 25,000 with pitch step 30,000; the pinned pair was not touched; one take per written line, each line sung with its answer).
+
+| asked | singer | notes written | words | notes within 30 cents | mean miss |
+| --- | --- | --- | --- | --- | --- |
+| a latina woman, 128 BPM, A minor | Spanish soprano | D4 to G4 | 100, 100, 100% | 16, 18, 12 of 20 | 8, 10, 11 ms |
+| a deep man, same line | lowest man recorded in English, at his usual pitch | D3 to G3 | 100, 89, 100% | 15, 14, 10 of 20 | 10, 7, 10 ms |
+| a deep man, same line | the same, under his usual pitch | B2 to E3 | 100, 89, 100% | 13, 13, 10 of 20 | 8, 7, 11 ms |
+| a high, bright woman, 124 BPM, F minor | Korean soprano (422 Hz), tension 1, over her usual pitch | G#4 to C#5 | 0, 71, 0% | 13, 10, 10 of 20 | 14, 21, 21 ms |
+| a high woman, same line | the same, no brightness | G#4 to C#5 | 89, 67% | 14, 10 of 20 | 14, 28 ms |
+| a high, bright woman | highest woman recorded in English (369 Hz), tension 1, over her usual pitch | G4 to A#4 | 57, 89, 30% | 16, 15, 11 of 20 | 23, 22, 22 ms |
+| a high, bright woman | the same, at her usual pitch, tension 0.5, one tune reaching A#4 | D#4 to A#4 | 100, 100, 0% | 15, 16, 13 of 20 | 22, 6, 6 ms |
+| a high, bright woman | the same, nothing written over A4 | D#4 to G#4 | 100, 89, 100% | 16, 14, 15 of 20 | 22, 14, 10 ms |
+| a soft, breathy man, 122 BPM, D minor | English tenor | A3 to G4 | 93, 83, 100% | 8, 8, 10 of 16 | 7, 18, 14 ms |
+
+What was taken from it: a deep voice can be written under its usual pitch; a high voice is written at its usual pitch, with nothing over A4 and brightness held at 0.5. Of 9 takes that held notes above A4, 7 kept under 72% of their words; the 5 takes kept at G#4 or under kept 89 to 100%. One line and two singers: enough to set a guard, not a law.
+
+**The words number.** Two faults in the count were found and mended here. (1) Speech-to-text often leaves out a line that repeats the one before, so a take whose two halves are each understood read 67%: now, when the first pass reads under 80%, each line is heard by itself. (2) The quick matcher paired a good line with the wrong copy when one of two repeats had a wrong word, and counted half: the share is now twice the longest run of words in common, in order, over the words of both. The soft, breathy man above read 67, 67, 67% before and 93, 83, 100% after. **The words numbers of the two comparisons below were made with the old count**: both sides were counted the same way, but a take that read 50 or 67% there may have been understood, so the gap (80% against 91%) is less sure than it looked. Notes and timing are not touched by this.
 
 ### Rules against learned, without ears (28 Dec, 02:36 to 03:08; own model at acoustic step 17,000)
 

@@ -344,6 +344,7 @@ def house(r, voices=None, why=None):
         if not sy or len(sy) != len(lab): lost += len(lab); continue  # a word the dictionary does not know, or labelled with another number of syllables: left out
         for k, ((on, v, co), (a, b, m)) in enumerate(zip(sy, lab)): S.append(dict(w=wi, word=w, k=k, of=len(sy), t=a, e=max(b, a + .03), m=m, on=len(on), co=len(co)))
     n0 = len(S) + lost
+    if not sure: return no("no sure tempo")
     if n0 < 4: return no("under 4 syllables")
     if sum(1 for y in S if not y["m"]) > .4 * len(S) or not S: return no("notes mostly missing" if S else "no word it can say")
     # the runs rule: between one vowel's start and the next there is that vowel, what closes its syllable and what opens the next, and two sounds a sixteenth is the most anyone sings.
@@ -416,11 +417,15 @@ def houses(total, voices=None):
     """Plans for the usable lines of the library as it is now (the first `total` clips): every line once, the voices in blocks, then every line a second time by a voice of the other sex.
     Also what was left out, and why. The library grows while this runs: it is read again at every call, and a line labelled twice counts as its latest label."""
     why = {}; L = {}
+    if hasattr(sexes, "d"): del sexes.d  # new clips say whose voice they are: read again each round
     if not os.path.exists(LIB): raise ValueError(f"no labelled house lines yet ({os.path.relpath(LIB, ROOT)})")
     for l in open(LIB):
         try: r = json.loads(l); L[r["id"]] = r
         except (ValueError, KeyError, TypeError): continue
-    P = [q for r in L.values() for q in house(r, voices, why)]; block = lambda Q: [Q[i] for i in sorted(range(len(Q)), key=lambda i: (i // 40, Q[i]["voice"]))]
+    def safe(r):  # a label this cannot read must not end the night's job
+        try: return house(r, voices, why)
+        except Exception: why["label not readable"] = why.get("label not readable", 0) + 1; return []
+    P = [q for r in L.values() for q in safe(r)]; block = lambda Q: [Q[i] for i in sorted(range(len(Q)), key=lambda i: (i // 40, Q[i]["voice"]))]
     one, two = [q for q in P if q["pass"] == 1], [q for q in P if q["pass"] == 2]
     return (block(one) + block(two))[:total], dict(lines_read=len(L), first_pass=len(one), second_pass=len(two), lines_not_usable=why)
 
@@ -508,7 +513,7 @@ def mix(turns, wait=3.):
         for kind, target, step in turns:
             if not step and busy: continue
             try: n = make(target, VOICES, kind=kind, limit=step or 20, quiet=True, resume="nohup nice -n 10 .venv/bin/python tools/teach.py mix " + " ".join(f"{k}:{t}:{s_}" for k, t, s_ in turns) + " >> LOGFOLDER/make.log 2>&1 &")
-            except ValueError as e: print(f"  {kind}: {e}", flush=True); n = 0
+            except Exception as e: print(f"  {kind}: {repr(e)[:300]}", flush=True); n = 0
             made[kind] += n; did += n; busy = busy or n > 0
         if did: idle = None; continue
         idle = idle or time.time()

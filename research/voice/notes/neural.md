@@ -2,7 +2,7 @@
 
 Read this first if you pick the work up. Paths are repo-relative. Models live in `models/svs/` (gitignored).
 
-**Decision (12-27):** the neural singer is frozen. The listener rated every DiffSinger take 4 of 5 and said it is as good as it will get; all effort goes to the studio's own model (`tools/own.py`). The neural singer stays as the bar to beat and as the **teacher**: `tools/teach.py` makes sung clips with exact timings for the own model to learn from. No more features or listening files here.
+**Decision (12-27):** the neural singer is frozen. The listener rated every DiffSinger take 4 of 5 and said it is as good as it will get; all effort goes to the studio's own model (`tools/own.py`). The neural singer stays as the bar to beat and as the **teacher**: `tools/teach.py` makes sung clips with exact timings for the own model to learn from. No more features or listening files here. One change since, for the teacher only (12-28): the control `keep`, whose default leaves every rated take as it was.
 
 ## What it is
 
@@ -18,7 +18,7 @@ Read this first if you pick the work up. Paths are repo-relative. Models live in
 
 A voice is a bank (`tiger`), a colour of it (`tiger/disco`, `azure/GLOW`) or a blend (`azure/AURA:0.6+CORE:0.4`). Bodies of a score are mapped to voices automatically: women to azure, men to tiger. A comment line in the score chooses otherwise (vocal.py ignores it): `# neural ana = azure/GLOW breath=2`, `# neural * = tiger` for every body. Controls after a `#` at the end of an `@` line hold for that phrase only.
 
-Controls (`key=value` on the command line, the `# neural` line or the phrase): `push` (ms, every vowel later or earlier), `tight` (0 to 1, how hard measured timing is corrected), `gender` (throat size), `breath`, `tension`, `voicing` (azure only: it is the only bank with a variance model), `speed` (how fast consonants are), `tune`, `vib`, `air` (breaths in rests), `life` and `rate` (held notes), `steps`, `depth`, `pitch=model|curve|notes|BANK` (who draws the pitch: the bank, vocal.py's performer, the bare notes, or another bank's pitch model). Takes keep their own `seed pan gain late harm oct`.
+Controls (`key=value` on the command line, the `# neural` line or the phrase): `push` (ms, every vowel later or earlier), `tight` (0 to 1, how hard measured timing is corrected), `gender` (throat size), `breath`, `tension`, `voicing` (azure only: it is the only bank with a variance model), `speed` (how fast consonants are), `keep` (the share of a short note its vowel keeps; 0.5 as the listener rated it, a third only in the teacher's run clips: see the last section), `tune`, `vib`, `air` (breaths in rests), `life` and `rate` (held notes), `steps`, `depth`, `pitch=model|curve|notes|BANK` (who draws the pitch: the bank, vocal.py's performer, the bare notes, or another bank's pitch model). Takes keep their own `seed pan gain late harm oct`.
 
 It uses 2 processor threads unless `NEURAL_THREADS=n` says otherwise. About 7 to 10 s to sing an 8 s phrase at 2 threads; 3 to 6 s at full speed.
 
@@ -67,25 +67,67 @@ Every DiffSinger take with azure, leona, tiger or canary: 4, including the grid 
 
 ## Teacher clips for the own model (tools/teach.py)
 
-    .venv/bin/python tools/teach.py make 3000     # write every clip from 0 to 2999 that is not there yet (stop and start at will)
-    .venv/bin/python tools/teach.py check 20      # a sample: lengths, sounds, words, vowel starts in the audio against the sidecar
-    .venv/bin/python tools/teach.py count         # clips, hours and words understood per voice and colour
-    .venv/bin/python tools/teach.py plan 123      # what clip 123 is, without singing it
-    .venv/bin/python tools/teach.py again         # sing the clips of data-record/teacher.jsonl again, after the data was deleted
+The frozen singer's remaining job: sing lines whose labels are exact (every sound, its length, its note), dry, for `tools/own.py` to learn from. Three kinds of clip, named apart so each can grow:
 
-**Where.** Clips go to the folder `tools/own.py` reads extra clips from (teach.py reads that path out of own.py's source; now `TEMPORARY/own/data/extra/`, also reachable as `models/own/data/extra/`), as `T-azure/`, `T-leona/`, `T-tiger/`, `T-canary/`, each clip `tNNNNN.wav` (mono 44.1 kHz 16-bit, 4 to 10 s, 0.5 s before the first beat) with `tNNNNN.json` beside it. `TEACH_OUT=folder` writes elsewhere for trials.
+| Kind | Files | What it is | State on 12-28, 04:00 |
+| --- | --- | --- | --- |
+| `house` | `hCLIP`, second pass `hCLIP-2` | a labelled house line sung again: the words, syllable starts, lengths and notes of one clip of `TEMPORARY/steer/labels/library.jsonl`, moved into the teacher's range | in volume: the one job running |
+| `runs` | `rNNNNN` | made-up club lines whose light syllables run on sixteenths, rhythm and moves drawn from the records' counts in `models/steer/lines.json` | 41 kept; filler only, when no house line waits |
+| general | `tNNNNN` | made-up house-style lines: `hook`, `fast`, `hold`, `ends` | 712 clips, 1.6 h, 80% of words understood; resting |
 
-**Sidecar** (the data contract of `research/voice/notes/own.md`): `ph` (the 39 ARPAbet sounds, `SP`, `AP`; a vowel over two notes is written once per note), `ph_durs` (seconds, adding up to the clip), `notes` (written MIDI note under each sound, 0 for rests), `words` (word number of each sound), `source: "teacher"`, `tier: "dry"`, `bpm`, `beat0` (the first vowel is on a beat), `key`, `lang: "en"`, `text`, sometimes `tech: ["breathy"]`, and `teacher: {model, voice, controls, line (the score line), kind, n, pitch_hop, pitch_midi (the curve fed to the voice), words_heard (0 to 1, by speech-to-text), heard}`. Filter on `teacher.words_heard` if only well-understood clips are wanted.
+    .venv/bin/python tools/teach.py mix house:100000:60 runs:600:0    # the job: each kind in turn, KIND:TARGET:STEP (STEP 0: filler, only when the kinds before it have nothing to write)
+    .venv/bin/python tools/teach.py make 3000                        # one kind alone: general clips 0 to 2999 that are not there yet (also --kind runs, --kind house)
+    .venv/bin/python tools/teach.py check 20 [--kind runs|house]     # a sample: lengths, sounds, words, vowel starts in the audio against the sidecar
+    .venv/bin/python tools/teach.py count                            # clips, hours and words understood per voice, colour and kind
+    .venv/bin/python tools/teach.py plan 123 [--kind runs|house]     # what clip 123 is, without singing it
+    .venv/bin/python tools/teach.py again                            # sing the clips of data-record/teacher.jsonl again, after the data was deleted
 
-**What varies** (clip N is decided by its number alone): tempo 80 to 150 BPM (most between 100 and 150, a third on 120 124 126 128 130 140); any key, 70% minor; a melody that walks the scale anywhere in the voice's comfortable range (azure capped at E5); four kinds of line: `hook` (one of about 120 short house phrases, often repeated whole or by its tail), `fast` (sixteenths and eighths: syllables down to 0.1 s), `hold` (endings held 2 to 4 beats), `ends` (words picked by their last sound, each of the 23 final consonants in turn, each phrase ending into a rest); rests of half a beat to two beats; some syllables over two notes; accents; the bank's colours; consonant speed; on azure also throat size, breath and tension. Voices alternate every 5 clips.
+**Where.** Clips go to the folder `tools/own.py` reads extra clips from (teach.py reads that path out of own.py's source; now `TEMPORARY/own/data/extra/`), as `T-azure/`, `T-leona/`, `T-tiger/`, `T-canary/`, each clip a `.wav` (mono 44.1 kHz 16-bit, 3 to 11 s, 0.5 s before the first vowel) with a `.json` of the same name. `TEACH_OUT=folder` writes elsewhere for trials (with `TEACH_FLOOR=0` to keep every clip).
 
-**Checked on the first 20** (5 per voice, 81 to 150 BPM): all 20 pass own.py's prep step (`_prep_one`, the function `own.py prep` runs) with no skip, stored as source `teacher` under singers `T-...`; sounds, lengths, notes and word numbers agree; durations add up to the audio within 1 ms; vowels heard in the audio start -2 ms from the sidecar, spread 18 ms (222 vowels: the detector's own noise); speech-to-text understood 80% of the words, 3 clips under 60%, all of them lines of unrelated words ("my down one flame wrong your strong" heard as "might someone flame wrong, you're strong"). Two faults were found and fixed first: throat-size changes turned tiger and canary to noise (only azure gets them now), and azure above E5 was not understood (capped).
+**Sidecar** (the data contract of `research/voice/notes/own.md`): `ph` (the 39 ARPAbet sounds, `SP`, `AP`; a vowel over two notes is written once per note), `ph_durs` (seconds, adding up to the clip), `notes` (written MIDI note under each sound, 0 for rests), `words` (word number of each sound), `source: "teacher"`, `tier: "dry"`, `bpm`, `beat0`, `key`, `lang: "en"`, `text`, sometimes `tech: ["breathy"]`, and `teacher: {model, voice, controls, line (the score line), kind, id, pitch_hop, pitch_midi (the curve fed to the voice), vowel_starts, words_heard (0 to 1, by speech-to-text), heard}`. Run clips add `runs`, `cap`, `sounds_per_second`, `on_sixteenths`; house clips add `from` (the clip the line came from), `pass` (1 or 2), `shift` (semitones moved), `given_time`, `dropped`, `source_starts`, `use`. own.py's prep step takes all three kinds (tried on 20 general, 2 house and 2 run clips: analysed, no skip).
 
-**The job running now** (started 12-27 23:05): one process, 2 threads, low priority, about 2 GB, pauses while under 30% of memory is free, restarts itself if it passes 2.5 GB. Target 3,000 clips: about 7 hours of audio, about 8 hours to make at 350 to 400 clips an hour.
+**A sample of what is in the folder** (`check`, 12-28 03:56): 10 house clips, no fault, words 92%, vowels heard in the audio -5 ms from the sidecar (spread 19 ms, the detector's own noise); 8 run clips, no fault, words 78%, -3 ms (spread 19).
 
-- progress: `TEMPORARY/own/data/teacher/progress.json` (target, written, hours, clips per voice, words understood, clips per hour, last clip, `running`), log beside it in `make.log`
-- stop: `pkill -f "teach.py make"` (safe at any moment)
-- resume, or raise the target: `nohup nice -n 10 .venv/bin/python tools/teach.py make 3000 >> TEMPORARY/own/data/teacher/make.log 2>&1 &`
-- record: `data-record/teacher.jsonl`, one line per clip (voice, score line, tempo, key, seed, settings, seconds, date): enough for `teach.py again` to sing the same set after the data is deleted (tried on one clip: same sounds, durations and notes, audio within -42 dB of the first)
-- when a run ends it adds its own line to `research/voice/LOG.md` (clips, hours, voices, words understood)
+**Every clip is listened to once** (speech-to-text) and the share of words understood is written in the sidecar. A house or run clip under 0.70 is not written (`TEACH_FLOOR`); its name goes to `left-out.jsonl` beside the progress file so it is not sung again. General clips have no floor (16% of them are under 0.60): filter on `teacher.words_heard`.
+
+### House lines sung again (`--kind house`)
+
+Each line of the labels library carries the words, the tempo and, per syllable, where its vowel starts and ends, the sounds before it and its note. teach.py turns that into a score in memory (never a file): every syllable on its own start and length, notes rounded to the semitone, the whole line moved by octaves (or as few semitones as it takes) into the voice's range, rests where the singer rested, lines over 10.5 s cut in two at a rest. A word the dictionary does not know, or labelled with another number of syllables, is left out of the line; a line is left out when under 4 syllables remain, when most notes are missing, or when the tempo is not known. Where a syllable has less time than its sounds need at two sounds a sixteenth, it is given that time and what follows moves later until a rest takes the delay back (a word is dropped instead when the line would fall a quarter second behind). A man's line goes to tiger or canary and a woman's to azure or leona where the clip says which; otherwise the four take turns. When no line waits, every line is sung a second time by a voice of the other sex in its own octave. The library is read again every round, so lines labelled meanwhile are picked up.
+
+**These are lessons only.** They live in `TEMPORARY/`, are recorded per clip in `data-record/teacher.jsonl` (kind, the clip they came from; that record is never committed), and are never written as a score, never used for a listening file, never played to anyone.
+
+Checked on the first 30 (9 azure, 7 leona, 5 tiger, 9 canary), before volume:
+
+- words understood 87% (middle 93%, 3 clips under 60%; azure 90, canary 90, tiger 89, leona 76), against 84% for general clips of the same voices; with the floor of 0.70, 87% of clips are kept and average 92%
+- spacing from one vowel start to the next, in sixteenths of the clip's tempo: the clips p10 0.61, p25 1.33, middle 2.05, p75 2.82; sung again p10 0.88, p25 1.33, middle 2.03, p75 2.77; 76% of spacings within a quarter of a sixteenth of the clip
+- the difference is the rule of two sounds a sixteenth: 16% of labelled spacings are under three quarters of a sixteenth, 2% after; 90 of 540 syllables (17%) were given more time, none dropped; 1 line of 29 left out (too short)
+- consonants are shorter than real singers' at speed: beside vowels under 90 ms 46 ms in every class (real: unvoiced stop 81, voiced stop 58, fricative 104, nasal 93, liquid or glide 93); beside vowels of 90 to 150 ms 70/81/58/58/58; beside 150 to 400 ms 81/81/81/81/70. Consonant lengths at speed are left to the training agent's fast lines cut from real clips.
+
+### Run clips (`--kind runs`)
+
+Tempo mostly 120 to 132, some 100 to 140. Phrases of club words are built from light chunks that carry runs ("let me see you", "up in the", "you and me on the") landing on a stressed word; three or more light syllables in a row (two sounds each at most, unstressed in the dictionary) become a run of 3 to 8; stressed syllables get an eighth or longer, drawn from the records' spacing counts and placed where the records put stressed syllables; phrase ends are held 1 to 4 beats; the tune uses the records' moves and the notes they favour in the key. Final words take every English consonant in turn. No line of any record is used. Measured on 400 plans before singing: stressed syllables land on the beat 48%, the "and" 34% (records 51 and 33); about 3 runs a clip.
+
+Checked before volume, on scratch clips beside ordinary ones (all in `research/voice/LOG.md`, 12-28 03:20 to 03:54):
+
+- **Words.** Runs with two sounds on every sixteenth (16 sounds a second): 68% understood (30 clips) against 84% for ordinary clips of the same voices. Capping the runs (some run syllables given an eighth) at 14 sounds a second: 73% (15 clips); at 12: 69% (15). So no density reaches 80%, and density is not what loses the words: inside the run clips, words on a sixteenth are heard 70% of the time, on an eighth 72%, longer 74% (only canary loses them on sixteenths: 59 against 76). Lines of club words with no sentence in them are followed less well than ordinary lines at every speed. That is why the house kind above took over, and why run clips have a floor of 0.70 (55% of them pass, averaging 79%).
+- **Consonant lengths.** Beside vowels under 90 ms the teacher gave 35 to 58 ms (unvoiced stop 35, voiced 58, fricative 35, nasal 35, liquid or glide 46) where real singers keep 81/58/104/93/93: neural.py lets a vowel keep half of a short note, and consonants share the other half. The `speed` control cannot change that.
+- **The rule at a third** (`keep=0.3334`, a control of neural.py used for run clips only; 0.5 everywhere else, so nothing the listener rated changes): on notes under 260 ms each consonant takes up to its real length, the vowel gives way down to a third of the note and never under 40 ms, two consonants share what is left in proportion. On 15 clips: words 70% (71% with the half rule at the same caps; azure fell to 62, leona rose to 74, tiger 74), consonants beside short vowels 81/58/70/75/81, the vowels 46 ms. The voice can sing it and the words hold, so run clips are made this way, capped at 14, 14, 12 sounds a second in turn (uncapped runs fell to 55% with it). Not tried on house lines.
+- Clip N is decided by its number as long as `models/steer/lines.json` does not change (its tables feed the rhythm); the record keeps each line as sung either way.
+
+### General clips
+
+Clip N is decided by its number alone: tempo 80 to 150 BPM (most between 100 and 150, a third on 120 124 126 128 130 140); any key, 70% minor; a melody that walks the scale anywhere in the voice's comfortable range (azure capped at E5); four kinds of line: `hook` (one of about 120 short house phrases plus the club phrases of `models/own/words/house_hooks.txt`, often repeated whole or by its tail), `fast` (sixteenths and eighths: syllables down to 0.1 s), `hold` (endings held 2 to 4 beats), `ends` (words picked by their last sound, each of the 23 final consonants in turn, each phrase ending into a rest); rests of half a beat to two beats; some syllables over two notes; accents; the bank's colours; consonant speed; on azure also throat size, breath and tension. Voices alternate every 5 clips.
+
+Checked on the first 20 (5 per voice, 81 to 150 BPM): all pass own.py's prep step with no skip; sounds, lengths, notes and word numbers agree; durations add up to the audio within 1 ms; vowels heard in the audio start -2 ms from the sidecar, spread 18 ms (222 vowels: the detector's own noise); speech-to-text understood 80% of the words. Two faults were found and fixed first: throat-size changes turned tiger and canary to noise (only azure gets them now), and azure above E5 was not understood (capped). The job that made them ran from 12-27 23:05 to 12-28 03:10 (712 clips) and was stopped for the kinds above; `teach.py make 3000` carries on from clip 712 whenever it is wanted.
+
+### The job running now (started 12-28 03:51)
+
+    nohup nice -n 10 .venv/bin/python tools/teach.py mix house:100000:60 runs:600:0 >> TEMPORARY/own/data/teacher/make.log 2>&1 &
+
+One process, 2 threads, low priority, 1 to 2 GB; it waits while under 30% of memory is free and starts itself again if it passes 2.5 GB. Rounds of 60 house clips (the library read again each round: unsung lines first, then second passes), 20 run clips only in a round where no house line waited; when nothing at all is left it looks again every five minutes and ends after three hours of finding nothing. About 160 clips an hour on the loaded machine of that night.
+
+- progress: `TEMPORARY/own/data/teacher/progress.json` (kind being made, clips and hours per kind and voice, lines read, clips left out under the floor, words understood, clips per hour, last clip, `running`, the resume command); log beside it in `make.log`
+- stop: `pkill -f "tools/teach.py"` (safe at any moment); resume with the command above (it only writes what is missing)
+- record: `data-record/teacher.jsonl`, one line per clip written (voice, score line, tempo, key, seed, settings, kind, seconds, date, for house lines the clip they came from): enough for `teach.py again` to sing the same set after the data is deleted (tried on one clip: same sounds, durations and notes, audio within -42 dB of the first)
+- every action is a `[data]` line in `research/voice/LOG.md`; teach.py adds its own when a kind reaches its first 100 clips and when a job ends
 - run `python tools/own.py prep` (or its loop) to analyse new clips; teach.py does not start it

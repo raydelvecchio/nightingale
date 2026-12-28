@@ -1277,7 +1277,7 @@ def timeline(syl, durs, lead=.45, tail=.4):
 
 
 # ---------------------------------------------------------------- voices
-VKEYS = dict(mix="", pitch="", breath=0., tension=0., energy=0., vibrato=1., tech="", oct=0., steps=24., depth=.3, life=1., clarity=0., sharp=1., tune=.7, style="", like="", ref="", size=0., ending=0., accent="", temp=.6, room=0., apart=0., likeness=1.)
+VKEYS = dict(mix="", pitch="", breath=0., tension=0., energy=0., vibrato=1., tech="", oct=0., steps=24., depth=.3, life=1., clarity=0., sharp=1., tune=.7, style="", like="", ref="", size=0., ending=0., accent="", temp=.6, room=0., apart=0., likeness=1., lang="")
 # Settings are the ones measured to keep the words (models/own/src/range_test.py, 12-28): belt was tension 1.5, energy 1.5, tech mix, which an accented word
 # pushed past where words survive (0 to 10% heard); wisp was breath 1.5, tension -1 (78%; now 96% at the same darkness of tone).
 BUILTIN = dict(  # the names vocal.py scores already use, sung by learned singers; replaced by better ones as more singers are trained
@@ -1333,12 +1333,72 @@ def _models():
 VOWID = {PID[p] for p in VOWS}; VOWL = sorted(VOWID)
 STOPS = set("P B T D K G".split()); FINLEN = 1.6
 def _rel(): return (_models().get("acoustic") or {}).get("rel") or {}
+# An accent by rule, until that accent has been learned from people who sing or talk that way: the English words are said through the sound inventory of
+# another language, in the tokens the model learned from that language's own singers (every sound is one such a singer really sang; only the choice of
+# sounds is by rule, and no sound is bent). The amount is how far it goes: each rule has the amount from which it applies, strongest markers first.
+ACCENT_RULES = dict(spanish=dict(
+    lang="es", tap="ɾ", trill="r", gate=dict(vowels=.15, tap=.3, trill=.9),
+    # the five vowels; a pair is two Spanish vowels (the second one a short glide at the end of the syllable)
+    vow=dict(IY="IY", IH="IY", EH="e", AE="AA", AA="AA", AO="o", OW="o", UH="UW", UW="UW", EY=("e", "IY"), AY=("AA", "IY"), AW=("AA", "UW"), OY=("o", "IY")),
+    # AH has no Spanish vowel: it is said as the word is spelled ("the" -> de, "from" -> from, "tonight" -> tonait, "but" -> bat)
+    letters=dict(a="AA", e="e", i="IY", o="o", u="AA", y="IY"),
+    # (from which amount, English sound, Spanish token). DH and V stay between vowels: they are the tokens the Spanish singers' soft d and b were written with.
+    con=[(.3, "R", "ɾ"), (.4, "TH", "T"), (.4, "DH", "D"), (.5, "Z", "S"), (.6, "V", "B"), (.7, "NG", "N"), (.8, "SH", "CH"), (.8, "ZH", "Y")]))
+
+
+def accent_rule(V, net=None):
+    """(rules, amount) when the voice asks for an accent that is made by rule: one the model has a table for and has not learned from labelled people."""
+    nm, _, k = V.get("accent", "").partition(":")
+    if nm not in ACCENT_RULES: return None, 0.
+    acc = getattr(net, "acc", None) if net is not None else None
+    if acc is not None and nm in ACCENTS and float(acc.weight[ACCENTS.index(nm)].abs().max()) > 0: return None, 0.  # learned from people: the learned input is used instead
+    return ACCENT_RULES[nm], float(k or 1)
+
+
+def accented(tl, syl, R, amount):
+    """The sound under each frame after the accent's rules: the timeline is laid out for the English sounds (lengths, notes, releases stay as they are), and
+    the tokens the acoustic model is told are swapped frame for frame. A vowel said as two (AY -> a i, ER -> e and the tap) gives the end of its last note to the second."""
+    import re
+    ph = tl["ph"].copy(); n = tl["n"]; fr = lambda t: int(np.clip(round((t + tl["lead"]) * FPS), 0, n)); seq = tl["seq"]; G = R["gate"]
+    spell = {}; k = 0  # the vowel letters of the word each syllable belongs to, for AH
+    for i, y in enumerate(syl):
+        w = re.sub(r"[^a-z/]", "", y.get("word", "").lower()); ns = w.count("/") + 1; k = k + 1 if i and syl[i - 1].get("word") == y.get("word") and k + 1 < ns else 0
+        g = re.findall(r"[aeiouy]+", w.replace("/", "")); g = g[:-1] if len(g) == ns + 1 and w.endswith("e") else g
+        spell[i] = R["letters"].get(g[k][0], "AA") if len(g) == ns else "AA"
+    isv = lambda q: 0 <= q < len(seq) and seq[q][2] in VOWS
+    first = set(); seen = set()  # the first sound of each word
+    for q, e in enumerate(seq):
+        i = e[3]
+        if i >= 0 and i not in seen:
+            seen.add(i)
+            if i == 0 or syl[i - 1].get("word") != syl[i].get("word") or syl[i].get("word", "").count("/") == 0: first.add(q)
+    for q, (a, z, p, i, m) in enumerate(seq):
+        A, Z = fr(a), fr(z)
+        if i < 0 or Z <= A: continue
+        if p in VOWS:
+            t = spell.get(i, "AA") if p == "AH" else (("e", R["tap"]) if amount >= G["tap"] else None) if p == "ER" else R["vow"].get(p)
+            if t is None or amount < G["vowels"]: continue
+            if isinstance(t, str): ph[A:Z] = PID[t]; continue
+            ph[A:Z] = PID[t[0]]
+            if q + 1 < len(seq) and seq[q + 1][3] == i and seq[q + 1][2] == p: continue  # more notes on this syllable follow: the second sound comes at the end of the last
+            g = min(7, int(.4 * (Z - A))) if t[1] == R["tap"] else min(int(round(.35 * (Z - A))), int(.13 * FPS))
+            if g >= 2: ph[Z - g:Z] = PID[t[1]]
+        else:
+            for th, src, dst in R["con"]:
+                if p != src or amount < th: continue
+                if src in ("DH", "V") and isv(q - 1) and isv(q + 1): continue
+                if src == "R" and q in first and amount >= G["trill"]: dst = R["trill"]
+                ph[A:Z] = PID[dst]
+    return ph
+
+
 def sounds(tl, V, ck):
     """The phoneme under each frame and its place in it, as this model was taught: one that learned releases apart (version 3) is given the release of every
     stop before a vowel and at every word ending (`ending=-1` leaves endings unreleased, `ending=1` also releases the ones people usually swallow)."""
+    base = tl.get("say", tl["ph"])
     if not ck.get("rel") or ck["net"].cfg.get("nph", NPH0) <= REL0: return tl["ph"], tl["pos"]
-    k = tl["relk"]; m = (k == 1) | (((k == 2) | (k == 3)) & (V["ending"] > -1)) | ((k == 4) & (V["ending"] >= 1)); ph = np.where(m, RELOF[tl["ph"]], tl["ph"]); pos = np.zeros_like(tl["pos"])
-    b = np.flatnonzero(np.diff(tl["idx"].astype("i4") * 2 + m, prepend=-1, append=-1))
+    k = tl["relk"]; m = (k == 1) | (((k == 2) | (k == 3)) & (V["ending"] > -1)) | ((k == 4) & (V["ending"] >= 1)); ph = np.where(m, RELOF[base], base); pos = np.zeros_like(tl["pos"])
+    b = np.flatnonzero(np.diff(tl["idx"].astype("i8") * 512 + ph, prepend=-1, append=-1))
     for a, z in zip(b[:-1], b[1:]): pos[a:z, 0] = (np.arange(z - a) + .5) / (z - a); pos[a:z, 1] = math.log(z - a) / 4
     return ph, pos
 
@@ -1435,6 +1495,7 @@ def _accent(V, net):
     nm, _, k = V.get("accent", "").partition(":")
     if not nm or not getattr(net, "acc", None): return None
     if nm not in ACCENTS: raise ValueError(f"an accent is one of: {', '.join(ACCENTS[1:])}, with an optional amount as in london:0.7 (not '{V['accent']}')")
+    if float(net.acc.weight[ACCENTS.index(nm)].abs().max()) == 0 and nm in ACCENT_RULES: return None  # not learned from people yet: made by rule (accented)
     if float(net.acc.weight[ACCENTS.index(nm)].abs().max()) == 0: raise ValueError(f"this model has not heard the accent '{nm}' yet: no clip labelled with it has been trained on (accents are learned from people who sing or talk that way)")
     return (float(k or 1) * net.acc.weight[ACCENTS.index(nm)])[None]
 
@@ -1492,8 +1553,12 @@ def perform(syl, V, seed=1, lead=.45, stage="net", f0=None):
     tech = np.maximum(tech, tl["wtech"])
     e, _ = spkvec(net, ck, V["mix"], V["ref"]); g = anchored(tl, int(seed) + 7919, NMEL) * V["temp"]; T = lambda a: torch.as_tensor(a, device=DEV)[None]
     if V.get("apart"): e = e + float(V["apart"]) * (e - avgvoice(net, ck))  # further from the average voice: what makes this singer this singer, more of it
+    R_, amt = accent_rule(V, net)
+    if R_ and ck.get("rel") and net.cfg.get("nph", NPH0) > NPH0: tl["say"] = accented(tl, syl, R_, amt)
+    if V.get("lang") and V["lang"] not in LANGS: raise ValueError(f"a language is one of: {', '.join(LANGS[:-1])} (not '{V['lang']}')")
+    lang_ = torch.tensor([LANGS.index(V["lang"])], device=DEV) if V.get("lang") and net.cfg.get("dom") else None
     ph_, pos_ = sounds(tl, V, ck)
-    mel = net.sing(T(ph_), T(hz), e, T(tech), T(controls(tl, V, live, ph_ if ck.get("rel") else None)), T(pos_), None, _style(V, net), torch.tensor([V["size"] / 12], device=DEV) if net.cfg.get("shift") else None, None, _accent(V, net), _room(V, net), steps=int(V["steps"]), start=1 - float(os.environ.get("OWN_DEPTH", V["depth"])), gen=g, aux_only=float(os.environ.get("OWN_DEPTH", V["depth"])) <= 0, g=float(os.environ.get("OWN_SHARP", V["sharp"])), gv=float(V["likeness"]))[0].cpu().numpy()
+    mel = net.sing(T(ph_), T(hz), e, T(tech), T(controls(tl, V, live, ph_ if ck.get("rel") else None)), T(pos_), lang_, _style(V, net), torch.tensor([V["size"] / 12], device=DEV) if net.cfg.get("shift") else None, None, _accent(V, net), _room(V, net), steps=int(V["steps"]), start=1 - float(os.environ.get("OWN_DEPTH", V["depth"])), gen=g, aux_only=float(os.environ.get("OWN_DEPTH", V["depth"])) <= 0, g=float(os.environ.get("OWN_SHARP", V["sharp"])), gv=float(V["likeness"]))[0].cpu().numpy()
     return vocode(mel, hz), tl["lead"]
 
 

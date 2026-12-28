@@ -134,9 +134,9 @@ def guard(name="experiment", start=35., floor=30., room=1.8):
 
 def _guard(name, start, floor, room):
     """For experiments and side jobs (tests, comparisons, training the aligner, the speech sets): one at a time, started only while 35% of memory is
-    free and there is room in the budget, and ended by itself when less than 30% is free or the budget is passed for a minute. An experiment runs in
-    the first-look job's place: together they do not fit beside the library run (measured 12-28 03:40: 12.4 GB), and the first look is an hour ahead
-    of the separator. It is asked to step aside only while 40 tracks or more are waiting, and comes back when the experiment ends."""
+    free and there is room in the budget, and ended by itself when less than 30% is free or the budget is passed for a minute. When it does not fit
+    beside the library run, the first-look job steps aside for it (it is an hour ahead of the separator; asked only while 40 tracks or more are
+    waiting) and comes back when the experiment ends."""
     import fcntl, threading, atexit
     f = open(f"{REC}/corpus-experiment.lock", "w")
     try: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -155,8 +155,8 @@ def _guard(name, start, floor, room):
         if not os.path.exists(f"{REC}/STOP-rank"): open(f"{REC}/STOP-rank", "w").close(); log(f"{name}: the first-look job is asked to step aside while this runs ({waiting} tracks are waiting, so nothing is held up)")
         return False
     atexit.register(back); t = time.time(); k = 0
-    while not aside() and time.time() - t < 300: time.sleep(3)
-    while free_memory() < start or total() + room > BUDGET or _alive("corpus-rank.lock"):
+    while total() + room > BUDGET and not aside() and time.time() - t < 300: time.sleep(3)   # the first look steps aside only when the two do not fit together
+    while free_memory() < start or total() + room > BUDGET:
         if k % 6 == 0: log(f"{name}: waiting, {free_memory():.0f}% of memory is free ({start:.0f}% is wanted), this job's processes hold {total():.1f} GB of {BUDGET:.0f}" + (", the first look is still needed (fewer than 40 tracks wait)" if _alive("corpus-rank.lock") else ""))
         k += 1; time.sleep(20); aside()
     def watch():
@@ -1293,6 +1293,7 @@ def grade(m, al=None, wp=None, lang="en", prod=None):
     if al is None: drop.append("words could not be placed")
     elif al is not False:
         if al.get("unknown"): drop.append("a word the dictionary does not have")
+        if al.get("guessed"): why.append("a word's sounds were guessed from its spelling")
         if al.get("match") is not None:  # how much better the words fit than nonsense of the same shape: does not depend on how bold the aligner's numbers are
             lo, hi = (g["match_wet2"], g["match_dry2"]) if al.get("both") else (g["match_wet"], g["match_dry"])
             if al["match"] < lo: drop.append("sounds do not match the words")
@@ -1427,6 +1428,7 @@ def label_clip(c, y, ctx):
     st = align.state(); mine_ = align.with_speech() == bool(st.get("with_speech"))   # the bar was passed by the aligner as adopted: a job still listening the older way cannot claim it
     c.update(ph=ph, ph_durs=durs, notes=notes, words=widx, sure=al["sure"], syllables=syl, labels="done", labels_by=align.labels_by(), labels_pass="all" if mine_ and st.get("passed") else "clean" if mine_ and st.get("passed_clean") else None)
     c["labels_ok"] = labels_ok(c)
+    if al.get("guessed"): c["guessed"] = al["guessed"]
     if ctx.get("bpm") and ctx.get("t0") is not None:
         per = 60 / ctx["bpm"]; at = c["at"]
         c.update(bpm=ctx["bpm"], beat0=round((ctx["t0"] - at) % per, 4), first_bar=round((ctx["t0"] - at) % (4 * per), 4), key=ctx.get("key"), key_sure=ctx.get("key_sure"),
@@ -1487,7 +1489,7 @@ def regrade(src="library"):
     for js in sorted(glob.glob(f"{H}/{src}/*/c[0-9]*.json")):
         c = jload(js)
         if not c: continue
-        al = dict(sure=c.get("sure", 0), match=c.get("match"), unknown=[], both="speech recogniser" in str(c.get("labels_by"))) if c.get("labels") == "done" else False; old = c.get("tier"); c["tier"], c["why"] = grade(c["checks"], al, c["words_sure"], c["lang"], c.get("prod"))
+        al = dict(sure=c.get("sure", 0), match=c.get("match"), unknown=[], guessed=c.get("guessed"), both="speech recogniser" in str(c.get("labels_by"))) if c.get("labels") == "done" else False; old = c.get("tier"); c["tier"], c["why"] = grade(c["checks"], al, c["words_sure"], c["lang"], c.get("prod"))
         if c["tier"] != old: moved[(old, c["tier"])] = moved.get((old, c["tier"]), 0) + c["seconds"]; jsave(js, c)
         n += 1
     for (a, b), sec in sorted(moved.items(), key=lambda q: -q[1]): log(f"  {sec / 60:5.1f} min moved from {a or 'dropped'} to {b or 'dropped'}")
@@ -1842,7 +1844,7 @@ def export(src="library", confirmed=None):
 SPOKEN = f"{H}/spoken"; SPOKEN_REC = f"{REC}/corpus-spoken.jsonl"
 SLOT = {"Nigerian English": "westafrican", "Southern English (England)": "london", "Spanish first language, speaking English": "spanish"}
 VOICED = set("IY IH EH AE AA AO UH UW AH ER EY AY OW AW OY M N NG L R W Y B D G V DH Z ZH JH".split())
-SPOKEN_MATCH = float(os.environ.get("CORPUS_SPOKEN_MATCH", "2.0"))   # the least fit of sounds to words for a spoken clip to be handed over (see `spoken status`)
+SPOKEN_MATCH = float(os.environ.get("CORPUS_SPOKEN_MATCH", "3.0"))   # the least fit of sounds to words for a spoken clip to be handed over (see `spoken status`)
 
 
 def _speech_text():
@@ -1852,6 +1854,11 @@ def _speech_text():
         for l in open(f, encoding="utf-8", errors="replace"):
             q = l.rstrip("\n").split("\t") if f.endswith(".tsv") else [x.strip() for x in l.rstrip("\n").split(",", 2)][1:]
             if len(q) >= 2 and q[1].strip(): T[q[0].strip()] = q[1].strip()
+    # L2-ARCTIC: one small text file per sentence (SPEAKER/transcript/arctic_a0001.txt in the set; kept by the collector as SPEAKER_transcript_arctic_a0001.txt
+    # or in a transcript folder). Every speaker reads the same sentences, so one speaker's text serves all.
+    for f in glob.glob(f"{ROOT}/TEMPORARY/web/speech/*/*transcript*arctic_*.txt") + glob.glob(f"{ROOT}/TEMPORARY/web/speech/*/transcript/arctic_*.txt"):
+        m = re.search(r"(arctic_[ab]\d+)\.txt$", f); t = open(f, encoding="utf-8", errors="replace").read().strip()
+        if m and t: T.setdefault(m.group(1), t)
     return T
 
 
@@ -1880,12 +1887,14 @@ def spoken(limit=None, only=None):
     if os.path.exists(SPOKEN_REC):
         for l in open(SPOKEN_REC):
             q = json.loads(l); done.update(q["files"]); nums[q["singer"]] = max(nums.get(q["singer"], -1), int(q["clip"].rsplit("-", 1)[1]))
-    T = _speech_text(); by = {}
+    T = _speech_text(); by = {}; notext = 0
     for name in sorted(Q):
         r = Q[name]; p = r["path"] if os.path.isabs(r["path"]) else f"{ROOT}/{r['path']}"; st = name.rsplit(".", 1)[0]
         if name in done or not os.path.exists(p) or (only and only not in p): continue
-        code = st.split("_")[0] if "arctic" in st else "".join(st.split("_")[:2]); by.setdefault(code, []).append((name, p, r, T.get(st)))
-    log(f"speech sets: {sum(len(v) for v in by.values())} sentences of {len(by)} people to do ({len(done)} done before)")
+        m = re.search(r"arctic_[ab]\d+", st); text = T.get(st) or (T.get(m.group(0)) if m else None)
+        if not text and os.environ.get("CORPUS_SPOKEN_HEAR") != "1": notext += 1; continue   # a set that came without its text waits for it: speech-to-text mishears accents (two of the first four sentences)
+        code = st.split("_")[0] if "arctic" in st else "".join(st.split("_")[:2]); by.setdefault(code, []).append((name, p, r, text))
+    log(f"speech sets: {sum(len(v) for v in by.values())} sentences of {len(by)} people to do ({len(done)} done before)" + (f"; {notext} sentences wait for their text (L2-ARCTIC came as sound only)" if notext else ""))
     while by and not os.path.exists(STOP) and not (limit and n >= limit):
         for code in sorted(by):
             if os.path.exists(STOP) or (limit and n >= limit): break
@@ -1926,6 +1935,7 @@ def spoken(limit=None, only=None):
                          text=" ".join(w for w, _, _ in words), sure=al["sure"], match=al.get("match"), heard=al["heard"], labels_by=align.labels_by(speech=True), labels_ok=align.ok_for(True), words_by=heard_by,
                          accent_said=r.get("accent"), set=r.get("dataset"), room=room, joined=len(grp), made=time.strftime("%Y-%m-%d %H:%M"))
                 if SLOT.get(r.get("accent")): c["accent"] = SLOT[r["accent"]]
+                if al.get("guessed"): c["guessed"] = al["guessed"]
                 if r.get("sex") in ("female", "male"): c["sex"] = "woman" if r["sex"] == "female" else "man"; c["sex_from"] = "source"
                 if wsure: c["words_sure"] = round(float(np.mean(wsure)), 3)
                 if other and n % 6 == 0:   # the yardstick for the fit: another sentence's words on this sound
@@ -1967,7 +1977,7 @@ def spoken_export():
         if not c or c.get("exported") or not os.path.exists(wav): continue
         if (c.get("match") or 0) < SPOKEN_MATCH: low += 1; continue
         o = f"{dst}/{c['singer']}/{c['id']}"; os.makedirs(os.path.dirname(o), exist_ok=True)
-        j = {k: c[k] for k in ("ph", "ph_durs", "words", "source", "tier", "lang", "accent", "accent_said", "sex", "sex_from", "labels_by", "labels_ok", "words_by", "sure", "match", "room", "set", "text") if c.get(k) is not None}; j["clip"] = c["id"]
+        j = {k: c[k] for k in ("ph", "ph_durs", "words", "source", "tier", "lang", "accent", "accent_said", "sex", "sex_from", "labels_by", "labels_ok", "words_by", "sure", "match", "room", "set", "text", "guessed") if c.get(k) is not None}; j["clip"] = c["id"]
         subprocess.run(["cp", wav, o + ".wav"], check=True); jsave(o + ".json", j); c["exported"] = c["singer"]; jsave(js, c); n += 1; sec += c["seconds"]
         k = (c.get("accent", c.get("accent_said")), c.get("sex", "not stated")); G[k] = G.get(k, 0) + c["seconds"]
     if n:

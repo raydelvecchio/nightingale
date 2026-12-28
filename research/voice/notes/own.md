@@ -1,6 +1,6 @@
 # The studio's own singing model (`tools/own.py`, `models/own/`)
 
-Status file for the "own model" approach. A fresh agent can continue from this file alone. Last update: 2026-12-28 03:33. Every data and training action is also one line in `research/voice/LOG.md` (training itself appends there); where the data came from is in `research/voice/DATA.md` and `data-record/`.
+Status file for the "own model" approach. A fresh agent can continue from this file alone. Last update: 2026-12-28 03:54. Every data and training action is also one line in `research/voice/LOG.md` (training itself appends there); where the data came from is in `research/voice/DATA.md` and `data-record/`.
 
 ## What it is and why
 
@@ -123,7 +123,7 @@ What prep makes of each recording (`own.py prep`, run by `models/own/src/loop.sh
 
 **What does hold: the speaker embedding alone.** The same copy asked for three of those singers with no slot in the voice table, only the average speaker embedding of their clips (`emb:SINGER` in `room_test.py`; a render does this with `ref=`): from their wet clips words 84%, 0.50 like the true singer, ring -39.6 dB; from their dry clips words 97%, 0.50; learned dry in the main run the same three were 92% and 0.53. So a singer the model never trained on, given by the embedding of a few wet clips, sings dry and keeps the words. On eight real house singers (main run at 23,000, which has never seen them; `room-house-emb*.log`): **words 90%** (80 to 100), ring -46.7 dB, between phrases -49.1 dB; but likeness to the singer's own clips is weak where measured (0.31 and 0.40 for two women, both first taken for the Russian alto): the embedding gives a clean voice of the right kind, not yet that singer. (A wet clip's embedding against a dry render also loses some likeness by itself.)
 
-**The tone shelf** (in the main run since 02:48, an experiment against the embedding-only voice). House clips are tone-only lessons when they are wet or their labels are unsure (`labels_ok: false`, every clip so far): they sit on the acoustic shelf `tone` (12% of a batch); a line from it sends its gradient to that singer's row of the voice table and to nothing else (a second pass in `train()`; checked: after four steps only those rows had moved), counts only where a pitch is sung and the voice stands clear of the leftover band, and is always told its room. Every house singer gets a row, starting at zero, so the slot voice starts as the embedding-only voice and can only move toward the singer's tone. Such clips stay out of the consonant-length and release statistics. A house clip whose sidecar is gone (withdrawn or re-cut by the data work) is not a lesson at all. To be judged at 28,000 and after: `room_test.py NAME H-...=H-...,emb:H-...=H-...` (slot voice against embedding-only: words, and likeness to the singer's clips). It is dropped if the slot voice is worse.
+**The tone shelf** (in the main run from 02:48 to 03:06, then switched off: `OWN_TONE`, default 0. Its second pass changed the batch's shapes every step, which made the main run hold 6.4 GB instead of 3.9 and run at 1.0 to 1.65 s a step. It can come back with fixed shapes; until then house singers are reached by reference, see below). House clips are tone-only lessons when they are wet or their labels are unsure (`labels_ok: false`, every clip so far): they sit on the acoustic shelf `tone` (12% of a batch); a line from it sends its gradient to that singer's row of the voice table and to nothing else (a second pass in `train()`; checked: after four steps only those rows had moved), counts only where a pitch is sung and the voice stands clear of the leftover band, and is always told its room. Every house singer gets a row, starting at zero, so the slot voice starts as the embedding-only voice and can only move toward the singer's tone. Such clips stay out of the consonant-length and release statistics. A house clip whose sidecar is gone (withdrawn or re-cut by the data work) is not a lesson at all. To be judged at 28,000 and after: `room_test.py NAME H-...=H-...,emb:H-...=H-...` (slot voice against embedding-only: words, and likeness to the singer's clips). It is dropped if the slot voice is worse.
 
 Mistake to know about: the first restart with this code (02:43) ran 100 steps with 267 analysed house clips whose sidecars were gone counted as wet clips with good labels (17% of each batch as full lessons). It was stopped, nothing of it was kept (the run restarted from the same 26,000 save), and the rule above was added.
 
@@ -236,6 +236,8 @@ Which it is:
 
 **Truer source, asked for**: teacher lines written in the records' rhythm with runs of sixteenths (the coordinator offered; yes). They enter under the teacher cap.
 
+**Short notes land on their pitch** (03:05, in `sing_pitch`): a note under 18 frames is centred on its vowel's median, the whole note moved together. On the sixteenth lines the written pitch was 14 cents off on average before and 5 after; notes within 50 cents went from 87% to 100%. First baselines with the pair in use: dense lines 26% of the words, light lines 54%.
+
 **How it is judged**: every snapshot line in the log now carries "lines of sixteenths: words X% dense, Y% light" (first alto, two seeds) beside the standard words; `short_test.py` gives pitch per note length.
 
 ## New words
@@ -292,7 +294,7 @@ The voice input itself is not the problem: a learned singer's vector is as long 
 1. **Deeper renders** for version 3 saves. The pinned pair carries its own render defaults (`own.py use acoustic=NAME pitch=NAME depth=.7`; a checkpoint named outright with `OWN_ACOUSTIC` sings with the plain defaults). The value is chosen from the queued three-seed measurements (words, shake).
 2. **The voice in every block of the flow decoder** (`film` in the model's shape; a scale and a shift per block from the voice vector, starting at "no change"): in the main run since 27,000.
 3. **The `likeness` dial** (1 = off). On 12% of training lines the voice alone is left out (`vdrop`); a render can then be pushed from the no-voice answer toward the voiced one, in the flow and in the smooth picture it starts from. In voice models that copy a speaker from an embedding this is the strongest dial for likeness, and it is one the listener could turn. In training since 27,000; it means nothing before a few thousand steps and is not measured yet.
-4. **The flow's practice** spread over more of its path (`OWN_FLOWT=.4`, was 0.7 of lines on the last half only), from the 28,000 save, because renders at depth 0.7 to 1 start where it had practised least.
+4. **The flow's practice** spread almost evenly over its path (`OWN_FLOWT=.2`: 20% of lines practise only the last half, was 70%), from the 28,000 save, because renders at depth 0.7 to 1 start where it had practised least.
 5. Not done: a term that punishes the average in the smooth picture (adversarial or feature matching). If depth 1 holds up, the smooth picture matters less.
 
 ### The cast (for the retest: the same lines in clearly different real singers)
@@ -318,6 +320,36 @@ The person: "different accents too for each of them, representing different genr
 - **What the clips need** (data agents): phoneme timings in the data contract from `tools/align.py`, with `accent`, `sex`, `lang` and `source` in the sidecar. An aligner that recognises the phones actually said is preferred over one that forces the dictionary's American pronunciation: otherwise the accent is labelled away and the model is taught that a London vowel is an American one sung strangely.
 - **The held-out test** to run once spoken clips are trained in: sing the hook with a voice known from speech only (`--voice SPEAKER`), three seeds: words heard, the take's speaker similarity to the speaker's speech beside the same figure for sung-trained voices, and the evaluation agent's numbers; and by ear at the accents round. Not run yet: nothing to test.
 - **Named voices tied to genres** (planned, none exists): singer + accent + style, for example `latina` = a Spanish-accented woman (the Spanish soprano's throat, `accent=spanish`, `style=house`) for Latin house; `london` = a London man from the speech sets (`accent=london`, `style=house`) for garage and grime. They go into `BUILTIN` and into this file when the accents round has passed the listener's ears.
+
+### An accent by rule, until one is learned (`accent=spanish`, built and measured 12-28 03:30 to 03:52)
+
+The coordinator's idea, judged worth a test and kept: a Spanish accent in English is, to a first order, English words said through the Spanish sound inventory, and the model has sung 4.4 hours of the Spanish soprano and bass through Spanish sound tokens. `accent=spanish[:amount]` rewrites the sounds of an English line into the tokens those singers taught (`ACCENT_RULES`, `accented()`): every sound is one a Spanish singer really sang; only the choice of sounds is by rule, and no sound is bent. The timeline (lengths, notes, releases) is laid out for the English sounds and the tokens are swapped frame for frame; a vowel said as two gives the end of its last note to the second.
+
+| from amount | rule |
+| --- | --- |
+| 0.15 | the five vowels: IY, IH to i; EH to e; EY to e with a short i; AE, AA to a; AO, OW to o; UH, UW to u; AY, AW, OY as two Spanish vowels; AH as the word is spelled ("the" de, "from" from, "tonight" tonait, "but" bat) |
+| 0.3 | R to the tapped r; ER to e and the tap |
+| 0.4 | TH to t; DH to d (kept between vowels, where it is the token the Spanish singers' soft d was written with) |
+| 0.5 | Z to s |
+| 0.6 | V to b (kept between vowels: the soft b) |
+| 0.7 | NG to n |
+| 0.8 | SH to ch; ZH to y |
+| 0.9 | the trilled r at a word's start |
+
+Not done: the short e before s plus a consonant, softened word-final stops. P, T, K keep their tokens (the Spanish singers' were written with the same ones).
+
+Measured before anyone heard it (`models/own/src/accent_test.py`; save at 25,000, depth 1, guidance 2; Spanish soprano and bass; the listener's sentence and the hook; three seeds; the recogniser told the words are English):
+
+| setting | words | the sentence | the hook | like its own singer |
+| --- | --- | --- | --- | --- |
+| plain | 89% | 88% | 90% | 0.73 |
+| `accent=spanish:.6` | 85% | 92% | 78% | 0.74 |
+| `accent=spanish:1` | 82% | 85% | 78% | 0.74 |
+| `lang=es` alone | 82% | 88% | 76% | 0.76 |
+| `accent=spanish:.6 lang=es` | 73% | 85% | 62% | 0.77 |
+| `accent=spanish:1 lang=es` | 67% | 73% | 62% | 0.77 |
+
+It passes (over 70%, likeness kept) with the English language input, which is what the key uses. Telling the model the line is Spanish as well (`lang=es`, a separate key) makes the singer a little more themselves and costs words. At amount 1 "shake" is heard as "take". **What it is and is not:** a Spanish singer, English words, Spanish pronunciation by rule; not learned from accented singing. When clips labelled `accent: "spanish"` have been trained on, the learned input takes over (`accent_rule()` steps aside). Best on ES-Soprano-1 and ES-Bass-1, whose sounds these are; on other singers the Spanish tokens were never heard in that throat. The same route is open for the Italian, French, German, Korean, Japanese, Mandarin and Russian singers (a table each); London, Caribbean and West African accents have no such shortcut.
 
 ## Data contract (for the data agents: how a new clip becomes training data)
 
@@ -423,7 +455,8 @@ Every key can be set for a whole render without touching the score: `python tool
 | `energy`, `breath`, `tension` | -2..2, tension -1.5..1.5 (0) | expression, in that singer's standard deviations; held inside the usable range below |
 | `room` | 0..1 (0) | version 3 with the room input: 0 a dry studio, 1 a typical house record's reverb (measured: adds 3 to 13 dB of ring); leave at 0 |
 | `style` | studio, house, house:1.5 ... (studio) | which world it is sung in (nothing but studio is learned yet) |
-| `accent` | american, southern, london, caribbean, westafrican, spanish, native, with an amount as in `london:0.7` | version 3: how the words are pronounced. An accent no clip was labelled with is refused with a clear message; today none is learned |
+| `accent` | american, southern, london, caribbean, westafrican, spanish, native, with an amount as in `london:0.7` | version 3: how the words are pronounced. None is learned from people yet. `spanish` is made by rule meanwhile (see "An accent by rule"; usable 0.3 to 1, measured at 0.6 and 1); any other accent no clip was labelled with is refused with a clear message |
+| `lang` | en, es, it, de, fr, zh, ja, ko, ru (en) | version 3: the language the model is told the line is in. English words told as Spanish cost words (82% against 89%) |
 | `tech` | names joined by + | mix falsetto breathy pharyngeal vibrato glissando (belt fry straight trill once VocalSet is in) |
 | `mix` | SINGER:W,... | singer blend; `--voice NAME` picks a named voice instead |
 | `ref` | a path, or a name in `cast/` | v3: the voice on a recording (sung or spoken); `--voice cast/NAME/ref.wav` works too. On v2 it takes the three most similar singers it knows |
