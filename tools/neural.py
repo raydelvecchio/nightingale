@@ -98,10 +98,11 @@ import numpy as np, soundfile as sf
 from scipy.ndimage import gaussian_filter1d, median_filter
 from scipy.signal import butter, sosfilt, resample_poly
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from phones import VOW, say, syllables
+from phones import VOW, LANG, say, syllables, spell, about, tongue
 from vocal import phrase, degree, midi, match, TAKE, BODY, BODIES
 
 SR = 44100
+KEPT = dict(stop=.081, voiced=.058, fric=.104, glide=.093)  # the same, by kind of consonant, for a language other than English (phones.LANG's `kind`)
 REAL = {**dict.fromkeys("P T K CH".split(), .081), **dict.fromkeys("B D G JH".split(), .058), **dict.fromkeys("S SH F TH HH Z ZH V DH".split(), .104), **dict.fromkeys("M N NG L R W Y".split(), .093)}  # seconds a real singer keeps each consonant beside a vowel under 90 ms (measured on the own model's singers, research/voice/LOG.md 12-28 02:41)
 CTL = dict(gender=0., breath=0., tension=0., energy=0., voicing=0., speed=1., keep=.5, expr=1., tune=1., vib=1., air=1., steps=0, depth=0., key=0., cfg=0., push=0., tight=0., draft=0., life=1., rate=5.4, near=0., pitch="model", body="")
 # which voice sings each of vocal.py's bodies, and what of the body's character is passed on. Filled from what is installed: see cast().
@@ -214,6 +215,26 @@ class Bank:
             else: return out
         return out
 
+    def speaks(self, lang):
+        """The bank's own dictionary for a language other than English (dsdict-LANG.yaml), or None. That file is what says the voice was made to sing the language."""
+        return next((f for f in (*([f"{self.sub['dsdur']['_dir']}/dsdict-{lang}.yaml"] if self.sub.get("dsdur") else []), f"{self.path}/dsdict-{lang}.yaml") if os.path.exists(f)), None)
+
+    def sounds(self, cfg, lang):
+        """A language's sound -> this bank's name for it, for one model. English: `english`. Any other language of phones.LANG: through the bank's own dictionary for it, whose `replacements`
+        rename the usual names of that language's sounds to the sounds this voice recorded for it (tiger sings the Spanish e as `ee`, the tapped r as `rs`); a sound the dictionary leaves alone
+        is looked for as LANG/name and under its own name, then under the other names phones.LANG lists for it."""
+        if lang == "en": return self.english(cfg)
+        k = (cfg["_dir"], lang)
+        if k not in self.maps:
+            ph, _ = self.tokens(cfg); L = tongue(lang); f = self.speaks(lang); out = {}
+            if not f: raise ValueError(f"{self.name} has no {L['name']} sounds: it would sing {L['name']} words with an English mouth, so it does not sing them. Voices that have them: {', '.join(speakers(lang)) or 'none installed'}")
+            swap = {str(r.get("from")): str(r.get("to")) for r in (yaml.safe_load(open(f, encoding="utf-8", errors="replace")) or {}).get("replacements") or [] if isinstance(r, dict)}
+            for a in [*L["vowels"], *L["kind"]]:
+                out[a] = next((x for c in (a, *L["alt"].get(a, ())) for x in (swap.get(c), f"{lang}/{c}", c) if x and x in ph), None)
+                if out[a] is None: raise ValueError(f"{self.name} has no {L['name']} sound for '{a}' in {os.path.basename(cfg['_dir'])}. Voices that have every one: {', '.join(v for v in speakers(lang) if v != self.name) or 'none installed'}")
+            self.maps[k] = out
+        return self.maps[k]
+
     def embed(self, cfg, mix, n):
         """The singer's colour for n frames: one of the bank's voices or a blend."""
         sp = cfg.get("speakers")
@@ -238,6 +259,24 @@ def bank(name):
         if name not in b: raise ValueError(f"no voice '{name}'. Voices: {', '.join(b) or 'none installed in models/svs/voices'}" + (f". These are fetched when asked for: {', '.join(k for k in KNOWN if k not in b)}" if set(KNOWN) - set(b) else ""))
         _banks[name] = Bank(name, b[name])
     return _banks[name]
+
+
+def speakers(lang):
+    """The installed voices that have their own sounds for a language: a dictionary for it, and every sound of the language in every one of their models."""
+    out = []
+    for nm in banks():
+        try:
+            b = bank(nm)
+            if lang != "en" and not b.speaks(lang): continue
+            for cfg in (b.cfg, *(c for c in b.sub.values() if c)): b.sounds(cfg, lang)
+            out.append(nm)
+        except (ValueError, OSError, KeyError): pass
+    return out
+
+
+def tongue_of(syl):
+    """The language a phrase is in: phrase() writes it on every syllable of a line that is not English."""
+    return next((y["lang"] for y in syl if y.get("lang")), "en")
 
 
 def voice(spec):
@@ -265,8 +304,8 @@ def frames(t, hop): return int(round(t / hop))
 
 
 def val(k, v):
-    """A control's value as it is written in a score or a command: a number, but for the names of `pitch` and `body` and the one named setting of `tune`."""
-    return v if k in ("pitch", "body") or (k, v) == ("tune", "vowel") else float(v)
+    """A control's value as it is written in a score or a command: a number, but for the names of `pitch` and `body`, the one named setting of `tune`, and a line's language."""
+    return v if k in ("pitch", "body", "lang") or (k, v) == ("tune", "vowel") else float(v)
 
 
 # tools/steer.py and tools/ear.py take `arrives` from this file's TEXT (loading the singer to borrow it costs seconds on every render): keep it free-standing, using nothing but numpy as np
@@ -311,7 +350,7 @@ def fresh(spec):
 def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
     """One singer, one phrase (the syllables phrase() returns). Returns audio that starts `lead` seconds before the first beat, so the breath and first consonant fit, and the lead."""
     if reference(spec): return croon(syl, reference(spec), seed, lead, tail, **ctl)
-    C = settle(dict(CTL, **ctl)); b, mix = voice(spec); b.seed = int(seed); hop = b.hop; A = b.cfg; shift = float(C["key"])
+    C = settle(dict(CTL, **ctl)); b, mix = voice(spec); b.seed = int(seed); hop = b.hop; A = b.cfg; shift = float(C["key"]); lang = tongue_of(syl); K = about(lang)
     if C["draft"] and not C["steps"]: C["steps"] = 6  # a first listen: the three diffusion models take 6 steps instead of 20
     # ---- the sounds, in groups that each start on a vowel: the consonants that follow belong to it, up to the next vowel. The first group is silence (and a breath) and the first consonants.
     G = []; t0 = -lead; pre = ["SP"]
@@ -321,16 +360,16 @@ def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
             G.append(dict(ph=["SP", *(["AP"] if C["air"] and y["t"] - t0 > .45 else []), *y["on"]], a=t0, m=y["notes"][0][0], rest=1)); G[-1]["own"] = [None] * (len(G[-1]["ph"]) - len(y["on"])) + [i] * len(y["on"])
         else: G.append(dict(ph=[syl[i - 1]["v"], *syl[i - 1]["co"], *y["on"]], a=syl[i - 1]["t"], m=syl[i - 1]["notes"][0][0], own=[i - 1] * (1 + len(syl[i - 1]["co"])) + [i] * len(y["on"])))
     y = syl[-1]; end = y["t"] + y["d"]; G.append(dict(ph=[y["v"], *y["co"]], a=y["t"], m=y["notes"][0][0], own=[len(syl) - 1] * (1 + len(y["co"])))); G.append(dict(ph=["SP"], a=end, m=y["notes"][-1][0], rest=1, own=[None]))
-    for g, v in zip([g for g in G if not g.get("rest")], weak(syl)):
+    for g, v in zip([g for g in G if not g.get("rest")], weak(syl) if lang == "en" else []):  # the small 'uh' is an English sound
         if v: g["ph"][0] = "AX"
     edge = [frames(g["a"] + lead, hop) for g in G] + [frames(end + tail + lead, hop)]
     for k in range(1, len(edge)): edge[k] = max(edge[k], edge[k - 1] + len(G[k - 1]["ph"]))  # every sound gets at least a frame
     wdur = np.diff(edge); N = int(edge[-1]); names = [p for g in G for p in g["ph"]]; wdiv = [len(g["ph"]) for g in G]
 
     def tok(cfg):
-        ph, lg = b.tokens(cfg); en = b.english(cfg); nm = [p if p in ("SP", "AP") else ("en/ax" if p == "AX" and "en/ax" in ph else "ax" if p == "AX" and "ax" in ph else en["AH" if p == "AX" else p]) for p in names]
+        ph, lg = b.tokens(cfg); en = b.sounds(cfg, lang); nm = [p if p in ("SP", "AP") else ("en/ax" if p == "AX" and "en/ax" in ph else "ax" if p == "AX" and "ax" in ph else en["AH" if p == "AX" else p]) for p in names]
         if "AP" not in ph: nm = ["SP" if p == "AP" else p for p in nm]
-        return dict(tokens=[[ph[p] for p in nm]], languages=[[0 if p in ("SP", "AP") else lg.get("en", 0) for p in nm]])
+        return dict(tokens=[[ph[p] for p in nm]], languages=[[0 if p in ("SP", "AP") else lg.get(lang, 0) for p in nm]])  # a voice trained on several languages is told which one each sound belongs to
 
     # ---- how long each sound lasts: the model's own sense of it, fitted so every vowel starts exactly on its note
     D = b.sub["dsdur"]
@@ -340,13 +379,13 @@ def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
         f.update(e, ph_midi=pm, spk_embed=b.embed(D, mix, len(names))); pred = np.maximum(b.run(D, "dur", f)["ph_dur_pred"][0], .5)
     else: pred = np.concatenate([[max(1., w - 6. * (n - 1))] + [6.] * (n - 1) for w, n in zip(wdur, wdiv)])
     if C["speed"] != 1:  # consonants take less or more of the time; vowels and silences absorb the difference
-        pred = np.array([d if p in VOW or p in ("SP", "AP") else d / C["speed"] for p, d in zip(names, pred)])
+        pred = np.array([d if p in K["vowels"] or p in ("SP", "AP") else d / C["speed"] for p, d in zip(names, pred)])
     dur = []; i = 0
     for g, w, n in zip(G, wdur, wdiv):
         p = pred[i:i + n].copy(); i += n
         if n > 1:  # the first sound of a group (its vowel or its silence) stretches; the consonants keep the length the model gave them unless there is no room
             if C["keep"] < .5 and g["ph"][0] not in ("SP", "AP") and w * hop < .26:  # the teacher's run clips (research/voice/tools/teach.py): on a short note each consonant takes up to the length real singers keep beside a short vowel, and the vowel gives way, down to `keep` of the note and never under 40 ms; two consonants share what is left in proportion
-                p[1:] = np.maximum(p[1:], np.array([REAL.get(x, 0.) for x in g["ph"][1:]]) / hop); room = w - max(1., C["keep"] * w, .04 / hop)
+                p[1:] = np.maximum(p[1:], np.array([REAL.get(x, 0.) if lang == "en" else KEPT.get(K["kind"].get(x), 0.) for x in g["ph"][1:]]) / hop); room = w - max(1., C["keep"] * w, .04 / hop)
             else: room = w - max(1., min(.5 * w, .13 / hop) if g["ph"][0] not in ("SP", "AP") else 1.)  # on a short note the vowel keeps half of it
             rest = p[1:].sum()
             if rest > room: p[1:] *= room / rest
@@ -400,7 +439,7 @@ def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
         if not g.get("rest"): isv[e_:e_ + dur[i]] = True  # a group that is sung starts with its vowel
         i += k
     for p_, d_ in zip(names, dur):
-        if p_ in ("M", "N", "NG", "L", "R", "W", "Y"): son[a:a + int(d_)] = True  # these carry the pitch as a vowel does: 'hold' arrives on its l
+        if p_ in K["carry"]: son[a:a + int(d_)] = True  # these carry the pitch as a vowel does: 'hold' arrives on its l
         a += int(d_)
     for _ in range(3 if C["near"] > 0 else 0):
         a = 0; base = np.zeros(N)
@@ -556,8 +595,8 @@ def starts(x, when, thr=6., soft=3.):
     from scipy.signal import stft
     h = 110; f, t, Z = stft(x, SR, nperseg=660, noverlap=660 - h, window="hann", padded=False, boundary=None); t = t  # a frame every 2.5 ms, 15 ms wide
     e = 10 * np.log10((np.abs(Z[(f >= 500) & (f <= 4000)]) ** 2).sum(0) + 1e-12); out = []
-    for T, d, *on in when:
-        th = soft if on and on[0] and on[0][-1] in ("L", "R", "W", "Y", "HH") else thr  # these are nearly vowels themselves: only the last few dB tell them apart
+    for T, d, *on in when:  # (time, length[, the consonants before the vowel[, their language]])
+        th = soft if on and on[0] and on[0][-1] in about(on[1] if len(on) > 1 else "en")["soft"] else thr  # these are nearly vowels themselves: only the last few dB tell them apart
         hold = e[(t > T + min(.05, .3 * d)) & (t < T + min(max(d * .9, .06), .25))]; k = np.flatnonzero((t > T - .16) & (t < T + .13))
         if len(hold) < 3 or len(k) < 8: out.append(np.nan); continue
         lvl = np.median(hold); w = e[k]; lo = int(np.argmin(w[:int(len(w) * .75)]))  # the quietest moment before the vowel
@@ -584,10 +623,10 @@ def moved(syl, off):
 def timed(syl, spec, seed, **c):
     """perform(), then listen: where did each vowel really start? With tight above 0 the phrase is sung again with what was heard taken out (twice at most), and the closest take is kept.
     Returns audio, lead and the ms each vowel is from where the score (plus push) put it."""
-    n = len(syl); push = float(c.get("push", 0)) / 1000; tight = float(c.get("tight", CTL["tight"])); off = np.full(n, push); goal = [(y["t"] + push, y["d"], y["on"]) for y in syl]
+    n = len(syl); push = float(c.get("push", 0)) / 1000; tight = float(c.get("tight", CTL["tight"])); off = np.full(n, push); goal = [(y["t"] + push, y["d"], y["on"], y.get("lang", "en")) for y in syl]
     fresh(spec)
     def take(o):
-        x, lead = perform(moved(syl, o) if np.any(o) else syl, spec, seed, **c); e = starts(x, [(t + lead, d, on) for t, d, on in goal]); e[np.abs(e) > .07] = np.nan; return x, lead, e, getattr(perform, "last", None)
+        x, lead = perform(moved(syl, o) if np.any(o) else syl, spec, seed, **c); e = starts(x, [(t + lead, d, on, lg) for t, d, on, lg in goal]); e[np.abs(e) > .07] = np.nan; return x, lead, e, getattr(perform, "last", None)
     def size(e): return np.sqrt(np.nanmean(e ** 2)) if np.isfinite(e).any() else 0.
     best = take(off)
     for _ in range(2 if tight > 0 else 0):
@@ -654,16 +693,16 @@ def timing(wav, score, sound=None, shift=0.):
         x, sr = sf.read(wav); x = x.mean(1) if x.ndim > 1 else x; x = resample_poly(x, SR, sr) if sr != SR else x
         if sound is None: sound = next((k for k in sorted(S, key=len, reverse=True) if os.path.basename(wav).startswith(k)), None)
     else: x = np.asarray(wav, float)
-    d = S[sound or next(iter(S))]; when = [(at + y["t"] + shift, y["d"], y["on"], y["word"]) for at, syl, _ in d["lines"] for y in syl]
-    e = starts(x, [w[:3] for w in when]) * 1000; e[np.abs(e) > 150] = np.nan; ok = np.isfinite(e)
+    d = S[sound or next(iter(S))]; when = [(at + y["t"] + shift, y["d"], y["on"], y["word"], y.get("lang", "en")) for at, syl, _ in d["lines"] for y in syl]
+    e = starts(x, [(*w[:3], w[4]) for w in when]) * 1000; e[np.abs(e) > 150] = np.nan; ok = np.isfinite(e)
     return dict(rows=[(w[3], round(w[0], 4), None if not o else round(float(v), 1)) for w, v, o in zip(when, e, ok)], mean=float(np.nanmean(e)) if ok.any() else None, spread=float(np.nanstd(e)) if ok.any() else None, measured=int(ok.sum()), of=len(e))
 
 
-def heard(x, sr=SR):
-    """The words a listener that never saw them makes out (speech-to-text, as vocal.py's, on few threads)."""
+def heard(x, sr=SR, lang="en"):
+    """The words a listener that never saw them makes out (speech-to-text, as vocal.py's, on few threads), listening for the language the line is in."""
     from faster_whisper import WhisperModel
     global _w; _w = globals().get("_w") or WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=THREADS)
-    s, _ = _w.transcribe(resample_poly(x, 160, 441).astype("f4") if sr == SR else x.astype("f4"), language="en", beam_size=5, condition_on_previous_text=False); return " ".join(t.text.strip() for t in s)
+    s, _ = _w.transcribe(resample_poly(x, 160, 441).astype("f4") if sr == SR else x.astype("f4"), language=lang, beam_size=5, condition_on_previous_text=False); return " ".join(t.text.strip() for t in s)
 
 
 def polish(x):
@@ -672,12 +711,16 @@ def polish(x):
 
 
 # ---------------------------------------------------------------- scores
-def read(path):
-    """A vocal.py score, plus what only this singer reads from its comments: `# neural BODY = VOICE key=value ...` (BODY * is every body)."""
+def read(path, lang="en"):
+    """A vocal.py score, plus what only this singer reads from its comments: `# neural BODY = VOICE key=value ...` (BODY * is every body), and a line's language (`# lang=es` after the line;
+    `lang`: the language of every line that names none)."""
     bpm = 120.; key = "A minor"; cur = None; S = {}; own = {}; who = {}
     for no, l in enumerate(open(path), 1):
         m = re.match(r"\s*#\s*neural\s+(\S+)\s*=\s*(\S+)(.*)", l)
-        if m: who[m[1]] = (m[2], {k: val(k, v) for k, v in (a.split("=") for a in m[3].split())}); continue
+        if m:
+            who[m[1]] = (m[2], {k: val(k, v) for k, v in (a.split("=") for a in m[3].split())})
+            if "lang" in who[m[1]][1]: raise ValueError(f"{path} line {no}: a language belongs to the words, not to the voice: write lang={who[m[1]][1]['lang']} after the line it is for")
+            continue
         raw = l; l = re.sub(r"(^|\s)#.*", "", l).strip()
         if not l: continue
         w = l.split()
@@ -691,7 +734,7 @@ def read(path):
                 d = dict(a.split("=") for a in w[1:])
                 if set(d) - set(TAKE): raise ValueError(f"a take has: {', '.join(TAKE)}")
                 S[cur]["takes"].append(dict(TAKE, **{k: v if k == "body" else float(v) for k, v in d.items()}))
-            elif w[0].startswith("@"): S[cur]["own"].append({k: val(k, v) for k, v in re.findall(r"(\w+)=([-\w.]+)", raw.partition("#")[2])}); S[cur]["lines"].append((float(w[0][1:]) * 60 / bpm, phrase(" ".join(w[1:]), bpm), " ".join(x.split(":")[0].strip("!?") for x in w[1:] if not x.startswith("_"))))
+            elif w[0].startswith("@"): S[cur]["own"].append({k: val(k, v) for k, v in re.findall(r"(\w+)=([-\w.]+)", raw.partition("#")[2])}); S[cur]["lines"].append((float(w[0][1:]) * 60 / bpm, phrase(" ".join(w[1:]), bpm, S[cur]["own"][-1].pop("lang", lang)), " ".join(x.split(":")[0].strip("!?") for x in w[1:] if not x.startswith("_"))))
             else: raise ValueError("a line starts with @BEAT, take, sound, body, bpm or key")
         except (ValueError, IndexError) as e: raise ValueError(f"{path} line {no}: {e}")
     return bpm, key, S, own, who
@@ -708,7 +751,7 @@ def stamp(spec, seed, syl, c, lead=.6, tail=.5):
     if not hasattr(b, "mark"):
         tops = [f"{SVS}/voices/{b.name}", *(d for d in (f"{SVS}/vocoders/{b.cfg.get('vocoder')}",) if os.path.isdir(d))]
         b.mark = sorted((os.path.relpath(f"{d}/{f}", SVS), os.path.getsize(f"{d}/{f}"), os.stat(f"{d}/{f}").st_mtime_ns) for top in tops for d, _, fs in os.walk(top) for f in fs if f.endswith((".onnx", ".emb", ".yaml", ".json", ".txt")) and f not in ("range.json", "sing.txt"))
-    what = [VERSION, spec, int(seed), lead, tail, sorted(C.items()), [[y["on"], y["v"], y["co"], float(y["t"]), float(y["d"]), [[float(m), float(d)] for m, d in y["notes"]], float(y["vel"]), y["word"]] for y in syl], b.mark]
+    what = [VERSION, spec, int(seed), lead, tail, sorted(C.items()), [[y["on"], y["v"], y["co"], float(y["t"]), float(y["d"]), [[float(m), float(d)] for m, d in y["notes"]], float(y["vel"]), y["word"]] for y in syl], b.mark, *([tongue_of(syl)] if tongue_of(syl) != "en" else [])]
     return hashlib.sha1(json.dumps(what).encode()).hexdigest()
 
 
@@ -730,12 +773,12 @@ def remember(h, x, lead, e, most=200):
     for _, f in sorted((os.path.getmtime(f"{SUNG}/{f}"), f) for f in os.listdir(SUNG))[:-most]: os.remove(f"{SUNG}/{f}")
 
 
-def write(path, only=None, align=False, again=False, **ctl):
+def write(path, only=None, align=False, again=False, lang="en", **ctl):
     """Every sound of a score to sounds/NAME/SOUND-v1-1.wav (44.1 kHz, stereo, 24 bits; the file starts at beat 0 of the score). Nothing is sung twice: a phrase with the same words, notes, starts, voice, controls
     and seed as one sung before is taken from where it was kept (see stamp), and a sound whose every phrase and mix setting is as last time is left as it is. again (--again, or NEURAL_KEEP=0)
     sings everything again."""
     import time, hashlib
-    bpm, key, S, own, who = read(path); st = os.path.splitext(os.path.basename(path))[0]; os.makedirs(f"{ROOT}/sounds/{st}", exist_ok=True); words = {}; use = not again and not align and os.environ.get("NEURAL_KEEP", "1") != "0"
+    bpm, key, S, own, who = read(path, lang); st = os.path.splitext(os.path.basename(path))[0]; os.makedirs(f"{ROOT}/sounds/{st}", exist_ok=True); words = {}; use = not again and not align and os.environ.get("NEURAL_KEEP", "1") != "0"
     for f in os.listdir(f"{ROOT}/sounds/{st}"):
         if f.endswith(".wav") and f[:-9] not in S or f.endswith(".sung") and f[:-10] not in S: os.remove(f"{ROOT}/sounds/{st}/{f}")
     for nm, d in S.items():
@@ -747,6 +790,10 @@ def write(path, only=None, align=False, again=False, **ctl):
                 if w_ in who: spec = who[w_][0]; c = dict(c, **who[w_][1])
             if only: spec = only
             c.update(ctl); c.setdefault("body", base); r = span(spec)
+            for lg in sorted({tongue_of(sy_) for _, sy_, _ in d["lines"]} - {"en"}):  # a voice that has no sounds for a line's language says so before anything is sung
+                if not reference(spec):
+                    b_ = voice(spec)[0]
+                    for cfg in (b_.cfg, *(q for q in b_.sub.values() if q)): b_.sounds(cfg, lg)
             ns = [(degree(m, int(t["harm"]), key) if t["harm"] else m) + 12 * int(t["oct"]) for _, sy_, _ in d["lines"] for s_ in sy_ for m, _ in s_["notes"]]
             if r and (min(ns) < r[0] - .5 or max(ns) > r[1] + .5): print(f"! {st}/{nm} take {k + 1}: the notes run {NOTE(min(ns))} to {NOTE(max(ns))} but {spec} is comfortable from {NOTE(r[0])} to {NOTE(r[1])}: it will sound thin or unsteady there. Give this body another voice (# neural {bd} = VOICE) or move the take with oct=")
             rng = np.random.default_rng(int(t["seed"]) * 77 + k); used.append(spec)
@@ -899,10 +946,10 @@ def judge(st):
     print(f"words understood: {np.mean(tot):.0%}")
 
 
-def attempt(text, spec=None, note="A3", out=None, **ctl):
+def attempt(text, spec=None, note="A3", out=None, lang="en", **ctl):
     """Sing a plain sentence on one note, to test a voice or a word."""
-    spec = spec or cast("ana")[0]; n = lambda w: len(syllables(say(w)))
-    syl = phrase(" ".join(f"{w}:{'/'.join([note] * n(w))}:{'/'.join(['0.8'] * n(w))}" for w in text.split()), 120); x, _ = perform(syl, spec, **ctl); x = polish(x)
+    spec = spec or cast("ana")[0]; n = lambda w: len(spell(w, lang)[0])
+    syl = phrase(" ".join(f"{w}:{'/'.join([note] * n(w))}:{'/'.join(['0.8'] * n(w))}" for w in text.split()), 120, lang); x, _ = perform(syl, spec, **ctl); x = polish(x)
     if out: os.makedirs(os.path.dirname(out), exist_ok=True); sf.write(out, np.stack([x, x], 1), SR, subtype="PCM_24")
     return x
 
@@ -959,11 +1006,12 @@ def voices():
 def main(a):
     kv = r"[a-z]+=[-\w.]+"; ctl = {k: val(k, v) for k, v in (x.split("=") for x in a if re.fullmatch(kv, x))}; a = [x for x in a if not re.fullmatch(kv, x)]
     if "--pitch" in a: ctl["pitch"] = a.pop(a.index("--pitch") + 1); a.remove("--pitch")
-    if set(ctl) - set(CTL) - {"shift"}: raise ValueError(f"controls are: {', '.join(CTL)}")
+    lang = ctl.pop("lang", "en"); tongue(lang) if lang != "en" else None
+    if set(ctl) - set(CTL) - {"shift"}: raise ValueError(f"controls are: {', '.join(CTL)}, and lang (the language of the words: en, {', '.join(LANG)})")
     only = a.pop(a.index("--voice") + 1) if "--voice" in a else None; a = [x for x in a if x != "--voice"]; c = a[0] if a else ""
     al = "--align" in a; js = "--json" in a; ag = "--again" in a; a = [x for x in a if x not in ("--align", "--json", "--again")]; c = a[0] if a else ""
     if c == "write":
-        write(a[1], only, al, ag, **ctl)
+        write(a[1], only, al, ag, lang, **ctl)
         if os.environ.get("NEURAL_C", "1") != "0" and os.path.exists(f"{ROOT}/engine/sing.c"): flat(stale())  # bin/sing handed this job back, perhaps for a voice it had no flat file of: it has one now
     elif c == "fetch":
         if not a[1:]: raise ValueError(f"fetch which voice? Known: {', '.join(KNOWN)}")
@@ -978,7 +1026,7 @@ def main(a):
     elif c == "voices": voices()
     elif c == "range":
         for v in a[1:] or list(banks()): r = span(v, True); print(f"{v}: comfortable {NOTE(r[0])} to {NOTE(r[1])}" if r else f"{v}: not known")
-    elif c == "try": x = attempt(*a[1:4], out=f"{ROOT}/sounds/lab/neural-v1-1.wav", **ctl); h = heard(x); print(f"heard: {h} ({match(a[1], h):.0%})  sounds/lab/neural-v1-1.wav")
+    elif c == "try": x = attempt(*a[1:4], out=f"{ROOT}/sounds/lab/neural-v1-1.wav", lang=lang, **ctl); h = heard(x, lang=lang); print(f"heard: {h} ({match(a[1], h):.0%})  sounds/lab/neural-v1-1.wav")
     else: raise ValueError("neural.py write SCORE [--voice V] [--again] [key=value ...] | serve [MINUTES] | fetch VOICE ... | flat | try \"words\" [VOICE] [NOTE] | timing FILE.wav SCORE [SOUND] [shift=S] [--json] | voices | range [VOICE ...] | judge SET")
 
 

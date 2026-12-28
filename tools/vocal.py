@@ -3,7 +3,7 @@ A score is text: `bpm`, `key`, `sound NAME`, `take body=NAME seed=1 ...`, then l
 Here: notes and keys (midi, scale, degree), one line read into syllables (phrase), the bodies a take can name (BODY, BODIES, TAKE), and the words a listener makes out (heard, match).
 The hand-built voice that used to sing scores from this file is ended (rated 1 to 2 of 5). It lives in research/voice/tools/built.py and nothing in the studio needs it."""
 import os, re, sys
-from phones import say, syllables
+from phones import say, syllables, spell
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); SR = 44100
 
@@ -45,20 +45,21 @@ def degree(m, steps, key):
     ok = sorted(scale(key)); notes = [o * 12 + s for o in range(11) for s in ok]; i = min(range(len(notes)), key=lambda i: abs(notes[i] - m)); return m + notes[i + steps] - notes[i]
 
 
-def phrase(text, bpm):
-    """word:NOTE:BEATS. Syllables are split with /, notes inside one syllable with ~. _:BEATS rests. ! is louder, ? softer."""
+def phrase(text, bpm, lang="en"):
+    """word:NOTE:BEATS. Syllables are split with /, notes inside one syllable with ~. _:BEATS rests. ! is louder, ? softer. lang: the language the words are in (phones.LANG); a line
+    that is not English carries it on every syllable."""
     out = []; t = 0.; b = 60 / bpm
     for tok in text.split():
         w, _, rest = tok.partition(":"); w = w.replace("_", " ") if w.startswith("{") else w
         if w == "_": t += float(rest) * b; continue
         notes, _, beats = rest.partition(":"); vel = 1.25 if w.endswith("!") else .75 if w.endswith("?") else 1.; w = w.rstrip("!?")
         if not notes or not beats: raise ValueError(f"write it as word:NOTE:BEATS, not '{tok}'")
-        syl = syllables(say(w)); N = notes.split("/"); Bt = beats.split("/")
+        syl = syllables(say(w)) if lang == "en" else spell(w, lang)[0]; N = notes.split("/"); Bt = beats.split("/")
         if len(N) != len(syl) or len(Bt) != len(syl): raise ValueError(f"'{w}' has {len(syl)} syllables ({' | '.join(' '.join(o + [v] + c) for o, v, c in syl)}): give it {len(syl)} notes and lengths separated by /")
         for (o, v, c), nn, bb in zip(syl, N, Bt):
             ns = [midi(x) for x in nn.split("~")]; ds = [float(x) * b for x in bb.split("~")]
             if len(ns) != len(ds): raise ValueError(f"'{tok}': as many lengths as notes")
-            out.append(dict(on=o, v=v, co=c, t=t, d=sum(ds), notes=list(zip(ns, ds)), vel=vel, word=w)); t += sum(ds)
+            out.append(dict(on=o, v=v, co=c, t=t, d=sum(ds), notes=list(zip(ns, ds)), vel=vel, word=w, **(dict(lang=lang) if lang != "en" else {}))); t += sum(ds)
     if not out: raise ValueError("the line has no words")
     return out
 
