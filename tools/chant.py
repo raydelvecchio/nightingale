@@ -371,44 +371,52 @@ def make(name, words, bpm=128., key="A minor", dial=0., reading=None, via="psola
 
 
 # ---------------------------------------------------------------- our own ruler: where a vowel opens, by the rise of loudness in the vowel band
-def rises(x, sr=SR):
-    """Loudness (dB) of the band where vowels are strong (250 to 2500 Hz) every 2 ms, smoothed over 16 ms, and its rise per 10 ms."""
+def vowel_opens(x, T, reach=.09, sr=SR):
+    """Our ruler. For each expected second in T: the moment the band where vowels are strong (250 to 2500 Hz) comes within 6 dB of that syllable's loudest point.
+    Against the aligner's labels on 180 spoken syllables it sits +2 ms after a stop (spread 10 ms) and +2 ms after a hiss (spread 20): two unrelated methods that agree.
+    After m n l r w y, or no consonant, the rise is gradual and it reads 10 ms early with a spread of 25: those are reported apart."""
     from scipy.signal import butter, sosfiltfilt
     y = sosfiltfilt(butter(4, [250, 2500], btype="band", fs=sr, output="sos"), x.astype("f8")); h = int(.002 * sr); n = len(y) // h; e = (y[:n * h].reshape(n, h) ** 2).mean(1)
-    w = np.hanning(9); e = np.convolve(e, w / w.sum(), mode="same"); L = 10 * np.log10(e + 1e-10); L = np.maximum(L, L.max() - 60); d = np.zeros(n); d[5:] = L[5:] - L[:-5]; return L, d, h / sr
-
-
-def vowel_opens(x, T, reach=.09, sr=SR):
-    """For each expected second in T: the moment near it where the vowel band rises fastest toward a loud stretch, and how sharp that rise is (dB per 10 ms).
-    After a stop or a hiss the rise is sharp (over 6 dB) and the ruler is good to a few ms; after m n l r w y it is gradual and the ruler is soft."""
-    L, d, dt = rises(x, sr); top = L.max(); out = []
+    w = np.hanning(7); L = 10 * np.log10(np.convolve(e, w / w.sum(), mode="same") + 1e-10); dt = h / sr; out = []
     for t in T:
-        a, b = max(5, int((t - reach) / dt)), min(len(L) - 30, int((t + reach) / dt))
-        if b <= a: out.append((float("nan"), 0.)); continue
-        k = np.arange(a, b); after = np.array([L[i:i + 30].max() for i in k]); sc = np.where(after > top - 18, d[k], -1.) - 8 * np.abs(k * dt - t)   # a rise into a loud stretch, the nearer the expected place the better
-        i = k[int(np.argmax(sc))]; out.append((float((i - 2.5) * dt), float(d[i])))
+        a = max(0, int(t / dt) - 5); b = min(len(L), int((t + .12) / dt) + 1)
+        if b <= a + 2: out.append(float("nan")); continue
+        i = a + int(np.argmax(L[a:b])); thr = L[i] - 6; k0 = max(0, int((t - reach) / dt))
+        while i > k0 and L[i - 1] >= thr: i -= 1
+        out.append(float(i * dt))
     return out
+
+
+def heard_words(x, words):
+    """What speech-to-text hears, and the share of the wanted words it gives back in order."""
+    try:
+        from faster_whisper import WhisperModel; from scipy.signal import resample_poly
+        if "w" not in _s: _s["w"] = WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=4)
+        got = " ".join(q.text for q in _s["w"].transcribe(resample_poly(x, 160, 441).astype("f4"), language="en", beam_size=1)[0]).strip()
+    except Exception: return None, None
+    a, b = clean_words(words).split(), clean_words(got).split(); dd = list(range(len(b) + 1))
+    for i, p_ in enumerate(a, 1):
+        prev, dd[0] = dd[0], i
+        for j, q_ in enumerate(b, 1): prev, dd[j] = dd[j], min(dd[j] + 1, dd[j - 1] + 1, prev + (p_ != q_))
+    return got, max(0., 1 - dd[-1] / max(1, len(a)))
 
 
 def check(st, line="line", quiet=False):
     """A made hook against its score: every vowel against its 16th by our own ruler and by the aligner run again on the result; the words heard; pitch against the written notes."""
     info = json.load(open(f"{ROOT}/sounds/{st}/chant.json")); Tg, sc = targets(f"{ROOT}/{info['score']}", line); f = f"{ROOT}/sounds/{st}/{line}-v1-1.wav"; x, sr = sf.read(f, dtype="float32"); x = x.mean(1) if x.ndim > 1 else x
-    got = vowel_opens(x, [g["t"] for g in Tg]); ms = np.array([(a - g["t"]) * 1000 for (a, s_), g in zip(got, Tg)]); sharp = np.array([s_ >= 6 for a, s_ in got]); res = dict(n=len(Tg))
-    for nm, k in (("sharp", sharp), ("all", np.ones(len(ms), bool))):
+    import steer
+    W = steer.wordsof(clean_words(info["words"])); n1 = len(W); kinds = [("none" if not y["on"] else "sharp" if y["on"][-1] in STOPS or y["on"][-1] in ("S", "SH", "F", "TH", "HH", "Z", "V", "DH") else "soft") for y in W] * (len(Tg) // n1)
+    got = vowel_opens(x, [g["t"] for g in Tg]); ms = np.array([(a - g["t"]) * 1000 for a, g in zip(got, Tg)]); sharp = np.array([k == "sharp" for k in kinds]); res = dict(n=len(Tg), ms=[round(float(v), 1) for v in ms])
+    for nm, k in (("sharp", sharp), ("soft", ~sharp)):
         if k.any(): res[nm] = dict(n=int(k.sum()), mean=float(ms[k].mean()), spread=float(ms[k].std()), miss=float(np.abs(ms[k]).mean()), worst=float(ms[k][np.argmax(np.abs(ms[k]))]), within15=int((np.abs(ms[k]) <= 15).sum()))
-    n = len(Tg) // max(1, len(clean_words(info["words"]).split())) if False else None
-    words = " ".join([clean_words(info["words"])] * (len(Tg) // max(1, syllable_count(info["words"])))); S2, segs2, al2 = syllables_of(f, words)
+    words = " ".join([clean_words(info["words"])] * (len(Tg) // n1)); S2, segs2, al2 = syllables_of(f, words)
     if S2 is not None and len(S2) == len(Tg): m2 = np.array([(y["t"] - g["t"]) * 1000 for y, g in zip(S2, Tg)]); res["aligner"] = dict(mean=float(m2.mean()), spread=float(m2.std()), miss=float(np.abs(m2).mean()), worst=float(m2[np.argmax(np.abs(m2))]), within15=int((np.abs(m2) <= 15).sum()), sure=al2["sure"])
-    try:
-        from faster_whisper import WhisperModel
-        if "w" not in _s: _s["w"] = WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=4)
-        from scipy.signal import resample_poly
-        heard = " ".join(q.text for q in _s["w"].transcribe(resample_poly(x, 160, 441).astype("f4"), language="en", beam_size=1)[0]).strip(); a, b = clean_words(words).split(), clean_words(heard).split(); dd = list(range(len(b) + 1))
-        for i, p_ in enumerate(a, 1):
-            prev, dd[0] = dd[0], i
-            for j, q_ in enumerate(b, 1): prev, dd[j] = dd[j], min(dd[j] + 1, dd[j - 1] + 1, prev + (p_ != q_))
-        res["heard"] = heard; res["words"] = 1 - dd[-1] / max(1, len(a))
-    except Exception as e: res["heard"] = None
+    hs = []; ws = []
+    for k in range(len(Tg) // n1):   # each statement is heard by itself: speech-to-text drops a line that repeats
+        a_ = int(max(0, Tg[k * n1]["t"] - .45) * SR); b_ = int(min(len(x) / SR, Tg[(k + 1) * n1 - 1]["end"] + .7) * SR) if k + 1 < len(Tg) // n1 else len(x)
+        if k + 1 < len(Tg) // n1: b_ = min(b_, int((Tg[(k + 1) * n1]["t"] - .3) * SR))
+        h_, w_ = heard_words(x[a_:b_], info["words"]); hs.append(h_ or ""); ws.append(w_ if w_ is not None else float("nan"))
+    res["heard"] = " | ".join(hs); res["words"] = float(np.nanmean(ws)) if ws and not all(np.isnan(ws)) else None
     import parselmouth
     lo, hi = pitch_range(info["reading"].get("hz")); pp = parselmouth.Sound(x.astype("f8"), SR).to_pitch_ac(time_step=.005, pitch_floor=lo, pitch_ceiling=hi); fz = pp.selected_array["frequency"]; tt = pp.xs(); cents = []; move = []
     for i, g in enumerate(Tg):
@@ -419,12 +427,74 @@ def check(st, line="line", quiet=False):
     json.dump(res, open(f"{ROOT}/sounds/{st}/check.json", "w"), indent=1)
     if not quiet:
         say(f"{st}: {len(Tg)} syllables, dial {info['dial']}, via {info['via']}, reading {info['reading']['id']}")
-        if "sharp" in res: r = res["sharp"]; say(f"  timing  (our ruler, vowels with a sharp start: {r['n']} of {len(Tg)}) {r['mean']:+.0f} ms from the 16th on average, spread {r['spread']:.0f}, mean miss {r['miss']:.0f}, worst {r['worst']:+.0f}; {r['within15']} within 15 ms")
-        r = res["all"]; say(f"  timing  (our ruler, every vowel; gradual starts are read loosely) mean miss {r['miss']:.0f} ms, worst {r['worst']:+.0f}; {r['within15']} of {r['n']} within 15 ms")
+        if "sharp" in res: r = res["sharp"]; say(f"  timing  our ruler, vowels after a stop or a hiss ({r['n']} of {len(Tg)}): {r['mean']:+.0f} ms from their 16th on average, spread {r['spread']:.0f}, mean miss {r['miss']:.0f}, worst {r['worst']:+.0f}; {r['within15']} of {r['n']} within 15 ms")
+        if "soft" in res: r = res["soft"]; say(f"  timing  our ruler, vowels with a gradual start ({r['n']}; read about 10 ms early and loosely): {r['mean']:+.0f} ms on average, mean miss {r['miss']:.0f}, worst {r['worst']:+.0f}")
         if "aligner" in res: r = res["aligner"]; say(f"  timing  (the aligner, run again on the result) {r['mean']:+.0f} ms on average, mean miss {r['miss']:.0f}, worst {r['worst']:+.0f}; {r['within15']} of {len(Tg)} within 15 ms (sure {r['sure']:.2f})")
-        if res.get("heard") is not None: say(f"  words   {res['words']:.0%} heard: {res['heard']}")
+        if res.get("words") is not None: say(f"  words   {res['words']:.0%} heard, each statement by itself: {res['heard']}")
         if cents: say(f"  pitch   {res['cents']:.0f} cents from the written notes in the middle case; inside a syllable the pitch moves {res['move_st']:.1f} semitones (10th to 90th percentile), over the whole hook {res['range_st']:.1f}")
     return res
+
+
+# ---------------------------------------------------------------- the other way to move pitch and time: the published sound generator (runs in models/own)
+def nsf(e, vow, spans, notes, d, lo, hi, uv="true"):
+    """The edited clip's spectrogram, re-timed in the vowels, sung by pc-nsf-hifigan on the dialled pitch curve. One pass over the whole clip, no joins."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        sf.write(f"{td}/in.wav", e, SR, subtype="FLOAT"); json.dump(dict(wav=f"{td}/in.wav", out=f"{td}/out.wav", vow=vow, spans=spans, notes=notes, d=d, lo=lo, hi=hi, uv=uv), open(f"{td}/job.json", "w"))
+        room(); q = subprocess.run([OWNPY, os.path.abspath(__file__), "_voc", f"{td}/job.json"], capture_output=True, text=True, env={**os.environ, "OWN_DEVICE": "cpu", "OWN_THREADS": "4"})
+        if not os.path.exists(f"{td}/out.wav"): raise SystemExit("the sound generator did not answer:\n" + q.stdout[-600:] + q.stderr[-1200:])
+        y, _ = sf.read(f"{td}/out.wav", dtype="float32"); info = json.load(open(f"{td}/info.json")) if os.path.exists(f"{td}/info.json") else {}
+    return y, info
+
+
+def _voc(job):
+    import own, parselmouth
+    j = json.load(open(job)); e, _ = sf.read(j["wav"], dtype="float32"); mel, _ = own.melspec(e); n = len(mel); HOP = own.HOP; lo, hi = j["lo"], j["hi"]
+    lp = int(np.ceil(1.5 / lo * SR)); rp = HOP * ((len(e) - 1) // HOP + 1) - len(e) + lp + 1
+    f = parselmouth.Sound(np.pad(e.astype("f8"), (lp, rp)), SR).to_pitch_ac(time_step=HOP / SR, pitch_floor=lo, pitch_ceiling=hi).selected_array["frequency"]; f = np.pad(f, (0, max(0, n - len(f))))[:n]; t = np.arange(n) * HOP / SR; v = f > 0; info = {}
+    if j["d"] > 0 and j["notes"] and v.sum() > 4:
+        nh, cen, off = dial_curve(t[v], f[v], j["spans"], j["notes"], j["d"]); f = f.copy(); f[v] = nh; info = dict(centres=cen, moved_st=[12 * o * min(1., 2 * j["d"]) for o in off])
+    k = np.ones(n)   # how much longer each frame's stretch of sound becomes
+    for a, b, q in j["vow"]: k[(t >= a) & (t < b)] = q
+    to = np.concatenate([[0.], np.cumsum(k)]) * HOP / SR; m = int(to[-1] * SR / HOP); src = np.interp(np.arange(m) * HOP / SR, to[:-1], np.arange(n)); i0 = np.clip(np.floor(src).astype(int), 0, n - 1); i1 = np.clip(i0 + 1, 0, n - 1); w = (src - i0)[:, None]
+    M = mel[i0] * (1 - w) + mel[i1] * w; lf = np.where(v, np.log(np.maximum(f, 1.)), 0.); both = v[i0] & v[i1]; near = np.where(w[:, 0] < .5, i0, i1)
+    F = np.where(both, np.exp(lf[i0] * (1 - w[:, 0]) + lf[i1] * w[:, 0]), np.where(v[near], f[near], 0.))
+    if j.get("uv") == "fill" and (F > 0).any(): i = np.arange(m); F = np.exp(np.interp(i, i[F > 0], np.log(F[F > 0])))
+    y = own.vocode(M, F.astype("f4")); sf.write(j["out"], y.astype("f4"), SR, subtype="FLOAT"); json.dump(info, open(os.path.join(os.path.dirname(j["out"]), "info.json"), "w"))
+
+
+# ---------------------------------------------------------------- what a path costs: measures of a processed sound, read against the same clip untouched
+def defects(x, hz=None):
+    """Numbers that move when a voice has been handled: how clean the vowels are (harmonics against noise, dB), how uneven one cycle is from the next in time (jitter, %)
+    and in size (shimmer, %), the sharpest spike in the highs (click, dB), how fast the highs switch on (dB per 5 ms), loudness flutter 10 to 30 times a second (chatter, dB).
+    The last three are tools/ear.py's own formulas; its ranges are for singers, so here every number is read against the same clip before it was touched."""
+    import parselmouth; from parselmouth.praat import call
+    from scipy.signal import butter, sosfiltfilt, stft
+    from scipy.ndimage import median_filter
+    lo, hi = pitch_range(hz); m = x / (np.sqrt(np.mean(x ** 2)) + 1e-12) * .1; snd = parselmouth.Sound(m.astype("f8"), SR); r = {}
+    h = call(snd, "To Harmonicity (cc)", .01, lo, .1, 1.); hv = h.values[0]; hv = hv[hv > -100]; r["hnr"] = float(np.median(hv)) if len(hv) else float("nan")
+    try:
+        pp = call(snd, "To PointProcess (periodic, cc)", lo, hi); r["jitter"] = 100 * float(call(pp, "Get jitter (local)", 0, 0, 1 / hi / 1.3, 1 / lo * 1.3, 1.3)); r["shimmer"] = 100 * float(call([snd, pp], "Get shimmer (local)", 0, 0, 1 / hi / 1.3, 1 / lo * 1.3, 1.3, 1.6))
+    except Exception: r["jitter"] = r["shimmer"] = float("nan")
+    H = 220; e = np.abs(sosfiltfilt(butter(4, 5000, "high", fs=SR, output="sos"), m)); e = e[: len(e) // 44 * 44].reshape(-1, 44).mean(1); r["click"] = float(20 * np.log10(np.percentile(e / (median_filter(e, 21) + 1e-5 * e.max()), 99.9)))
+    f, _, Z = stft(m, SR, "hann", 2048, 2048 - H, boundary="zeros", padded=False); P = np.abs(Z) ** 2; L = 10 * np.log10(np.maximum(P[(f >= 70) & (f < 16000)].sum(0), 1e-12)); top = np.percentile(L, 95)
+    fs, _, Z = stft(m, SR, "hann", 512, 512 - H, boundary="zeros", padded=False); Ps = np.abs(Z) ** 2; Lh = np.maximum(10 * np.log10(np.maximum(Ps[fs >= 5000].sum(0), 1e-12)), top - 55); d = np.diff(Lh); r["hiss_jump"] = float(np.percentile(d[Lh[1:] > np.percentile(Lh, 97) - 15], 99))
+    n = len(L); Lc = np.maximum(L, top - 45); F = np.abs(np.fft.rfft((Lc - Lc.mean()) * np.hanning(n))) ** 2; ff = np.fft.rfftfreq(n, H / SR); r["chatter"] = float(10 * np.log10(F[(ff >= 10) & (ff < 30)].sum() / F[(ff >= 1) & (ff < 10)].sum()))
+    return r
+
+
+def scale(name, words, reading=None, bpm=128., key="A minor", dials=(0, .25, .5, .75, 1.), vias=("psola", "nsf"), notes="written", keep=None):
+    """The dial from 0 to 1 on one reading, by both ways, with what each step costs. The first row is the reading as it was spoken."""
+    R = readings(name); r = next((q for q in R if q["id"] == reading), None) or R[0]; x, _ = sf.read(f"{HOME}/{name}/{r['id']}.wav", dtype="float32"); d0 = defects(x, r["hz"]); rows = [("as spoken", "", d0, None)]
+    say(f"{name} / {r['id']} ({r['style']}): the dial by both ways. Every number is to be read against the first row.")
+    say(f"  {'':22s} {'clean dB':>8s} {'jitter %':>8s} {'shimmer %':>9s} {'click dB':>8s} {'highs on':>8s} {'chatter':>8s} {'cents off':>9s} {'moves st':>8s} {'words':>6s} {'sharp vowels ms':>16s}")
+    line = lambda nm, d, c: say(f"  {nm:22s} {d['hnr']:8.1f} {d['jitter']:8.2f} {d['shimmer']:9.2f} {d['click']:8.1f} {d['hiss_jump']:8.1f} {d['chatter']:8.1f} " + (f"{c['cents']:9.0f} {c['move_st']:8.1f} {c['words']:6.0%} {c['sharp']['miss']:8.0f} (worst {c['sharp']['worst']:+.0f})" if c else ""))
+    line("as spoken", d0, None); out = []
+    for via in vias:
+        for d in dials:
+            st = f"{keep or 'chant_scale'}_{via}_{int(round(d * 100)):03d}"; m = make(name, words, bpm, key, d, r["id"], via, out=st, notes=notes, quiet=True); c = check(st, quiet=True); y, _ = sf.read(m["wav"], dtype="float32"); y = y[:, 0]
+            k = np.flatnonzero(np.abs(y) > 1e-4); dd = defects(y[k[0]:k[-1]], r["hz"]); line(f"{via} dial {d:g}", dd, c); out.append(dict(via=via, dial=d, set=st, defects=dd, check=c))
+    json.dump(dict(name=name, reading=r["id"], spoken=d0, rows=out), open(f"{HOME}/{name}/scale-{r['id']}.json", "w"), indent=1); return out
 
 
 def opts(a):
@@ -441,12 +511,14 @@ def opts(a):
 def main(a):
     if not a: print(__doc__); return
     c = a[0]; pos, o = opts(a[1:])
-    if c == "read" and len(pos) >= 3: read(pos[0], pos[1], pos[2], tuple((o.get("styles") or "hype,cool,chant").split(",")), int(o.get("n", 3)), int(o.get("seed", 0)), float(o.get("heat", .9)), o.get("text"))
+    if c == "_voc": _voc(pos[0])
+    elif c == "read" and len(pos) >= 3: read(pos[0], pos[1], pos[2], tuple((o.get("styles") or "hype,cool,chant").split(",")), int(o.get("n", 3)), int(o.get("seed", 0)), float(o.get("heat", .9)), o.get("text"))
     elif c == "readings" and pos:
         for r in readings(pos[0]): say(f"  {r['id']:16s} {r['seconds']:4.1f} s  {r['syl_per_s']:4.1f} syl/s  pitch {r['median']} ({r['low']}-{r['high']})  words lost {r['lost']:.0%}  heard: {r['heard']}")
     elif c == "make" and len(pos) >= 2:
         make(pos[0], pos[1], float(o.get("bpm", 128)), o.get("key", "A minor"), float(o.get("dial", 0)), o.get("reading"), o.get("via", "psola"), o.get("line", "line"), o.get("out"), o.get("rhythm", "spoken"), o.get("notes"), int(o.get("repeat", 2)), o.get("who"), steps=[int(k) for k in o["steps"].replace(",", " ").split()] if o.get("steps") else None)
     elif c == "check" and pos: check(pos[0], o.get("line", "line"))
+    elif c == "scale" and len(pos) >= 2: scale(pos[0], pos[1], o.get("reading"), float(o.get("bpm", 128)), o.get("key", "A minor"), notes=o.get("notes", "written"), keep=o.get("keep"))
     else: print(__doc__)
 
 
