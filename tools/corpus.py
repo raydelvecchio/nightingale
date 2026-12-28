@@ -535,11 +535,14 @@ class Looker:
             if g > 20: m["leak_gap"] = dB(max(0., s.lkg[bl].sum() - s.lkg0[bl].sum()) / g / act + 1e-9)
             if v.sum(): m["rest_level"] = dB(s.pr[sl][v].mean() / act)
         # how the sound rings after a phrase ends
-        tails = []; lv = s.lv
+        tails = []; decs = []; lv = s.lv
         for a_, b_ in _runs(s.v):
             if b_ - a_ < 15 or b_ + 45 > s.Tn or s.v[b_:b_ + 45].any() or not (i0 <= b_ <= i1): continue
             tails.append(float(np.mean(lv[b_ + 15:b_ + 45]) - np.mean(lv[b_ - 10:b_])))
+            q = lv[b_ + 3:b_ + 45]; q = q[:int(np.argmax(q < q[0] - 50)) or len(q)] if (q < q[0] - 50).any() else q   # the fall is read until it has dropped 50 dB (then it is the noise floor)
+            if len(q) >= 8: decs.append(float(np.polyfit(np.arange(len(q)) / FPS, q, 1)[0]))
         if tails: m["tail"] = float(np.median(tails)); m["tails"] = len(tails)
+        if decs and np.median(decs) < -6.: m["decay_s"] = round(float(min(9.9, 60. / -np.median(decs))), 2)   # seconds the sound after a phrase would take to fall 60 dB at the rate it falls
         # is the pitch a person's
         if v.sum() > 50:
             st = 12 * np.log2(np.maximum(s.f0[sl], 1) / 440); still = np.zeros(len(v), bool); jumps = 0
@@ -552,7 +555,7 @@ class Looker:
                 d = np.abs(x[2:] - x[:-2]); big = np.flatnonzero(d > .9)
                 jumps += len([i for i in big if i >= 5 and i + 7 < len(x) and np.ptp(x[i - 5:i]) < .15 and np.ptp(x[i + 2:i + 7]) < .15])
             m["flat"] = round(float(still[v].mean()), 3); m["jumps"] = round(float(jumps / max(1., v.sum() / FPS)), 3)
-        return {k: (round(x, 1) if isinstance(x, float) and k not in ("voiced", "gap_share", "flat", "jumps") else x) for k, x in m.items()}
+        return {k: (round(x, 1) if isinstance(x, float) and k not in ("voiced", "gap_share", "flat", "jumps", "decay_s") else x) for k, x in m.items()}
 
 
 def look(stem, rest=None, f0=None):
@@ -994,7 +997,7 @@ def produced(stem, f0, clips, bpm=None):
     out = []; tops = []
     for a, b in clips:
         i0, i1 = int(a * FPS), min(n, int(b * FPS)); vv = v[i0:i1] & ~em[i0:i1]; m = dict(echo_s=0., echo_next=False, echo_always=ec["always"], echo_drop=ec["drop"])
-        runs = _runs(em[i0:i1]); m["echo_s"] = round(sum(q - p_ for p_, q in runs) / FPS, 2)
+        runs = _runs(em[i0:i1]); m["echo_s"] = round(sum(q - p_ for p_, q in runs) / FPS, 2); lg = ec["lag"][i0:i1][em[i0:i1]]; m["echo_lag"] = round(float(np.median(lg)), 3) if len(lg) else (ec["always"][0] if ec["always"] else None)
         for p_, q in runs:  # does real singing start right where a copy ends? then the copies were still going when the singer came back in
             nx = np.flatnonzero(vv[q:q + 10])
             if len(nx) and q < i1 - i0 - 5: m["echo_next"] = True
@@ -1454,6 +1457,25 @@ def steer_lines(src):
     os.replace(f"{out}/{src}.jsonl.tmp", f"{out}/{src}.jsonl"); return n
 
 
+def room_of(c):
+    """What the own model needs to learn tone from a voice that is not dry, as numbers per clip: (room, sung).
+    room: tail_db (level 0.15-0.45 s after a phrase ends against the last 0.1 s of the phrase: how far under the voice its ring is; None when the clip has
+    no phrase end followed by 0.45 s without singing), decay_s (seconds to fall 60 dB at the rate the sound falls after a phrase; decay_from says whether
+    it was fitted or worked out from tail_db), band_db (band left under the voice while it sings, dB under the voice: the checker's estimate, which reads
+    about 14 dB lower than the truth on the truth test; None for a recording that came as voice only), band_gap_db (the same between phrases),
+    band_level_db (how loud the rest of the track was against the voice there), echo (None, or delay_s, drop_db per repeat, into_words: repeats run
+    under the next words, always: a delay that is on all the time, cut_s: seconds of free-standing repeats already cut out of the clip),
+    double: None (a doubled take or chorus is not measured yet). sung: [[start, end], ...] seconds of the clip with a sung pitch; all else is gap."""
+    m = c.get("checks") or {}; p = c.get("prod") or {}; f = np.asarray(c.get("f0") or [], "f4") > 0; tail = m.get("tail"); al = p.get("echo_always")
+    dec = m.get("decay_s") or (round(min(9.9, 18. / abs(tail)), 2) if tail is not None and tail < -1.8 else None); echo = None
+    if p.get("echo_s") or p.get("echo_next") or al: echo = dict(delay_s=p.get("echo_lag") or (al[0] if al else None), drop_db=p.get("echo_drop"), into_words=bool(p.get("echo_next")), always=bool(al), cut_s=p.get("echo_s", 0.))
+    runs = []
+    for a, b in _runs(f):
+        if runs and a / FPS - runs[-1][1] < .04: runs[-1][1] = round(b / FPS, 2)
+        else: runs.append([round(a / FPS, 2), round(b / FPS, 2)])
+    return dict(tail_db=tail, decay_s=dec, decay_from="fit" if m.get("decay_s") else "tail" if dec else None, band_db=m.get("leak"), band_gap_db=m.get("leak_gap"), band_level_db=m.get("rest_level"), echo=echo, double=None), runs
+
+
 def _singer_id(c, d, S, bar):
     """The lasting name of the voice in a clip. Voices are compared across tracks by their voiceprint: the same singer on two records gets one name, so the
     own model, which draws singers first and clips second, does not see one voice as many. S: {name: {sum, n, sex}} (data-record/singers.json)."""
@@ -1481,10 +1503,12 @@ def export(src="library", confirmed=None):
         c = jload(js); wav = js[:-5] + ".wav"
         if not c or not c.get("tier") or c.get("repeat") or c.get("labels") != "done" or c.get("exported") or not os.path.exists(wav): continue
         sg = _singer_id(c, os.path.dirname(js), S, bar); o = f"{dst}/{sg}/{c['id']}"; os.makedirs(os.path.dirname(o), exist_ok=True)
-        j = dict(ph=c["ph"], ph_durs=c["ph_durs"], notes=c["notes"], words=c["words"], source="house", origin=c["origin"], tier=c["tier"], lang=c["lang"], clip=c["id"], chain=c["chain"])
-        for k in ("bpm", "beat0", "key", "first_bar", "lang_sure", "sex", "accent", "accent_hint", "why"):
+        j = dict(ph=c["ph"], ph_durs=c["ph_durs"], notes=c["notes"], words=c["words"], source="house", origin="web" if str(c["origin"]).startswith("web") else "library", tier=c["tier"], lang=c["lang"], clip=c["id"], chain=c["chain"], labels_by=c.get("labels_by", "aligner"))
+        for k in ("bpm", "beat0", "key", "first_bar", "lang_sure", "accent_hint", "why", "sure"):
             if c.get(k) is not None: j[k] = c[k]
-        j["checks"] = {k: c["checks"].get(k) for k in ("leak", "leak_gap", "rest_level", "tail", "sub")}   # dB: band left (estimate), in the gaps, band level against the voice, ring after a phrase
+        if c.get("sex") in ("f", "m"): j["sex"] = "woman" if c["sex"] == "f" else "man"; j["sex_from"] = c.get("sex_from", "voiceprint")   # the source's word, or the voiceprint when it is clear (97% right on known voices)
+        if c.get("accent") not in (None, "unknown", "not stated"): j["accent"] = c["accent"]   # only what a source states
+        j["room"], j["sung"] = room_of(c)
         subprocess.run(["cp", wav, o + ".wav"], check=True); jsave(o + ".json", j); c["exported"] = sg; jsave(js, c); n += 1
     jsave(f"{REC}/singers.json", S); return n
 

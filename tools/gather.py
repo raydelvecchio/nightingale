@@ -738,7 +738,9 @@ def cc_ids(tags):
         return [int(x) for x in f.read().strip().split(';') if x.strip().isdigit()]
 
 
-CC_BANDS = ['house, dance, 120 to 130 BPM, language or regional style tag', 'electronic, pop, soul', 'other sung', 'rap']
+CC_BANDS = ['house, dance, 120 to 130 BPM, language or regional style tag', 'electronic, pop, soul', 'other sung', 'rap',
+            'voice files in uploads not tagged as acapellas']
+CC_MORE = ('male_vocals', 'female_vocals', 'vocals')      # tagged with a voice, neither acapella nor remix: samples and originals
 
 
 def cc_order():
@@ -763,7 +765,14 @@ def cc_order():
         r = rank.get(u, 100)
         band[u] = 0 if r < house_until else 3 if u in last else 1 if r < 100 else 2
     sung = [u for u in every if u in band]                # the site lists newest first
-    return sung, band, rank, {'all': len(every), 'spoken_word': len(spoken), 'sung': len(sung),
+    spoken_any = set(cc_ids('spoken_word'))
+    more = []
+    for tag in CC_MORE:
+        for u in cc_ids(tag + '+-acappella+-remix'):
+            if u not in band and u not in spoken and u not in spoken_any:
+                band[u] = 4
+                more.append(u)
+    return sung + more, band, rank, {'all': len(every), 'spoken_word': len(spoken), 'sung': len(sung), 'voice_tagged_not_acapella': len(more),
                               'accent_tags': sum(1 for u in sung if rank.get(u) == -1),
                               'band0': sum(1 for u in sung if band[u] == 0), 'rap_last': sum(1 for u in sung if band[u] == 3)}
 
@@ -842,6 +851,7 @@ class CcDetails:
             t.join()
         if down:
             raise down[0]
+        PROG.set(note='')
         if self.unreadable:
             log('ccmixter: %d uploads left out, the site gives no readable listing for them' % self.unreadable)
 
@@ -893,7 +903,7 @@ def _secs(ps):
         return None
 
 
-def cc_pick(up, big=False):
+def cc_pick(up, big=False, track=False):
     """Which files of an upload to fetch: every voice file, the text, and one full mix when it has
     the same length as a voice file (a truth pair for the separator). The site answers at 10 to
     20 KB a second, so the first pass takes the smallest format of each take and leaves files over
@@ -959,13 +969,20 @@ def cc_pick(up, big=False):
     if mixes:
         mixes.sort(key=lambda d: d['size'] or 1e12)
         picks.append(dict(mixes[0], kind='stems'))
+    if track and not any(d['kind'] in ('acapella', 'zip') for d in picks):
+        # no voice file in it: the full track (tagged with a voice), smallest compressed copy
+        full = sorted([d for d in out if d['role'] == 'mix' and d['ext'] in AUDIO_EXT and d['size'] <= cap_file
+                       and (d['secs'] or 999) >= 60], key=lambda d: (d['ext'] in LOSSLESS, d['size'] or 1e12))
+        if full:
+            picks.append(dict(full[0], kind='track'))
     return picks
 
 
 def cc_tasks(args):
     sung, band, rank, counts = cc_order()
     log('ccmixter: %(all)d acapella uploads, %(spoken_word)d spoken word left out, %(sung)d sung; %(band0)d with a language '
-        'or regional style tag (%(accent_tags)d) or in the house, dance and 120-130 BPM tiers; %(rap_last)d rap last' % counts)
+        'or regional style tag (%(accent_tags)d) or in the house, dance and 120-130 BPM tiers; %(rap_last)d rap last; '
+        '%(voice_tagged_not_acapella)d more uploads tagged with a voice that are neither acapellas nor remixes' % counts)
     PROG.set(candidates=counts)
     details = CcDetails()
     if not getattr(args, 'forecast', False):
@@ -993,7 +1010,7 @@ def cc_tasks(args):
             if getattr(args, 'forecast', False):
                 yield ('ccmixter-upload:%d' % u, 'not listed yet', None, 0, 'uploads not listed yet')
             continue
-        picks = cc_pick(up, args.big)
+        picks = cc_pick(up, args.big, track=band[u] == 4)
         voices_ = [p for p in picks if p['kind'] == 'acapella' and (p['secs'] or 99) >= 20]
         leads = sorted([p for p in voices_ if cheap(p)], key=lambda p: p['size'] or 1e12) or \
             sorted([p for p in voices_ if (p['size'] or 1e12) <= 25e6], key=lambda p: p['size'])
@@ -1006,17 +1023,28 @@ def cc_tasks(args):
             x['nth'] = nth[x['who']]
     PROG.set(candidates=dict(counts, uploaders=len({x['who'] for x in ups}),
                              uploaders_in_band0=len({x['who'] for x in ups if x['band'] == 0})))
+    tn = {}
+    for x in sorted(ups, key=lambda x: (x['male'], x['rank'])):
+        if any(p['kind'] == 'track' for p in x['picks']):
+            tn[x['who']] = tn.get(x['who'], 1 if x['who'] in nth else 0) + 1      # somebody with a voice file here is not new
+            x['tnth'] = tn[x['who']]
     plan = []
     for x in ups:
         b = x['band']
         for p in x['picks']:
-            if p is x['lead']:
-                if x['nth'] == 1 and b < 3:
+            if p['kind'] == 'track':
+                # a full track of somebody who has no voice file here counts as a new person; men first
+                if x['tnth'] == 1:
+                    plan.append(((1, 1.5, 0, x['male'], x['rank'], p['size'] or 0), x, p, 'full tracks tagged with a voice: first of each new uploader'))
+                else:
+                    plan.append(((1, 6, x['tnth'], x['male'], x['rank'], p['size'] or 0), x, p, 'full tracks tagged with a voice: further'))
+            elif p is x['lead']:
+                if x['nth'] == 1 and b != 3:
                     plan.append(((0, b, 0, x['male'], x['rank'], p['size'] or 0), x, p, 'first acapella of each uploader: ' + CC_BANDS[b]))
                 elif x['nth'] == 1:
                     plan.append(((1, 1, 0, x['male'], x['rank'], p['size'] or 0), x, p, 'first acapella of each uploader: rap'))
                 else:
-                    plan.append(((1, {0: 0, 1: 2, 2: 3, 3: 4}[b], x['nth'], x['male'], x['rank'], p['size'] or 0), x, p,
+                    plan.append(((1, {0: 0, 1: 2, 2: 3, 3: 4, 4: 5}[b], x['nth'], x['male'], x['rank'], p['size'] or 0), x, p,
                                  'further acapellas: ' + CC_BANDS[b]))
             elif cheap(p):
                 plan.append(((2, b, x.get('nth', 99), 0, x['rank'], p['size'] or 0), x, p, 'other files of the same uploads (second takes, small zips, text)'))
@@ -1079,7 +1107,9 @@ def cc_fetch(p, url, dest, common, referer, folder, group_has_mix):
             lines.append(dict(common, key=url, kind='archive', role='none', bytes=0, path=None,
                               archive_bytes=zbytes, archive_sha1=zsha, note='unpacked into %d files, zip deleted' % len(lines)))
         return lines
-    rec = dict(common, kind=p['kind'], role={'acapella': 'voice', 'stems': 'mix', 'text': 'text'}[p['kind']])
+    rec = dict(common, kind=p['kind'], role={'acapella': 'voice', 'stems': 'mix', 'text': 'text', 'track': 'mix'}[p['kind']])
+    if p['kind'] == 'track':
+        rec['voice_note'] = 'the upload is tagged with a voice; no voice file in it'
     if p['kind'] == 'acapella' and group_has_mix:
         rec['has_mix'] = True
     finish_file(dest, rec)
@@ -2138,7 +2168,7 @@ def recent_rate(source):
 MILESTONES = [
     ('Every ccMixter uploader once: house and dance first, then every other sung style (a new singer with almost every file)',
      [('ccmixter', 'first acapella of each uploader: house'), ('ccmixter', 'first acapella of each uploader: electronic'),
-      ('ccmixter', 'first acapella of each uploader: other')]),
+      ('ccmixter', 'first acapella of each uploader: other'), ('ccmixter', 'first acapella of each uploader: voice files')]),
     ('Every house, dance and regional acapella of ccMixter (second and later ones of the same uploaders)', [('ccmixter', 'further acapellas: house')]),
     ('Every sung acapella of ccMixter in a compressed copy', [('ccmixter', 'further acapellas')]),
     ('Jamendo tracks with a voice tag in regional, house and dance styles', [('jamendo', 'voice tag')]),

@@ -19,7 +19,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 C = f"{ROOT}/models/corpus"; PY = f"{C}/.venv/bin/python"
 THREADS = os.environ.get("CORPUS_THREADS", "3")
 for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS", "NUMEXPR_NUM_THREADS"): os.environ[k] = THREADS
-if os.path.exists(PY) and os.path.realpath(sys.prefix) != os.path.realpath(f"{C}/.venv"):
+if os.path.exists(PY) and os.path.realpath(sys.prefix) != os.path.realpath(f"{C}/.venv") and sys.argv[1:2] != ["mlxhear"]:
     os.execv(PY, [PY, os.path.abspath(__file__), *sys.argv[1:]])
 os.environ.setdefault("HF_HUB_OFFLINE", "1"); os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 warnings.filterwarnings("ignore")
@@ -172,25 +172,76 @@ def align(y, words, path=None, lp=None, flex=True):
 
 # ---------------------------------------------------------------- words by speech-to-text
 _W = {}
+STT = os.environ.get("CORPUS_STT", "cpu")    # which speech-to-text hears the words: "cpu" (faster-whisper small, on the processor), "mlx" (Whisper large-v3-turbo
+MLXPY = f"{ROOT}/models/mlx/.venv/bin/python"  # through MLX on the graphics chip, in a helper process), "auto" (mlx when its model and environment are there)
+TURBO = f"{C}/whisper-turbo-mlx"
+
+
+def _stt():
+    return "mlx" if STT == "mlx" or (STT == "auto" and os.path.exists(f"{TURBO}/weights.safetensors") and os.path.exists(MLXPY)) else "cpu"
+
+
+def _pick(top, p_top, p_en):
+    """Speech-to-text guesses the language of singing badly (English house vocals come back as Korean or Welsh), so unless it is very sure of another
+    language the words are heard as English. Returns (language, how sure)."""
+    if top != "en" and p_top >= .85 and p_en < .05: return top, float(p_top)
+    return "en", float(max(p_en, 1 - p_top) if top != "en" else p_top)
+
+
 def hear(y, lang=None):
     """Words with times and how sure the listener is of each. y: mono 44.1 kHz. Returns (words [(text, start, end, probability)], language, its probability).
-    Speech-to-text guesses the language of singing badly (English house vocals come back as Korean or Welsh), so unless it is very sure of another
-    language the words are heard as English; words that were not English then show up as low probabilities and as sounds the aligner cannot place."""
-    from faster_whisper import WhisperModel
+    A language given by the caller (the source states it) is used as it is. Words that were not in the language heard show up as low probabilities
+    and as sounds the aligner cannot place."""
     from scipy.signal import resample_poly
+    z = resample_poly(np.asarray(y, "f4"), 160, 441).astype("f4"); z = z / (np.abs(z).max() + 1e-9) * .7; p_top = 1.
+    if _stt() == "mlx" and not _W.get("mlx-broken"):
+        try: return _hear_mlx(z, lang)
+        except Exception as e: _W["mlx-broken"] = True; print(f"! speech-to-text on the graphics chip failed ({str(e)[:120]}); this job goes on with the processor's", flush=True)
+    from faster_whisper import WhisperModel
     name = os.environ.get("CORPUS_WHISPER", "small")
     if name not in _W: _W[name] = WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=int(THREADS))
-    z = resample_poly(np.asarray(y, "f4"), 160, 441).astype("f4"); z = z / (np.abs(z).max() + 1e-9) * .7; p_top = 1.
     if lang is None:
         lang = "en"
-        try:
-            top, p_top, allp = _W[name].detect_language(z); p_en = dict(allp).get("en", 0.)
-            if top != "en" and p_top >= .85 and p_en < .05: lang = top   # heard in its own language: the words cut the phrases; its sounds wait for a recogniser
-            else: p_top = max(p_en, 1 - p_top) if top != "en" else p_top
+        try: top, p_top, allp = _W[name].detect_language(z); lang, p_top = _pick(top, p_top, dict(allp).get("en", 0.))
         except Exception: pass
     seg, info = _W[name].transcribe(z, language=lang, beam_size=5, temperature=0., condition_on_previous_text=False, word_timestamps=True, vad_filter=False)
     W = [(w.word.strip(), float(w.start), float(w.end), float(w.probability)) for s in seg for w in (s.words or []) if w.word.strip()]
     return W, lang, float(p_top)
+
+
+def _hear_mlx(z, lang):
+        import subprocess, soundfile as sf
+        w = _W.get("mlx")
+        if w is None or w.poll() is not None:
+            os.makedirs(f"{ROOT}/TEMPORARY/corpus/tmp", exist_ok=True)
+            w = _W["mlx"] = subprocess.Popen([MLXPY, os.path.abspath(__file__), "mlxhear", TURBO], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(f"{ROOT}/TEMPORARY/corpus/tmp/mlx-hear.log", "a"), text=True)
+        f = f"{ROOT}/TEMPORARY/corpus/tmp/hear-{os.getpid()}.wav"; sf.write(f, z, 16000, subtype="FLOAT"); w.stdin.write(json.dumps(dict(file=f, lang=lang)) + "\n"); w.stdin.flush()
+        while True:
+            l = w.stdout.readline()
+            if not l: raise RuntimeError("the MLX speech-to-text helper stopped (see TEMPORARY/corpus/tmp/mlx-hear.log)")
+            if l.startswith("@@"): r = json.loads(l[2:]); break
+        try: os.remove(f)
+        except OSError: pass
+        if r.get("error"): raise RuntimeError(f"MLX speech-to-text: {r['error']}")
+        return [tuple(q) for q in r["words"]], r["lang"], float(r["p"])
+
+
+def mlx_hear_worker(model):
+    """The helper's side (runs under models/mlx/.venv): Whisper large-v3-turbo through MLX, one line in and one line out per stretch of singing."""
+    import mlx.core as mx, mlx_whisper, soundfile as sf
+    from mlx_whisper.transcribe import ModelHolder
+    from mlx_whisper.audio import N_FRAMES, N_SAMPLES, log_mel_spectrogram, pad_or_trim
+    for l in sys.stdin:
+        try:
+            q = json.loads(l); z, _ = sf.read(q["file"], dtype="float32"); lang = q.get("lang"); p = 1.
+            if lang is None:
+                m = ModelHolder.get_model(model, mx.float16); mel = log_mel_spectrogram(z, n_mels=m.dims.n_mels, padding=N_SAMPLES)
+                _, pr = m.detect_language(pad_or_trim(mel, N_FRAMES, axis=-2).astype(mx.float16)); top = max(pr, key=pr.get); lang, p = _pick(top, float(pr[top]), float(pr.get("en", 0.)))
+            r = mlx_whisper.transcribe(z, path_or_hf_repo=model, language=lang, temperature=0., condition_on_previous_text=False, word_timestamps=True, verbose=None)
+            W = [(w["word"].strip(), float(w["start"]), float(w["end"]), float(w["probability"])) for s in r["segments"] for w in s.get("words", []) if w["word"].strip()]
+            out = dict(words=W, lang=lang, p=p)
+        except Exception as e: out = dict(error=f"{type(e).__name__}: {e}")
+        sys.stdout.write("@@" + json.dumps(out) + "\n"); sys.stdout.flush()
 
 
 # ---------------------------------------------------------------- teaching it
@@ -317,7 +368,8 @@ def main():
     a = sys.argv[1:]
     if not a: print(__doc__); return
     opt = lambda k, d=None: a[a.index(k) + 1] if k in a and a.index(k) + 1 < len(a) else d
-    if a[0] == "train": train(hold=opt("--hold"), steps=int(opt("--steps", 4000)))
+    if a[0] == "mlxhear": mlx_hear_worker(a[1])
+    elif a[0] == "train": train(hold=opt("--hold"), steps=int(opt("--steps", 4000)))
     elif a[0] == "test": test(hold=opt("--hold") if "--hold" in a else None)
     elif a[0] == "adopt": os.replace(CK.replace(".pt", "-new.pt"), CK); log(f"the newly trained aligner is now the one in use ({os.path.relpath(CK, ROOT)})")
     else:
