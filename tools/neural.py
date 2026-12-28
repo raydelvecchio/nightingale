@@ -118,6 +118,7 @@ KNOWN = dict(
     liee=("a woman, a husky alto", "https://github.com/julieraptor/DIFFSINGER-LIEE-Immortal-Idol/releases/download/MM2.8/Diffsinger.LIEE.Immortal.Idol.MM.2.8.JubiLIEE.2025.1.1.zip", 609269753, "d9fd90e61186f6397c148e3817832bd547d1f13b2ba7ba3d812efe020328fa12", "", "github.com/julieraptor/DIFFSINGER-LIEE-Immortal-Idol"))
 SHARED = dict(azure=("vocoders/pc_nsf_hifigan_44.1k_hop512_128bin_2025.02", "https://github.com/openvpi/vocoders/releases/download/pc-nsf-hifigan-44.1k-hop512-128bin-2025.02/pc_nsf_hifigan_44.1k_hop512_128bin_2025.02.oudep",
                      52760610, "ba7d43142d41f6900c8264b5662ca7125a50feb8760bb8b9615c61a8f5e6902e", "github.com/openvpi/vocoders"))  # a sound stage a voice needs and does not ship
+MEASURED = dict(azure=(50, 83), tiger=(46, 65), leona=(54, 71), triton=(46, 67), apollo=(46, 63), nishiren=(44, 67))  # each one's comfortable range as `range` measured it (25 lines sung and listened to): `fetch` puts it beside the voice
 GENDER = dict(azure=1.)  # how far `gender` may go: azure takes all of it, the others turn to noise beyond a little (tiger at 0.35), so they are held to 0.15
 CHARACTER = dict(ana={}, leo={}, nox=dict(gender=.35), wisp=dict(breath=5., tension=-.4, energy=-2.), belt=dict(tension=.5, energy=3.))
 ort.set_default_logger_severity(3)
@@ -781,6 +782,7 @@ def fetch(name):
             with tarfile.open(arc) as t: t.extractall(tmp, [m for m in t.getmembers() if safe(m.name) and (m.isfile() or m.isdir()) and (not inner or m.name.lstrip("./").startswith(inner + "/"))], filter="data")
         if os.path.isdir(to): os.rmdir(to)
         os.replace(os.path.join(tmp, inner) if inner else tmp, to); shutil.rmtree(tmp, ignore_errors=True); os.remove(arc)
+        if to.endswith(f"voices/{name}") and name in MEASURED and not os.path.exists(f"{to}/range.json"): json.dump(dict(low=MEASURED[name][0], high=MEASURED[name][1]), open(f"{to}/range.json", "w"))
     if name not in banks(): raise ValueError(f"{name} was unpacked into models/svs/voices/{name} but no voice was found in it")
     if todo: flat([name]); print(f"{name} is here ({time.time() - t0:.0f} s)", flush=True)
 
@@ -803,7 +805,7 @@ def flat(names=None):
     if not os.path.exists(wf):
         import cmudict
         d = cmudict.dict(); open(wf, "w").write("".join(f"{w} {' '.join(d[w][0])}\n" for w in sorted(d) if re.fullmatch(r"[a-z']+", w)))
-    for nm in names or banks():
+    for nm in banks() if names is None else names:
         b = bank(nm); A = b.cfg; top = f"{SVS}/voices/{nm}"; rel = lambda f: os.path.relpath(f, SVS); L = [["sing", 1], ["voice", nm], ["hop", repr(b.hop)], ["lim", repr(GENDER.get(nm, .15))], ["lend", LEND.get(nm, "-")]]
         vd = next((d for d in (os.path.join(A["_dir"], str(A.get("vocoder", "dsvocoder"))), A["_dir"] + "/dsvocoder", f"{SVS}/vocoders/{A.get('vocoder')}") if os.path.exists(d + "/vocoder.yaml")), None)
         try:

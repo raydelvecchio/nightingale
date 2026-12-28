@@ -631,8 +631,9 @@ def pattern_notes(toks):
     return out
 
 
-def chords(S):
-    """{16th step of the song: the notes its chord and bass tracks sound there}. Tracks that play one high note at a time (leads, arps) are left out: they are tune, not harmony."""
+def chords(S, leads=False):
+    """{16th step of the song: the notes its chord and bass tracks sound there}. Tracks that play one high note at a time (leads, arps) are left out: they are tune, not harmony.
+    leads: the notes of those tracks instead."""
     P = {nm: pattern_notes(p["steps"]) for nm, p in S["patterns"].items() if S["tracks"].get(p["track"], {}).get("kind") in ("synth", "keys")}; use = set()
     for nm, seq in P.items():
         ns = [m for s in seq for m in s]
@@ -640,7 +641,7 @@ def chords(S):
     out = {}; bar = 0
     for sec in S["sections"]:
         for u in sec["uses"]:
-            nm, _, ch = u.partition("["); seq = P.get(nm) if nm in (use or P) else None
+            nm, _, ch = u.partition("["); seq = P.get(nm) if ((bool(use) and nm not in use) if leads else nm in (use or P)) else None
             if not seq: continue
             o = dict(a.split("=", 1) for a in ch.rstrip("]").split(",") if "=" in a); on = o.get("on", "").split("/")
             for s in range(sec["bars"] * 16):
@@ -649,6 +650,147 @@ def chords(S):
                 if seq[s % len(seq)]: out.setdefault(bar * 16 + s, set()).update(seq[s % len(seq)])
         bar += sec["bars"]
     return out
+
+
+# ---------------------------------------------------------------- the key: a sung note against what the song plays under it
+PENTA = dict(minor=(0, 3, 5, 7, 10), major=(0, 2, 4, 7, 9))  # the five notes of a key that a hook leans on. In minor keys they are the five the person's records sing most (`steer.py study`)
+APART = {1: "a semitone", 11: "a semitone", 6: "a tritone"}  # the distances that are heard as the wrong key when a sung note is held against a note of the track
+
+
+def under(C, a, b, back=8):
+    """The notes a song sounds from 16th step a up to step b, and whether they sound during it (True) or are only the last ones heard before it, half a bar back at most (False)."""
+    a = int(math.floor(a + 1e-6)); b = max(int(math.ceil(b - 1e-6)), a + 1); n = set()
+    for s in range(a, b): n |= set(C.get(s, ()))
+    if n: return n, True
+    for s in range(a - 1, a - 1 - back, -1):
+        if C.get(s): return set(C[s]), False
+    return set(), False
+
+
+def implied(notes, key):
+    """The notes (0-11) of the chord that sounding notes imply: three or more different notes are the chord. With fewer, the lowest is its root and the key gives the third, fifth and
+    seventh over it. Nothing sounding: the key's own chord."""
+    pcs = {n % 12 for n in notes}; sc = scale(key)
+    if len(pcs) >= 3: return pcs
+    r = min(notes) % 12 if notes else sc[0]
+    return pcs | {r} | ({sc[(sc.index(r) + k) % 7] for k in ((2, 4, 6) if notes else (2, 4))} if r in sc else {(r + 7) % 12})
+
+
+def stressof(syl):
+    """How strongly each syllable of a written phrase is spoken (2 stressed, 1 half, 0 weak), from its words."""
+    out = []; i = 0
+    while i < len(syl):
+        n = max(1, syl[i]["of"]); w = word(syl[i]["word"]).replace("/", "")
+        try: st = [q["stress"] for q in wordsof(w)]
+        except ValueError: st = []
+        out += (st + [0 if st else 2] * n)[:n]; i += n
+    return out
+
+
+def laid(syl, at, stress=None):
+    """A phrase as the key check reads it: one row per sung note with its word, note, first and last 16th step of the song, stress, and whether it ends the phrase. at: the song step of
+    the line's beat 0."""
+    st = stress or stressof(syl); Y = []
+    for y, s in zip(syl, st):
+        for j, m in enumerate(y["midi"]): Y.append(dict(word=word(y["word"]).split("/")[min(y["k"], word(y["word"]).count("/"))], m=int(m), a=at + 4 * y["edges"][j], b=at + 4 * y["edges"][j + 1], stress=s if j == 0 else 0, end=False, y=y, j=j))
+    if Y: Y[-1]["end"] = True
+    return Y
+
+
+def sour(Y, i, H, Ld, key):
+    """Why the note of row i of a line (see laid) does not agree with the song under it: a list of (kind, words), empty when it agrees. H: chords(song), Ld: chords(song, leads=True).
+    The rules: (1) a note of the key; (2) never a semitone or a tritone from a bass or chord note that sounds under it (for a stressed or held syllable also the last one heard before
+    it), nor a semitone from a lead note under a stressed or held syllable; (3) a stressed or held syllable sings one of the key's five main notes or a note the track plays there, and
+    a weak one leaves those only as a short passing note, by step."""
+    y = Y[i]; m = y["m"]; pc = m % 12; t, mode = tonic(key); sc = scale(key); ln = y["b"] - y["a"]; strong = y["stress"] == 2 or ln >= 4 - 1e-6 or y["end"]; out = []
+    if "_c" not in y:
+        snd, during = under(H or {}, y["a"], y["b"]); ls = under(Ld or {}, y["a"], y["b"], 0)[0] if Ld else set(); y["_c"] = (snd, during, {n % 12 for n in snd}, ls)
+    snd, during, pcs, ls = y["_c"]
+    if pc not in sc: out.append(("key", f"{note(m)} is not a note of {key}"))
+    if pc not in pcs and (strong or (during and ln >= 2 - 1e-6)):
+        hit = next((n for n in sorted(snd) if (pc - n) % 12 in APART), None)
+        if hit is not None: out.append(("clash", f"{note(m)} over {'a bass' if hit < 48 else 'a chord note'} {NAMES[hit % 12]}, {APART[(pc - hit) % 12]} apart"))
+    if strong and pc not in pcs and pc not in {n % 12 for n in ls}:
+        hit = next((n for n in sorted(ls) if (pc - n) % 12 in (1, 11)), None)
+        if hit is not None: out.append(("clash", f"{note(m)} against the lead's {NAMES[hit % 12]}, a semitone apart"))
+    if pc in sc and pc not in {(t + x) % 12 for x in PENTA[mode]} and pc not in pcs:
+        five = " ".join(NAMES[(t + x) % 12] for x in PENTA[mode])
+        if strong: out.append(("five", f"{note(m)} is {'held' if ln >= 4 - 1e-6 or y['end'] else 'stressed'} on a note outside the five this key leans on ({five}), and nothing in the track plays {NAMES[pc]} there"))
+        elif not (ln <= 2 + 1e-6 and 0 < i < len(Y) - 1 and 0 < abs(Y[i - 1]["m"] - m) <= 2 and abs(Y[i + 1]["m"] - m) <= 2): out.append(("five", f"{note(m)} is outside the five notes this key leans on ({five}) and is not a short passing note between two of them"))
+    return out
+
+
+def agree(Y, i, H, Ld, key, pool):
+    """The notes of pool that agree with the song under row i, best first. A stressed or held syllable takes the chord the bass and chords imply there (root, third, fifth, seventh)
+    before any other note; then the nearest to the note it has, the lower one first."""
+    y = Y[i]; keep = y["m"]; ok = []
+    for m in pool:
+        y["m"] = m
+        if not sour(Y, i, H, Ld, key): ok.append(m)
+    y["m"] = keep; strong = y["stress"] == 2 or y["b"] - y["a"] >= 4 - 1e-6 or y["end"]; ct = implied(y["_c"][0], key) if strong else set()
+    return sorted(ok, key=lambda m: (bool(ct) and m % 12 not in ct, abs(m - keep), m))
+
+
+def settle(Y, H, Ld, key, pool):
+    """A drawn line made to agree with the song under it: stressed and held syllables first, each onto the nearest note of the chord there; then the weak ones between them, moved only
+    when they do not agree (a weak 16th keeps repeating the note before it). Returns the notes."""
+    strong = lambda y: y["stress"] == 2 or y["b"] - y["a"] >= 4 - 1e-6 or y["end"]
+    for want in (True, False, None):
+        for i, y in enumerate(Y):
+            if want is None:
+                if sour(Y, i, H, Ld, key): ok = agree(Y, i, H, Ld, key, pool); y["m"] = ok[0] if ok else y["m"]
+                continue
+            if strong(y) != want: continue
+            if not want and i and y["b"] - y["a"] < 2 - 1e-6:
+                keep = y["m"]; y["m"] = Y[i - 1]["m"]
+                if not sour(Y, i, H, Ld, key): continue
+                y["m"] = keep
+            ok = agree(Y, i, H, Ld, key, pool)
+            if ok and (want or y["m"] not in ok): y["m"] = ok[0]
+    return [y["m"] for y in Y]
+
+
+def clashes(song_path, only=None):
+    """Every sung line of a song against what the song plays under it, where each of its patterns puts it. Returns one row per fault: dict(line, bar, section, word, note, kind, says,
+    better: the nearest notes that agree there, phrase and row: where it is in the line)."""
+    G = song(song_path); H = chords(G); Ld = chords(G, True); out = []; clashes.read = {}
+    for ln in sunglines(song_path):
+        if only and ln["name"] != only: continue
+        seen = set()
+        for k, sn, first, pn, off in placed(G, ln["name"]) or [(None, "", 1, "", 0)]:
+            bar = first + off
+            if bar in seen: continue
+            seen.add(bar); at = (bar - 1) * 16; ns = [m for s in ln["syl"] for y in s for m in y["midi"]]; pool = [m for m in range(min(ns) - 5, max(ns) + 6) if m % 12 in scale(G["key"])]; got = set()
+            for p, s in enumerate(ln["syl"]):
+                Y = laid(s, at)
+                for i, y in enumerate(Y):
+                    f = sour(Y, i, H, Ld, G["key"]); got |= {n % 12 for n in y["_c"][0]}
+                    if f: out.append(dict(line=ln["name"], no=ln["no"], bar=bar, section=sn, word=y["word"], note=note(y["m"]), kind=f[0][0], says="; ".join(x[1] for x in f), better=[note(m) for m in agree(Y, i, H, Ld, G["key"], pool)[:2]], phrase=p, row=i, placed=k is not None))
+            clashes.read[ln["name"]] = clashes.read.get(ln["name"], []) + [(bar, sn, sorted(got), k is not None)]
+    return out
+
+
+def keycheck(song_path, only=None, fix=False, quiet=False):
+    """`steer.py check SONG.song [--line NAME] [--fix]`: prints one `!` line for every sung note that does not agree with the song under it, in plain words, with the notes that would;
+    --fix writes those notes into the song. Returns the number of faults left. Nothing is sung or loaded: it reads the song's text."""
+    F = clashes(song_path, only); G = song(song_path); t, mode = tonic(G["key"])
+    if fix and F:
+        T = open(song_path).read().rstrip("\n").split("\n"); L = {l["name"]: l for l in sunglines(song_path)}; done = []
+        for name in dict.fromkeys(f["line"] for f in F):
+            ln = L[name]; mine = [f for f in F if f["line"] == name and f["better"] and f["bar"] == min(x["bar"] for x in F if x["line"] == name)]
+            for f in mine:
+                Y = laid(ln["syl"][f["phrase"]], 0, [0] * len(ln["syl"][f["phrase"]])); r = Y[f["row"]]; r["y"]["midi"][r["j"]] = midi(f["better"][0]); done.append(f"{name}: '{f['word']}' {f['note']} -> {f['better'][0]} ({f['says']})")
+            if mine: T[ln["no"] - 1] = T[ln["no"] - 1].split("|")[0].rstrip() + " | " + " ".join(Score.text(dict(syl=s, note="")) for s in ln["syl"])
+        open(song_path, "w").write("\n".join(T) + "\n")
+        for d in done: print(f"changed {d}")
+        F = clashes(song_path, only)
+    if not quiet:
+        for name, rows in clashes.read.items():
+            for bar, sn, pcs, on in rows:
+                n = sum(f["line"] == name and f["bar"] == bar for f in F)
+                print(f"key     {name}" + (f" at bar {bar}" + (f" ({sn})" if sn else "") if on else " (in no section yet: read against the song's first bar)") + f": {G['key']}; under it the track plays {' '.join(NAMES[p] for p in sorted(pcs, key=lambda p: (p - t) % 12)) or 'no notes'}; " + ("every sung note agrees" if not n else f"{n} sung note{'s' * (n != 1)} do{'es' * (n == 1)} not"))
+    for f in F: print(f"! {f['line']}: '{f['word']}' {f['says']}" + (f". {' or '.join(f['better'])} agrees there" if f["better"] else "") + (f" (bar {f['bar']})" if sum(1 for r in clashes.read.get(f['line'], [])) > 1 else ""))
+    return len(F)
 
 
 def home(S, bar=None):
@@ -1153,18 +1295,21 @@ def rate_tune(syl, o, d, notes, C, at, last, table=None, mode="minor", t=0, movi
     return sum(parts) / len(parts)
 
 
-def lines(text, bpm, key, bars=2, feel=None, seed=1, span=(57., 69.), reg=0, C=None, at=0, n=700, once=False, usual=None, rules=False, around=False):
+def lines(text, bpm, key, bars=2, feel=None, seed=1, span=(57., 69.), reg=0, C=None, at=0, n=700, once=False, usual=None, rules=False, around=False, Ld=None, top=None):
     """Candidate lines for the words, best first. Each: score (0-100), its parts, steps (where each syllable starts on the 16th grid, then where the last ends), midi notes of the line and of
     its answer, and the shape of its tune. A stated score: 35% stress on strong or pushed places, 25% every syllable long enough for its sounds, 15% shape (held end, room to breathe, starts
     on the bar), 25% tune. Once the listener's records are studied, half of the stress part is how often their singers start a stressed or a weak syllable on that part of the beat,
     spacings of an 8th or more are drawn the way they space syllables, and a tune is also rated on their scale steps and moves between notes. The rules that protect the words are never
-    traded: no syllable shorter than its sounds, no stressed syllable on a lone 16th, weak 16ths on a repeated note, and no rhythm less singable than the best one by rule."""
+    traded: no syllable shorter than its sounds, no stressed syllable on a lone 16th, weak 16ths on a repeated note, and no rhythm less singable than the best one by rule.
+    The key is never traded either: every tune is settled on the song where it will play (C: chords(song), Ld: its leads, at: the 16th step of the song where the line starts) by the
+    rules of `sour`, the answer where the answer plays; with no song, on the key alone. top: the highest note unless high was asked for (where this voice is steady)."""
     import numpy as np
     syl = wordsof(text); N = len(syl); L = 16 * int(bars); sp = 15 / bpm; rng = np.random.default_rng(int(seed)); feel = feel or ("chant" if N / int(bars) >= 4.5 else "sung")
     if feel not in IOI: raise ValueError("a feel is chant or sung")
     table = None if rules else habits()
     lo, hi = span[0] + (.5 if reg < 0 else 1.5), span[1] - (.5 if reg > 0 else 1); t, mode = tonic(key)
     if hi > WORDTOP and lo <= WORDTOP - 5: hi = WORDTOP + .4  # a singer who can go higher still gets a line with words she can be understood on
+    if top and reg <= 0 and lo <= top - 5: hi = min(hi, top + .4)  # a hook sits in the middle of the voice, where it is steady, unless high was asked for
     target = (lo + hi) / 2 + 3 * reg - (1.5 if feel == "chant" else 2.5)  # the comfortable part of the range: its two ends are where a singer strains (the end that was asked for is opened a little)
     pick = lambda pc: min((m for m in range(int(math.ceil(lo)), int(hi) + 1) if m % 12 == pc), key=lambda m: abs(m - target), default=None)
     home_ = pick(t); fifth = pick((t + 7) % 12); what = "the key note"
@@ -1181,6 +1326,9 @@ def lines(text, bpm, key, bars=2, feel=None, seed=1, span=(57., 69.), reg=0, C=N
     if reg and usual:  # and every note stays on that side
         keep = [k for k in allowed if side(degree(home_, k, key))]; allowed = keep if len(keep) >= 2 and 0 in keep else allowed
     semi = {k: degree(home_, k, key) - home_ for k in allowed}; first = next((i for i, y in enumerate(syl) if y["stress"] == 2), 0); R = {}
+    pool = [degree(home_, k, key) for k in allowed]; back_ = {m: k for k, m in zip(allowed, pool)}; names_ = [y["word"].split("/")[y["k"]] for y in syl]
+    def fitted(o, d, at_):  # the tune settled on the song at the step where it plays: scale steps in, scale steps out
+        Y = [dict(word=names_[i], m=degree(home_, k, key), a=at_ + o[i], b=at_ + o[i + 1], stress=syl[i]["stress"], end=i == N - 1) for i, k in enumerate(d)]; return [back_[m] for m in settle(Y, C, Ld, key, pool)]
     W = {f: {k: list(v) for k, v in IOI[f].items()} for f in IOI}[feel]
     if table:  # the records' own spacing from an 8th up, mixed half and half into the rules; their 16ths are not taken (they did not survive the singing test)
         for st_, who_ in ((0, "weak"), (2, "strong")):
@@ -1208,12 +1356,12 @@ def lines(text, bpm, key, bars=2, feel=None, seed=1, span=(57., 69.), reg=0, C=N
             best = None
             for _ in range(5):
                 lows = [k for k in allowed if -5 <= semi[k] <= -2]  # a falling line comes down under the home note, and its answer comes home
-                last = 0 if once else min(lows) if shape == "fall" and lows else int(rng.choice([k for k in allowed if 2 <= semi[k] <= 7] or [allowed[-1]])); d = tune(syl, shape, allowed, rng, last, ln, semi=semi, table=table, mode=mode); notes = [degree(home_, k, key) for k in d]
+                last = 0 if once else min(lows) if shape == "fall" and lows else int(rng.choice([k for k in allowed if 2 <= semi[k] <= 7] or [allowed[-1]])); d = fitted(o, tune(syl, shape, allowed, rng, last, ln, semi=semi, table=table, mode=mode), at); notes = [degree(home_, k, key) for k in d]
                 if shape != "chant" and max(notes) - min(notes) < 3: continue  # a tune that is meant to move and stays on one note is a chant
                 q = rate_tune(syl, o, d, notes, C, at, min(allowed, key=lambda a: abs(a - last)), table, mode, t, shape != "chant")
                 if best is None or q > best[0]: best = (q, d, notes)
             if best is None: continue
-            q, d, notes = best; d2 = tune(syl, shape, allowed, rng, 0, ln, like=d, semi=semi, same=same); r = dict(R[o], tune=q); tot = .75 * rule(r) + .25 * q
+            q, d, notes = best; d2 = fitted(o, tune(syl, shape, allowed, rng, 0, ln, like=d, semi=semi, same=same), at + L); r = dict(R[o], tune=q); tot = .75 * rule(r) + .25 * q
             out.append(dict(score=round(100 * tot), rank=tot, parts={k: round(100 * v) for k, v in r.items() if k != "byrule"}, steps=o, notes=notes, answer=None if once else [degree(home_, k, key) for k in d2], shape=shape))
     out.sort(key=lambda c: -c["rank"]); a = []  # the first candidates each have another shape of tune and, where there is one nearly as good, another rhythm
     for strict in (True, False):
@@ -1367,7 +1515,7 @@ def say(text, who="", song_path=None, bar=None, bpm=None, key=None, bars=2, feel
     repeat. engine: neural (the DiffSinger voices the listener rated 4; the default) or own (the studio's model). With do_sing that singer sings it and it is checked. Returns the numbers."""
     import numpy as np
     G = song(song_path) if song_path else None; bpm = float(G["bpm"] if G else bpm or 128); key = G["key"] if G else key or "A minor"; who_ = cast(who) if engine == "own" else ncast(who, voice); C = chords(G) if G else None; b0 = home(G, bar)[0] if G else 1
-    R = lines(text, bpm, key, bars, feel, seed, tuple(who_["range"]), who_["notes"], C, (b0 - 1) * 16, once=once, usual=69 + 12 * math.log2(who_["hz"] / 440) if who_["hz"] else None, rules=rules, around=who_.get("around", who_["reg"] > 0 and not who_["notes"])); syl, cands, L = R["syl"], R["cands"][:max(1, int(takes))], 16 * R["bars"]
+    R = lines(text, bpm, key, bars, feel, seed, tuple(who_["range"]), who_["notes"], C, (b0 - 1) * 16, once=once, usual=69 + 12 * math.log2(who_["hz"] / 440) if who_["hz"] else None, rules=rules, around=who_.get("around", who_["reg"] > 0 and not who_["notes"]), Ld=chords(G, True) if G else None, top=who_.get("top")); syl, cands, L = R["syl"], R["cands"][:max(1, int(takes))], 16 * R["bars"]
     name = re.sub(r"[^a-z0-9]+", "_", " ".join(re.findall(r"[A-Za-z']+", text)[:4]).lower()).strip("_")[:28] or "line"; out = out or f"{ROOT}/songs/{name}.txt"; out = out if out.endswith(".txt") else f"{ROOT}/songs/{out}.txt"; st = setname(out)
     print(f"\"{text}\": {len(syl)} syllables as a {R['feel'] if R['feel'] == 'chant' else 'sung line'} over {R['bars']} bar{'s' * (R['bars'] != 1)} at {num(bpm)} BPM in {key}" + ("" if once else f", answered by a varied repeat ({2 * R['bars']} bars in all)") + (f"; made for bar {b0} of {rel(song_path)}" if G else ""))
     print(f"voice   {who_['what']} ({who_['singer']}), who sings {note(round(who_['range'][0]))} to {note(round(who_['range'][1]))}; the line sits around {note(R['home'])}, {R['homeis']}")
@@ -1518,7 +1666,11 @@ def study(path=None, quiet=False):
 # applied when the line is sung. Before a render, `sung` makes build/SONG/vox/NAME.wav for each statement and sings again only what changed.
 SUNGV = "1"  # raise it when the same statement would come out sounding different, and raise SUNG in the `nightingale` command file with it: that file decides, without starting Python, whether a render has anything to sing
 BARLEAD = 4  # beats of the sung file before beat 0: room for the breath and the consonants that open the line (the renderer plays them early)
-NVOICES = dict(azure=("woman", 50, 83, 64), leona=("woman", 54, 71, 62), tiger=("man", 46, 65, 52), canary=("man", 45, 65, 52))  # sex, lowest and highest comfortable note (`neural.py range`), the note a line sits best around
+NVOICES = dict(azure=("woman", 50, 83, 64, 67), leona=("woman", 54, 71, 64, 67), tiger=("man", 46, 65, 57, 62), triton=("man", 46, 67, 57, 62), canary=("man", 45, 65, 55, 62), apollo=("man", 46, 63, 52, 59))
+# sex, lowest and highest comfortable note, the note a line sits best around, and the top of a hook unless high is asked for. From `neural.py range` (the same line sung at every height, then
+# measured): azure reads best from D4 to G4 under A4, tiger 98 to 100 of 100 from E3 to D#4, triton 100 from D3 to D#4, apollo 97 to 100 from C3 to A3. A woman's hook stays under A4.
+RATED = dict(azure="azure", leona="leona", tiger="tiger", canary="canary", triton="triton/triton_tempest", apollo="apollo/apollo-hard")  # the voices the person rated 4, each in the colour he heard. Any other installed voice sings with a `!`
+DEEP = "deep baritone bass".split()  # asked of a man: apollo, a baritone
 NCTL = "gender breath tension energy voicing speed expr tune vib air life rate push tight key keep steps depth pitch".split()  # the neural singer's controls a line may set; tools/neural.py says what each does
 NTONE = [("soft gentle quiet tender sweet", dict(tension=-.4, breath=2), ""), ("breathy airy whispery whispered whisper sultry sexy intimate", dict(breath=5, tension=-.4), ""),
          ("belting belt belted powerful strong loud big shouting", dict(tension=.5), ""), ("husky raspy smoky gravelly hoarse", dict(breath=3, tension=-.3), "more air and a softer press: this singer has no rasp of its own"),
@@ -1538,10 +1690,14 @@ def ncast(who, voice=None):
     have = [v for v in NVOICES if os.path.isdir(f"{ROOT}/models/svs/voices/{v}")]
     if not have: raise ValueError("the neural singer has no voice installed (models/svs/voices)")
     sex = next((k for k in ("woman", "man") if has(SEXW[k])), None); reg = -1 if has(REGW["low"]) else 1 if has(REGW["high"]) else 0
-    spec = voice or next((w for w in W if w in have), None); nm = (spec or "").partition("/")[0]; used.add(nm)
+    spec = voice or next((w for w in W if w in have), None); nm = (spec or "").partition("/")[0]; used.add(nm); also = ""
     if nm and nm not in have: raise ValueError(f"no neural voice '{nm}'. Voices: {', '.join(have)}")
-    if not nm: nm = next((v for v in have if NVOICES[v][0] == (sex or "woman")), have[0])
-    vs, lo, hi, usual = NVOICES[nm]
+    if not nm and sex != "woman" and "apollo" in have and [w for w in W if w in DEEP] and (sex == "man" or not has(SEXW["woman"])): nm = "apollo"; used.update(DEEP); reg = 0; ok.append("deep: apollo, a baritone (the depth is the voice's own, so the notes are written where it sits)")
+    if not nm:
+        nm = next((v for v in have if NVOICES[v][0] == (sex or "woman")), have[0]); others = [v for v in have if v != nm and NVOICES[v][0] == NVOICES[nm][0] and v != "apollo"]
+        if others: also = f"; picked of {', '.join([nm] + others)}: --voice chooses another" + ("" if NVOICES[nm][0] == "woman" or "apollo" not in have else ", and 'a deep man' is apollo, a baritone")
+    if spec is None or "/" not in spec: spec = RATED.get(nm, nm) if spec is None or spec == nm else spec
+    vs, lo, hi, usual, top = NVOICES[nm]
     for f in glob.glob(f"{ROOT}/models/svs/voices/{nm}/**/range.json", recursive=True)[:1]:
         d = json.load(open(f)); lo, hi = d.get("low", lo), d.get("high", hi)
     if sex == vs: ok.append(f"{sex}: {nm}, a voice recorded by a {vs}")
@@ -1561,7 +1717,7 @@ def ncast(who, voice=None):
     if reg: ok.append(f"{', '.join(w for w in W if w in REGW['low'] + REGW['high'])}: the notes are written {'low' if reg < 0 else 'high'} in this voice's range" + (", and the throat is a little larger (gender)" if reg < 0 else ""))
     left = [w for w in W if w not in used and w not in FILL]
     if left: no.append(f"not understood, so not used: {', '.join(left)}")
-    return dict(singer=nm, spec=spec or nm, sex=vs, asked=sex, reg=reg, notes=reg, around=not reg, range=(float(lo), float(hi)), hz=440 * 2 ** ((usual - 69) / 12), what=f"the neural singer's voice {nm}, recorded by a {vs}",
+    return dict(singer=nm, spec=spec or nm, sex=vs, asked=sex, reg=reg, notes=reg, around=not reg, range=(float(lo), float(hi)), top=top, hz=440 * 2 ** ((usual - 69) / 12), what=f"the neural singer's voice {nm}, recorded by a {vs}" + also,
                 voice=f"{spec or nm} " + " ".join(f"{k}={num(v)}" for k, v in dict(dict(gender=0, breath=0, tension=0), **V).items()), ctl=V, ok=ok, near=near, no=no, step=0)
 
 
@@ -1682,7 +1838,7 @@ def line(song_path, text, who="", as_=None, at=None, bar=None, name=None, level=
     else: who_ = ncast(who, voice); ctl = {k: num(v) for k, v in who_["ctl"].items()}
     as_ = None if as_ in ("off", "none", "no") else as_ or (old["as_"] if old else None)
     if as_ and not os.path.exists(f"{ROOT}/singers/{as_}.wav"): raise ValueError(f"no singer '{as_}'. A line can be re-recorded as {', '.join(f'{k} ({v})' for k, v in REVOICE.items())}")
-    R = lines(text, G["bpm"], G["key"], bars, feel, seed, who_["range"], who_["notes"], chords(G), (b0 - 1) * 16, once=once, usual=69 + 12 * math.log2(who_["hz"] / 440), rules=rules, around=who_["around"])
+    R = lines(text, G["bpm"], G["key"], bars, feel, seed, who_["range"], who_["notes"], chords(G), (b0 - 1) * 16, once=once, usual=69 + 12 * math.log2(who_["hz"] / 440), rules=rules, around=who_["around"], Ld=chords(G, True), top=who_["top"])
     c = R["cands"][0]; syl = R["syl"]; nb = R["bars"]; ph = [phrase(syl, c["steps"], c["notes"], 0, R["feel"])] + ([] if once else [phrase(syl, c["steps"], c["answer"], 4 * nb, R["feel"])]); need = nb * (1 if once else 2)
     stmt = f"sing {name} voice={who_['spec']}" + (f" as={as_}" if as_ else "") + "".join(f" {k}={v}" for k, v in ctl.items()) + (f" seed={int(seed)}" if int(seed) != 1 else "") + " | " + " ".join(ph)
     T = open(song_path).read().rstrip("\n").split("\n"); body = lambda l: re.sub(r"(^|\s)#.*", "", l); find_ = lambda w, n=None: [i for i, l in enumerate(T) if body(l).split()[:1] == [w] and (n is None or body(l).split()[1:2] == [n])]
@@ -1711,7 +1867,14 @@ def line(song_path, text, who="", as_=None, at=None, bar=None, name=None, level=
     for head, rows in (("honoured", who_["ok"]), ("approximated", who_["near"])):
         for r in rows: print(f"  {head:<13}{r}")
     for r in who_["no"]: print(f"! cannot       {r}")
-    print(f"place   {where}; track {name}" + (f" at level {num(float(level))}" if level is not None else "") + f"\nwrote   {rel(song_path)} in {time.time() - t0:.1f} s:\n  {stmt}"); return dict(name=name, bar=b0, text=stmt)
+    if who_["singer"] not in RATED: print(f"! voice        the person has not rated {who_['singer']} 4 or more: put a take on the auditions page before it goes in a track. Rated: {', '.join(RATED)}")
+    print(f"place   {where}; track {name}" + (f" at level {num(float(level))}" if level is not None else ""))
+    if keycheck(song_path, name, quiet=True):  # the writer settles every note on the song, so this is rare: it checks its own line as any hand-written one is checked, and corrects it
+        left = keycheck(song_path, name, fix=True)
+        if left: print(f"! {left} note{'s' * (left != 1)} of '{name}' still do{'es' * (left == 1)} not agree with the track: change them by hand before it is heard")
+    else: keycheck(song_path, name)
+    stmt = next(l for l in open(song_path).read().split("\n") if l.split()[:2] == ["sing", name])
+    print(f"wrote   {rel(song_path)} in {time.time() - t0:.1f} s:\n  {stmt}"); return dict(name=name, bar=b0, text=stmt)
 
 
 def song_names(T):
@@ -1720,7 +1883,7 @@ def song_names(T):
 
 
 # ---------------------------------------------------------------- command line
-VALUED = ("--out", "--bpm", "--key", "--swing", "--range", "--song", "--tol", "--engine", "--feel", "--sound", "--bar", "--voice", "--write", "--seed", "--level", "--rounds", "--hold", "--back", "--oct", "--lines", "--takes", "--who", "--bars", "--as", "--at", "--name")
+VALUED = ("--out", "--bpm", "--key", "--swing", "--range", "--song", "--tol", "--engine", "--feel", "--sound", "--bar", "--voice", "--write", "--seed", "--level", "--rounds", "--hold", "--back", "--oct", "--lines", "--takes", "--who", "--bars", "--as", "--at", "--name", "--line")
 
 
 def args(a):
@@ -1747,6 +1910,8 @@ def main(a):
     if c == "fit" and pos:
         span = tuple(midi(x) for x in o["range"].split("-")) if o.get("range") else None
         fit(find(pos[0]), find(pos[1], ("songs", "starters")) if len(pos) > 1 else None, o.get("bpm"), o.get("key"), o.get("swing"), o.get("out"), bool(o.get("half")), bool(o.get("straight")), bool(o.get("snap")), span)
+    elif c == "check" and pos and pos[0].endswith(".song"):  # a song: its sung lines against what it plays under them (the key). The gate (tools/ear.py) calls exactly this
+        if keycheck(find(pos[0], ("songs", "starters")), o.get("line"), bool(o.get("fix"))): sys.exit(1)
     elif c == "check" and pos:
         bad = check(find(pos[0]), pos[1] if len(pos) > 1 else None, pos[2] if len(pos) > 2 else None, find(o["song"], ("songs", "starters")) if o.get("song") else None, float(o.get("tol", 20)), words=not o.get("fast"), each=bool(o.get("each")))
         print("nothing to fix" if not bad else f"{bad} thing{'s' * (bad != 1)} to fix")

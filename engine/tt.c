@@ -22,7 +22,7 @@
 
 typedef struct { char k[16], v[64]; } KV;
 typedef struct { KV kv[MAXKV]; int n; } Opts;
-typedef struct { char id[32]; float *d; int n, lead; } Vox;
+typedef struct { char id[32]; float *d; int n, lead, ch; } Vox; // ch 2: a sung line that went through the vocal chain, with its room in the file
 typedef struct { char set[32], art[32]; int vel, n; float *L, *R; } Smp; // one recording: set/art-v2-1.wav
 typedef struct { char name[32], kind[16]; Opts o; int line; } Track;
 typedef struct { int nn; float hz[6]; int vox, len, slide; float vel, off; char on, open, throw_, back; int prob, every, roll; char art[32]; } Step;
@@ -46,6 +46,9 @@ static int N, bars, lineno, stems;
 static double spstep;
 static char *outdir, *voxdir, *mute = "", *solo = "";
 static int *kicks, nk;
+#define LEADLOW -7.f
+#define LEADPRES -5.5f
+#define LEADTOP -11.f
 static double *mixL, *mixR, *leadL, *leadR; static int nlead; // lead tracks (lead=1) are left out when the master measures the balance, so a voice in front is not turned down to fit
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static float *heldL[MAXT], *heldR[MAXT]; static int held[MAXT], inmix; static char *evb[MAXT]; static size_t evn[MAXT]; // finished tracks, and their lines of events.tsv, wait here to go out in track order
@@ -110,7 +113,7 @@ static float *readwav(const char *p, int *n, int *chans) { // 16 or 24-bit 44.1k
 }
 static void loadvox(const char *id) {
     char p[1200]; snprintf(p, sizeof p, "%s/%s.wav", voxdir, id); if (nV == MAXP) die("too many voices");
-    Vox *v = &V[nV++]; name(v->id, id); int c = 1; v->d = readwav(p, &v->n, &c); if (!v->d || c != 1) die("voice '%s' has not been generated", id);
+    Vox *v = &V[nV++]; name(v->id, id); int c = 1; v->d = readwav(p, &v->n, &c); if (!v->d || c < 1 || c > 2) die("voice '%s' has not been generated", id); v->ch = c;
     snprintf(p, sizeof p, "%s/%s.lead", voxdir, id); FILE *f = fopen(p, "r"); if (f) { if (fscanf(f, "%d", &v->lead) != 1 || v->lead < 0) v->lead = 0; fclose(f); }
 }
 static int cmps(const void *a, const void *b) { const Smp *x = a, *y = b; int c = strcmp(x->set, y->set); if (!c) c = strcmp(x->art, y->art); return c ? c : x->vel - y->vel; }
@@ -381,6 +384,14 @@ static void synth(const Track *t, Bus *b, const Ev *e, uint32_t *rs) {
 static void voxhit(const Track *t, Bus *b, const Ev *e) {
     const Vox *v = &V[e->st.vox]; int s0 = (int)(e->st.off * spstep), n = v->n - s0, st = e->st.len > 1 || e->st.roll > 1 || e->st.off > 0 ? e->len : 0; if (n <= 0) return; if (st && st < n) n = st;
     float w = num(&t->o, "width", 0), r = powf(2, num(&t->o, "pitch", 0) / 12); int m = (int)(n / r);
+    if (v->ch == 2) { // already stereo: played as it is
+        for (int i = 0; i < m; i++) {
+            float g = e->st.vel * fminf(1, i / 90.f) * (i > m - 500 ? (m - i) / 500.f : 1), q = i * r, l = 0, rr = 0; if (e->st.back) q = n - 1 - q; q += s0; int j = (int)floorf(q); float f = q - j;
+            if (j >= s0 && j + 1 < v->n && j < s0 + n) { l = v->d[2 * j] + f * (v->d[2 * j + 2] - v->d[2 * j]); rr = v->d[2 * j + 1] + f * (v->d[2 * j + 3] - v->d[2 * j + 1]); }
+            put(b, e->at - (e->st.off > 0 ? 0 : (int)(v->lead / r)) + i, l * g, rr * g);
+        }
+        return;
+    }
     for (int i = 0; i < m; i++) {
         float x[3], g = e->st.vel * fminf(1, i / 90.f) * (i > m - 500 ? (m - i) / 500.f : 1); double w0 = sin(PI2 * .7 * i / SR) * 90; int lag[3] = {0, (int)(800 + w0), (int)(1150 - w0)};
         for (int k = 0; k < (w > 0 ? 3 : 1); k++) { float q = (i - lag[k]) * r; if (e->st.back) q = n - 1 - q; q += s0; int j = (int)floorf(q); x[k] = j >= s0 && j + 1 < v->n && j < s0 + n ? v->d[j] + (q - j) * (v->d[j + 1] - v->d[j]) : 0; }
@@ -688,6 +699,22 @@ int main(int c, char **v) {
     for (int i = 0; i < nc; i++) if (pthread_create(&th[i], 0, worker, 0)) { if (!i) { fprintf(stderr, "cannot start a thread\n"); return 1; } nc = i; }
     for (int i = 0; i < nc; i++) pthread_join(th[i], 0);
     if (stems) { char fn[1200]; snprintf(fn, sizeof fn, "%s/events.tsv", outdir); FILE *f = fopen(fn, "w"); if (f) { for (int i = 0; i < nT; i++) fwrite(evb[i], 1, evn[i], f); fclose(f); } }
+    // a track in front (lead=1, usually the voice) against the band while it sounds: how loud it is next to everything else, and how much it has of 2-8 kHz and of the top
+    // next to the band's. Measured before the master, which treats both alike. Printed after every render, with a `!` when the voice is quieter or duller than released records keep it
+    float lb[3] = {0, 0, 0}; int lbon = 0;
+    if (nlead) {
+        int W = SR / 20, nw = N / W; float *en = malloc(4 * (size_t)(nw + 1)), top = 0; double P[2][3] = {{0}}, z[2][2][2][4] = {{{{0}}}}, c[2][5];
+        for (int k = 0; k < nw; k++) { double q = 0; for (int i = k * W; i < (k + 1) * W; i++) q += leadL[i] * leadL[i] + leadR[i] * leadR[i]; en[k] = (float)q; if (en[k] > top) top = en[k]; }
+        for (int q = 0; q < 2; q++) { double w0 = PI2 * (q ? 8000. : 2000.) / SR, al = sin(w0) / 1.4142, cs = cos(w0), a0 = 1 + al; c[q][0] = (1 + cs) / 2 / a0; c[q][1] = -(1 + cs) / a0; c[q][2] = c[q][0]; c[q][3] = -2 * cs / a0; c[q][4] = (1 - al) / a0; } // high-pass at 2 and at 8 kHz
+        for (int i = 0; i < nw * W; i++) {
+            double x[2][2] = {{leadL[i], leadR[i]}, {mixL[i] - leadL[i], mixR[i] - leadR[i]}}; int on = top > 0 && en[i / W] > top * 1e-3f; if (!on) continue; lbon++; // only while it sounds: within 30 dB of its loudest twentieth of a second
+            for (int w = 0; w < 2; w++) for (int ch = 0; ch < 2; ch++) {
+                double y[2]; for (int q = 0; q < 2; q++) { double *u = z[w][ch][q]; y[q] = c[q][0] * x[w][ch] + c[q][1] * u[0] + c[q][2] * u[1] - c[q][3] * u[2] - c[q][4] * u[3]; u[1] = u[0]; u[0] = x[w][ch]; u[3] = u[2]; u[2] = y[q]; }
+                P[w][0] += x[w][ch] * x[w][ch]; P[w][1] += y[0] * y[0] - y[1] * y[1]; P[w][2] += y[1] * y[1];
+            }
+        }
+        for (int k = 0; k < 3; k++) lb[k] = P[1][k] > 1e-12 && P[0][k] > 1e-12 ? (float)(10 * log10(P[0][k] / P[1][k])) : 0; if (P[1][0] <= 1e-9) lbon = 0; free(en);
+    }
     float *a = malloc(4 * (size_t)N), *b = malloc(4 * (size_t)N), *L = malloc(4 * (size_t)N), *R = malloc(4 * (size_t)N), *wk[4], eq[6] = {0}, got6[6] = {0}; for (int k = 0; k < 4; k++) wk[k] = malloc(4 * (size_t)N);
     for (int k = 0; k < 3; k++) for (int j = 0; j < 24; j++) { double d = j - 11 - (k + 1) * .25, w = .5 + .5 * cos(PI2 / 2 * d / 12.5); tp[k][j] = (float)(sin(PI2 / 2 * d) / (PI2 / 2 * d) * w); }
     double g = 1, m = -99;
@@ -702,7 +729,7 @@ int main(int c, char **v) {
     float tpk = 0, *px[3] = {L, R, wk[0]}; each(peak, px, npiece); for (int i = 0; i < npiece; i++) tpk = fmaxf(tpk, wk[0][i]);
     char fn[1200]; snprintf(fn, sizeof fn, "%s/mix.wav", outdir); wav(fn, L, R, N);
     snprintf(fn, sizeof fn, "%s/info.json", outdir); FILE *f = fopen(fn, "w"); if (!f) { fprintf(stderr, "cannot write %s\n", fn); return 1; }
-    fprintf(f, "{\"title\":"); jstr(f, title); fprintf(f, ",\"key\":"); jstr(f, key); fprintf(f, ",\"bpm\":%g,\"bars\":%d,\"seconds\":%.2f,\"lufs\":%.1f,\"true_peak\":%.2f,\"gain\":%.6g,\"drive\":%g,\"eq\":[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f],\"balance\":[%.1f,%.1f,%.1f,%.1f,%.1f,%.1f],\"sections\":[", bpm, bars, (double)N / SR, m, 20 * log10(tpk + 1e-9), g, mdrive, eq[0], eq[1], eq[2], eq[3], eq[4], eq[5], got6[0], got6[1], got6[2], got6[3], got6[4], got6[5]);
+    fprintf(f, "{\"title\":"); jstr(f, title); fprintf(f, ",\"key\":"); jstr(f, key); fprintf(f, ",\"bpm\":%g,\"bars\":%d,\"seconds\":%.2f,\"lufs\":%.1f,\"true_peak\":%.2f,\"gain\":%.6g,\"drive\":%g,\"eq\":[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f],\"balance\":[%.1f,%.1f,%.1f,%.1f,%.1f,%.1f],\"lead\":[%.1f,%.1f,%.1f,%.1f],\"sections\":[", bpm, bars, (double)N / SR, m, 20 * log10(tpk + 1e-9), g, mdrive, eq[0], eq[1], eq[2], eq[3], eq[4], eq[5], got6[0], got6[1], got6[2], got6[3], got6[4], got6[5], lb[0], lb[1], lb[2], (double)lbon / SR);
     for (int i = 0; i < nS; i++) { fprintf(f, "%s{\"name\":", i ? "," : ""); jstr(f, S[i].name); fprintf(f, ",\"bar\":%d,\"bars\":%d,\"story\":", S[i].bar, S[i].bars); jstr(f, S[i].story ? S[i].story : ""); fputc('}', f); }
     fprintf(f, "],\"mix\":["); for (int k = 0; k < 1000; k++) { float x = 0; for (int i = (int)((int64_t)k * N / 1000); i < (int)((int64_t)(k + 1) * N / 1000); i++) x = fmaxf(x, fabsf(L[i])); fprintf(f, "%s%.2f", k ? "," : "", x); }
     fprintf(f, "],\"tracks\":["); for (int i = 0; i < nT; i++) { fprintf(f, "%s{\"name\":", i ? "," : ""); jstr(f, T[i].name); fprintf(f, ",\"kind\":\"%s\",\"gain\":%g,\"rms\":%.1f,\"level\":%.1f,\"peaks\":[", T[i].kind, num(&T[i].o, "gain", 0), rmsdb[i], loudest[i]); for (int k = 0; k < 1000; k++) fprintf(f, "%s%.3g", k ? "," : "", peaks[i][k]); fprintf(f, "]}"); }
@@ -712,5 +739,11 @@ int main(int c, char **v) {
     for (int i = 0; i < nT; i++) if (loudest[i] < -60) printf("! %s is silent or unused\n", T[i].name); else if (loudest[i] < -44) printf("! %s is too quiet to hear in the mix: give it level=-30 or more\n", T[i].name);
     if (tone >= 0) for (int k = 0; k < 6; k++) { float d = got6[k] - TONES[tone].b[k]; if (fabsf(d) > 2.5f) printf("! %s %.1f dB %s for %s even after correction: change the sounds\n", bn[k], fabsf(d), d > 0 ? "too loud" : "short", TONES[tone].name); }
     if (tpk > .95f) printf("! peaks over -0.5 dB\n");
+    if (lbon > SR) { // the limits: the low tenth of 24 released mixes measured with their true vocal stems (voice against band: -6.7 dB whole, -5.4 dB at 2-8 kHz, -10.8 dB above 8 kHz; the middle is -1.6, -2.1, -1.6)
+        printf("front   while the voice in front sounds (%.0f s) it sits %+.1f dB against the band; 2-8 kHz %+.1f dB, above 8 kHz %+.1f dB (released records: -1.6, -2.1 and -1.6 in the middle)\n", (double)lbon / SR, lb[0], lb[1], lb[2]);
+        if (lb[0] < LEADLOW) printf("! the voice in front is %.1f dB under the band while it sings: released records keep it within %.0f dB. Raise its level\n", -lb[0], -LEADLOW);
+        if (lb[1] < LEADPRES) printf("! the voice in front is duller than the track: %.1f dB under the band at 2-8 kHz (released records stay within %.1f). Use the vocal chain (no dry=1) or raise its level\n", -lb[1], -LEADPRES);
+        if (lb[2] < LEADTOP) printf("! the voice in front has no top next to the track: %.1f dB under the band above 8 kHz (released records stay within %.0f). Use the vocal chain (no dry=1), or tame the hats\n", -lb[2], -LEADTOP);
+    }
     return 0;
 }
