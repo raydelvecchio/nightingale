@@ -69,9 +69,10 @@ TEXT_EXT = {'txt', 'md', 'lrc', 'rtf'}
 # `all` runs the lanes side by side, each lane's sources one after another. The numbers add up to 4:
 # every host here answers slowly, so the lanes do not take speed from each other.
 LANES = [
-    ('voices', 3, ['ccmixter']),
-    ('tracks', 1, ['jamendo', 'archive']),
-    ('stems', 1, ['speech', 'sets', 'gtsinger-more', 'stems', 'packs']),
+    ('acapellas', 3, ['ccmixter']),
+    ('tracks', 1, ['jamendo']),
+    ('labels', 1, ['packs', 'archive']),
+    ('voices', 1, ['speech', 'sets', 'gtsinger-more', 'stems']),
 ]
 MINE = ('ccmixter', 'packs', 'gtsinger-more', 'speech', 'sets', 'stems', 'jamendo', 'archive', 'fma', 'soundcloud')   # record files this tool owns
 
@@ -138,7 +139,7 @@ def fix_url(url):
 
 _global_sem = threading.BoundedSemaphore(JOB_CONNECTIONS)
 HOST_RULES = {                     # host suffix: (connections at once, seconds between request starts)
-    'ccmixter.org': (2, 0.6),
+    'ccmixter.org': (4, 0.4),
     'zenodo.org': (2, 0.5),
     'archive.org': (3, 0.4),
     'huggingface.co': (3, 0.2),
@@ -789,37 +790,56 @@ class CcDetails:
         return [self.have[u] for u in ids if u in self.have]
 
     def prefetch(self, ids, workers):
-        """Details of every upload, a few requests at a time, before any ordering by uploader."""
+        """Details of every upload, a few requests at a time, before any ordering by uploader.
+        An answer that cannot be read is asked again, then in halves; a single upload whose
+        answer stays unreadable is left out and counted."""
         need = [u for u in ids if u not in self.have and u not in self.missing]
-        chunks = [need[i:i + 20] for i in range(0, len(need), 20)]
-        lock, todo, err = threading.Lock(), list(chunks), []
+        lock, todo, down = threading.Lock(), [need[i:i + 20] for i in range(0, len(need), 20)], []
+        total = len(todo)
+        self.unreadable = 0
 
         def work():
-            while todo and not err and not STOP.is_set():
+            while not down and not STOP.is_set():
                 with lock:
-                    chunk = todo.pop() if todo else None
+                    chunk = todo.pop(0) if todo else None
                 if not chunk:
                     return
-                try:
-                    rows = json.loads(fetch('%s?ids=%s&f=js' % (CC_API, ','.join(map(str, chunk))), timeout=180))
-                except (ValueError, Permanent, SourceDown) as e:
-                    err.append(e)
-                    return
+                rows = None
+                for attempt in (1, 2):
+                    try:
+                        rows = json.loads(fetch('%s?ids=%s&f=js' % (CC_API, ','.join(map(str, chunk))), timeout=180))
+                        break
+                    except ValueError:
+                        time.sleep(2)
+                    except Permanent:
+                        break
+                    except SourceDown as e:
+                        down.append(e)
+                        return
                 with lock:
+                    if rows is None:
+                        if len(chunk) > 1:
+                            todo[:0] = [chunk[:len(chunk) // 2], chunk[len(chunk) // 2:]]
+                        else:
+                            self.missing.add(chunk[0])
+                            self.unreadable += 1
+                        continue
                     with open(self.path, 'a') as f:
                         for r in rows:
                             self.have[r['upload_id']] = r
                             f.write(json.dumps(r, ensure_ascii=False) + '\n')
                     self.missing |= set(chunk) - set(r['upload_id'] for r in rows)
-                PROG.set(note='listing uploads: %d of %d requests left' % (len(todo), len(chunks)))
+                PROG.set(note='listing uploads: about %d of %d requests left' % (len(todo), total))
                 PROG.write()
         threads = [threading.Thread(target=work, daemon=True) for _ in range(max(1, workers))]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
-        if err:
-            raise SourceDown('ccMixter listing: %s' % err[0])
+        if down:
+            raise down[0]
+        if self.unreadable:
+            log('ccmixter: %d uploads left out, the site gives no readable listing for them' % self.unreadable)
 
 
 def cc_meta(up):
@@ -1078,8 +1098,8 @@ JAM_NEAR = ['electropop', 'synthpop', 'pop', 'rnb', 'soul', 'funk', 'electronic'
             'downtempo', 'easylistening', 'popfolk', 'poprock', 'indie', 'alternative', 'jazz', 'reggae', 'latin']
 
 
-JAM_BANDS = ['regional styles and house family with a voice tag, reggaeton, dancehall', 'house, voice unknown',
-             'nearby styles with a voice tag', 'dance, club, disco, trance, voice unknown', 'other styles with a voice tag',
+JAM_BANDS = ['regional styles and house family with a voice tag, reggaeton, dancehall', 'dance, club, disco, trance with a voice tag',
+             'house, voice unknown', 'dance, club, disco, trance, voice unknown', 'other styles with a voice tag',
              'house family tagged with instruments but no voice']
 
 
@@ -1139,7 +1159,7 @@ def jam_order():
             continue
         m = names.get(p[0], [None] * 8)
         rows.append(((tier, fam if tier != 1 else near, p[0]), {
-            'artist_id': p[1], 'band': {-2: 0, -1: 0, 0: 0, 3: 1, 1: 2, 4: 3, 2: 4, 5: 5}[tier],
+            'artist_id': p[1], 'band': {-2: 0, -1: 0, 0: 0, 1: 1, 3: 2, 4: 3, 2: 4, 5: 5}[tier],
             'id': int(p[0].split('_')[1]), 'seconds_listed': float(p[4]), 'tags': genres + inst + moods,
             'title': m[3], 'artist': m[4], 'album': m[5], 'released': m[6], 'page_url': m[7],
             'has_voice': 'likely' if voice else 'unknown', 'tier': tier,

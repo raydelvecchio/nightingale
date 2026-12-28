@@ -225,7 +225,7 @@ def train(hold=None, steps=4000, B=24, Tn=384, lr=2e-3):
         if len(mel) < 60 or ph.max() >= len(PH): continue
         X.append(norm(mel.astype("f4")).astype("f2")); Y.append(ph.astype("i8")); kept += 1
     hrs = sum(len(x) for x in X) / FPS / 3600; log(f"teaching the aligner on {kept} clips, {hrs:.1f} hours ({out} held out{', singer ' + hold + ' not used at all' if hold else ''})")
-    m = net(); opt = torch.optim.AdamW(m.parameters(), lr=lr, weight_decay=1e-2); sched = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=steps, pct_start=.05)
+    dev = torch.device(os.environ.get("CORPUS_DEVICE", "cpu")); m = net().to(dev); opt = torch.optim.AdamW(m.parameters(), lr=lr, weight_decay=1e-2); sched = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=steps, pct_start=.05)
     lens = np.array([len(x) for x in X]); p = lens / lens.sum(); t0 = time.time(); run = 0.; acc = 0.
     for step in range(1, steps + 1):
         xb = np.zeros((B, Tn, NMEL), "f4"); yb = np.full((B, Tn), -100, "i8")
@@ -243,12 +243,12 @@ def train(hold=None, steps=4000, B=24, Tn=384, lr=2e-3):
             x = np.logaddexp(x, x.max() - rng.uniform(4, 9))
             e = x.mean(1); x = (x - x[e >= np.median(e)].mean(0, keepdims=True)) / 2.
             xb[b, :n] = x; yb[b, :n] = y
-        out_ = m(torch.from_numpy(xb)); loss = F.cross_entropy(out_.reshape(-1, len(PH)), torch.from_numpy(yb).reshape(-1), ignore_index=-100, label_smoothing=.05)
+        yt = torch.from_numpy(yb).to(dev); out_ = m(torch.from_numpy(xb).to(dev)); loss = F.cross_entropy(out_.reshape(-1, len(PH)), yt.reshape(-1), ignore_index=-100, label_smoothing=.05)
         opt.zero_grad(); loss.backward(); torch.nn.utils.clip_grad_norm_(m.parameters(), 1.); opt.step(); sched.step()
-        run = .98 * run + .02 * float(loss) if step > 1 else float(loss); acc = .98 * acc + .02 * float((out_.argmax(-1).reshape(-1)[torch.from_numpy(yb).reshape(-1) >= 0] == torch.from_numpy(yb).reshape(-1)[torch.from_numpy(yb).reshape(-1) >= 0]).float().mean())
-        if step % 100 == 0: log(f"  step {step}/{steps}  loss {run:.3f}  frames right {acc / (1 - .98 ** step):.0%}  {(time.time() - t0) / step:.2f} s/step")
+        ok = yt >= 0; a_ = float((out_.argmax(-1)[ok] == yt[ok]).float().mean()); run = float(loss) if step == 1 else .98 * run + .02 * float(loss); acc = a_ if step == 1 else .98 * acc + .02 * a_
+        if step % 100 == 0: log(f"  step {step}/{steps}  loss {run:.3f}  frames right {acc:.0%}  {(time.time() - t0) / step:.2f} s/step")
         if step % 1000 == 0 or step == steps:
-            path = CK.replace(".pt", "-hold.pt") if hold else CK; torch.save(dict(net=m.state_dict(), hold=hold, steps=step, hours=hrs), path + ".tmp"); os.replace(path + ".tmp", path)
+            path = CK.replace(".pt", "-hold.pt") if hold else CK; torch.save(dict(net={k: v.detach().cpu() for k, v in m.state_dict().items()}, hold=hold, steps=step, hours=hrs), path + ".tmp"); os.replace(path + ".tmp", path)
     log(f"aligner saved: {os.path.relpath(path, ROOT)}")
 
 
@@ -294,7 +294,7 @@ def test(hold=None, n=250):
     # after a real separation: the truth test's voices are GTSinger clips, mixed into a band and pulled out again
     T = f"{ROOT}/TEMPORARY/corpus/truth"; S = json.load(open(f"{T}/set.json")) if os.path.exists(f"{T}/set.json") else []
     import soundfile as sf
-    for nm, pat in (("the same voices, true voice with reverb/delay", "voice/{}.wav"), ("pulled out of a band by htdemucs", "stems/htdemucs/{}.flac"), ("pulled out of a band by bs1296", "stems/bs1296/{}.flac")):
+    for nm, pat in (("the same voices, true voice with reverb/delay", "voice/{}.wav"), ("pulled out of a band by htdemucs", "stems/htdemucs/{}.flac"), ("pulled out of a band by bs1296", "stems/bs1296/{}.flac"), ("pulled out of a band by kimbl", "stems/kimbl/{}.flac")):
         E = []
         for it in S:
             if not it.get("labels") or (hold_s and hold_s not in it["voice"]) or not os.path.exists(f"{T}/{pat.format(it['id'])}"): continue

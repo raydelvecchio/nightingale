@@ -307,8 +307,8 @@ def truth_measure(stem, voice, band, labels=None):
     D0 = decompose(s, v, np.roll(b, int(7.3 * SR))); qb = (lv < top - 40).reshape(Tn, tb).all(1); pa = D["pv"][actb].sum() / max(1, actb.sum()) + 1e-20
     m["left_floor"] = dB(D0["leak"].sum() / pv); m["left_net"] = dB(max(0., D["leak"].sum() - D0["leak"].sum()) / pv + 1e-10)
     m["under_net"] = dB(max(0., D["leak"][actb].sum() - D0["leak"][actb].sum()) / (D["pv"][actb].sum() + 1e-20) + 1e-10)
-    # the same question asked the way these separators work: each one turns every point of time and pitch of the mix up or down. How far it turned
-    # each point is known (stem over mix), and how much band the mix had there is known, so the band that came through is their product. No chance floor.
+    # (kept for the record, not shown: "how far was each point of the mix turned up or down, times the band there". It reads -10 dB for every separator,
+    # because where the voice is much louder than the band it cannot tell a stem that holds the band from one that does not. Only phase can: the split above.)
     S_, V_, B_ = spec(s), spec(v), spec(b); X2 = np.abs(V_ + B_) ** 2; M2 = np.minimum(np.abs(S_) ** 2 / (X2 + 1e-10), 4.); lb = M2 * np.abs(B_) ** 2; pvf = np.abs(V_) ** 2; fa = np.repeat(actb, tb)[:len(lb)]; fq = np.repeat(qb, tb)[:len(lb)]
     m["mask_left"] = dB(lb.sum() / (pvf.sum() + 1e-20)); m["mask_under"] = dB(lb[:len(fa)][fa].sum() / (pvf[:len(fa)][fa].sum() + 1e-20))
     if fq.sum() >= 16: m["mask_between"] = dB(lb[:len(fq)][fq].sum() / fq.sum() / (pvf[:len(fa)][fa].sum() / max(1, fa.sum()) + 1e-20) + 1e-12)
@@ -356,16 +356,15 @@ def truth_remeasure():
 
 def truth_report():
     S = {s["id"]: s for s in jload(f"{T}/set.json", [])}; rows = []
-    cols = ["mask_under", "mask_between", "left_net", "under_net", "between", "gap", "net_kick", "net_bass", "net_mid", "net_hat", "lost", "cons_kept", "breath_kept", "art", "sdr", "left", "left_floor"]
+    cols = ["left_net", "under_net", "between", "gap", "net_kick", "net_bass", "net_mid", "net_hat", "lost", "cons_kept", "breath_kept", "art", "sdr", "left", "left_floor"]
     for f in sorted(glob.glob(f"{T}/stems/*/result.json")):
         R = jload(f); nm = os.path.basename(os.path.dirname(f))
         if len(R) < len(S): nm += f" ({len(R)}/{len(S)})"
         med = lambda c, q=50: (lambda v: float(np.percentile(v, q)) if v else float("nan"))([r[c] for r in R.values() if r.get(c) is not None])
         sp = sum(S[i]["seconds"] for i in R if i in S) / max(1e-9, sum(r["time"] for r in R.values()))
-        rows.append((med("mask_under"), nm, [med(c) for c in cols], med("mask_under", 90), med("mask_between", 90), sp))
+        rows.append((med("left_net"), nm, [med(c) for c in cols], med("left_net", 90), med("between", 90), sp))
     log("Truth test: what each separator leaves of the band and takes from the voice (median over the mixes, dB).")
-    log("mask_under, mask_between: band that came through while the voice sings / where it is silent, dB under the voice (more negative = cleaner), from how far the separator turned each point of the mix up or down.")
-    log("left_net, under_net, between, kick, bass, mid, hat: the same by least squares against voice and band, above what chance gives (left_floor); cannot read below about -30.")
+    log("left_net, under_net (while the voice sings), between (where it is silent), kick, bass, mid, hat: band left in the stem, dB under the voice (more negative = cleaner), by least squares against the true voice and band, above what chance gives (left_floor); cannot read below about -30.")
     log("gap: everything left where the true voice is silent. lost: voice removed. kept: consonants and breaths that survive (0 = all). art: sound that is neither voice nor band.")
     log(f"{'chain':28s}" + "".join(f"{c.replace('left_', 'l_').replace('net_', '').replace('breath_', 'br_').replace('under_', 'u_').replace('mask_', 'm_').replace('between', 'btw'):>8s}" for c in cols) + "    90th   btw90  x real time")
     for _, nm, v, l90, g90, sp in sorted(rows): log(f"{nm:28s}" + "".join(f"{x:8.1f}" for x in v) + f"{l90:8.1f}{g90:8.1f}{sp:8.1f}")
@@ -517,9 +516,9 @@ def truth_calibrate(bar=-30., only=None, chains=None):
             if k not in K:
                 if mix is None: mix = read(f"{T}/mix/{i}.wav")
                 st = read(f)[:len(mix)]; K[k] = look(st, mix[:len(st)] - st); jsave(f"{T}/checks.json", K)
-            tr = dict(mask_under=-99., mask_between=-99.) if ch == "truth" else jload(f"{T}/stems/{ch}/result.json")[i]
+            tr = dict(under_net=-99., between=-99.) if ch == "truth" else jload(f"{T}/stems/{ch}/result.json")[i]
             rows.append((ch, i, it["vbr"], bool(it["wet"]), tr, K[k]))
-    tru = np.array([r[4].get("mask_under", -99.) for r in rows]); sep = tru > -90
+    tru = np.array([r[4].get("under_net", -99.) for r in rows]); sep = np.array([r[0] != "truth" for r in rows])
     log(f"{len(rows)} stems measured ({sep.sum()} separated, {(~sep).sum()} true voices). Truth: band that came through while the voice sings, dB under the voice.")
     for key in ("under", "leak", "sub", "between"):
         est = np.array([r[5].get(key, np.nan) if r[5].get(key) is not None else np.nan for r in rows]); ok = sep & np.isfinite(est)
