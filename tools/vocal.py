@@ -77,30 +77,4 @@ def match(a, b):
     p = lambda t: re.sub(r"[^a-z ]", "", t.lower()).split(); return difflib.SequenceMatcher(None, p(a), p(b)).ratio()
 
 
-# ---------------------------------------------------------------- the one tie left to the hand-built voice
-# neural.py's `pitch=curve` borrows the pitch line the hand-built voice would sing: it swaps this file's `sing` for a function that only reads the pitch, then calls `perform`.
-# That performer is research now (research/voice/tools/built.py). The two names below pass the call on while that file is there. Without it `perform` raises ImportError and
-# neural.py sings with its own pitch. Once neural.py stops asking, delete everything under this line.
-def _built():
-    d = f"{ROOT}/research/voice/tools"
-    if not os.path.exists(f"{d}/built.py"): raise ImportError("the hand-built voice is not on this computer (research/voice/tools/built.py)")
-    if d not in sys.path: sys.path.append(d)
-    import built; return built
-
-
-def sing(*a, **k):
-    """The hand-built throat makes the sound (research/voice/tools/throat.py)."""
-    return _built().sing(*a, **k)
-
-
-_sing = sing
-
-
-def perform(syl, V, seed=1, lead=.45, puppet=None):
-    """One phrase as the hand-built voice performs it. Whatever this file's `sing` is when it is called makes the sound, so a caller can swap it."""
-    b = _built(); keep = b.sing; b.sing = keep if sing is _sing else sing
-    try: return b.perform(syl, V, seed, lead, puppet)
-    finally: b.sing = keep
-
-
 if __name__ == "__main__": print(__doc__)

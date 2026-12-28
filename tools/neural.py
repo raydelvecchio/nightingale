@@ -22,7 +22,8 @@ Controls (after a take's own words in a score comment `# neural BODY = VOICE key
   push     ms every vowel is sung after the written beat (negative: ahead of it)
   tight    0..1    0 (default): sung once, as the model timed it, which measures as close to the beat as three passes do. 1: after singing, each vowel's real start is measured and the phrase is sung
                    again with the differences taken out (twice at most: three times the wait)
-  pitch    model: the voicebank's own pitch model sings the notes (default) | curve: vocal.py's performer draws the pitch (its overshoot, vibrato, drift and scoops) | notes: the plain notes, only smoothed
+  pitch    model: the voicebank's own pitch model sings the notes (default) | notes: the plain notes, only smoothed | VOICE: another installed voice's pitch model sings them (a voice that
+                   ships no pitch model borrows one this way by itself: LEND)
   key      semitones the model hears the song transposed by (the notes that come out stay the score's): reaches a voice's better register
 """
 import json, os, re, sys
@@ -132,7 +133,7 @@ class Bank:
         return dict(zip([o.name for o in s.get_outputs()], got))
 
     def session(self, cfg, key, seeded=False):
-        p = os.path.join(cfg["_dir"], cfg[key]); k = (p, self.seed if seeded else None)
+        p = os.path.join(cfg["_dir"], cfg[key]); seeded = seeded or noisy(p); k = (p, self.seed if seeded else None)  # any model that draws random numbers is loaded with the phrase's seed, so the same phrase comes out the same every time
         if k not in self.sess:
             if seeded:
                 ort.set_seed(int(self.seed or 0) + 1)
@@ -206,7 +207,7 @@ def voice(spec):
 
 def cast(body, own=None):
     """The voice and controls for one of vocal.py's bodies: women's bodies get a woman's voice, men's a man's, and the body's character (airy, belted, deep) is passed on."""
-    have = banks(); V = dict(BODY, **BODIES.get(body, {}), **(own or {})); sex = "female" if V["mouth"] > 1.08 else "male"
+    have = banks(); V = {**BODY, **BODIES.get(body, {}), **(own or {})}; sex = "female" if V["mouth"] > 1.08 else "male"
     nm = next((v for v in PREFER[sex] if v in have), None) or next((v for v in PREFER["male" if sex == "female" else "female"] if v in have), None) or next(iter(have), None)
     if nm is None: raise ValueError("no voices are installed in models/svs/voices")
     c = dict(CHARACTER.get(body, {}))
@@ -227,11 +228,12 @@ def noisy(p):
 
 
 def fresh(spec):
-    """Forget the random-number generators a voice's models carry from earlier phrases, so this phrase is sung exactly as a newly started singer would sing it. That is what lets a phrase be kept
-    under its stamp: the same words, notes, controls and seed give the same samples whatever was sung before, in this process or a loaded one."""
+    """Forget the random-number generators the loaded models carry from earlier phrases (this voice's and any voice that lent its pitch), so this phrase is sung exactly as a newly started
+    singer would sing it. That is what lets a phrase be kept under its stamp: the same words, notes, controls and seed give the same samples whatever was sung before, in this process or a loaded one."""
     if reference(spec): return
-    b, _ = voice(spec); vd = next((d for d in (os.path.join(b.cfg["_dir"], str(b.cfg.get("vocoder", "dsvocoder"))), b.cfg["_dir"] + "/dsvocoder", f"{SVS}/vocoders/{b.cfg.get('vocoder')}") if os.path.exists(d + "/vocoder.yaml")), "-")
-    for k in [k for k in b.sess if k[1] is not None or (k[0].startswith(vd + "/") and noisy(k[0]))]: del b.sess[k]
+    voice(spec)
+    for b in _banks.values():
+        for k in [k for k in b.sess if k[1] is not None]: del b.sess[k]
 
 
 def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
@@ -271,7 +273,7 @@ def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
     for g, w, n in zip(G, wdur, wdiv):
         p = pred[i:i + n].copy(); i += n
         if n > 1:  # the first sound of a group (its vowel or its silence) stretches; the consonants keep the length the model gave them unless there is no room
-            if C["keep"] < .5 and g["ph"][0] not in ("SP", "AP") and w * hop < .26:  # the teacher's run clips (tools/teach.py): on a short note each consonant takes up to the length real singers keep beside a short vowel, and the vowel gives way, down to `keep` of the note and never under 40 ms; two consonants share what is left in proportion
+            if C["keep"] < .5 and g["ph"][0] not in ("SP", "AP") and w * hop < .26:  # the teacher's run clips (research/voice/tools/teach.py): on a short note each consonant takes up to the length real singers keep beside a short vowel, and the vowel gives way, down to `keep` of the note and never under 40 ms; two consonants share what is left in proportion
                 p[1:] = np.maximum(p[1:], np.array([REAL.get(x, 0.) for x in g["ph"][1:]]) / hop); room = w - max(1., C["keep"] * w, .04 / hop)
             else: room = w - max(1., min(.5 * w, .13 / hop) if g["ph"][0] not in ("SP", "AP") else 1.)  # on a short note the vowel keeps half of it
             rest = p[1:].sum()
@@ -296,8 +298,8 @@ def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
     nmidi = np.array(fill, float)[keep]; nrest = np.array([m is None for m in nm_])[keep]; nd = nd[keep]; step = np.repeat(nmidi, nd); sung = np.repeat(~nrest, nd)
     P = b.sub["dspitch"]; got = None
     if not P and C["pitch"] == "model": C = dict(C, pitch=next((v for v in (LEND.get(b.name), *PREFER["male"], *PREFER["female"]) if v and v != b.name and v in banks() and bank(v).sub["dspitch"]), "model"))
-    if C["pitch"] == "curve": got = drawn(syl, C["body"] or "ana", seed, N, hop, lead)
-    elif C["pitch"] in banks() and C["pitch"] != b.name: got = np.interp(np.arange(N), *(lambda p_, h_, _: (np.arange(len(p_)) * h_ / hop, p_))(*perform(syl, C["pitch"], seed, lead, tail, sketch=True, **{k: v for k, v in ctl.items() if k in ("expr", "tune", "vib", "air", "steps", "draft", "key")})))  # another voice's pitch model draws it
+    if C["pitch"] not in ("model", "notes") and C["pitch"] not in banks(): raise ValueError(f"pitch is model, notes or an installed voice, not '{C['pitch']}'")
+    if C["pitch"] in banks() and C["pitch"] != b.name: got = np.interp(np.arange(N), *(lambda p_, h_, _: (np.arange(len(p_)) * h_ / hop, p_))(*perform(syl, C["pitch"], seed, lead, tail, sketch=True, **{k: v for k, v in ctl.items() if k in ("expr", "tune", "vib", "air", "steps", "draft", "key")})))  # another voice's pitch model draws it
     if got is not None: pit = got
     elif P and C["pitch"] != "notes":
         f = tok(P); f.update(ph_dur=[dur]); e = b.run(P, "linguistic", f)
@@ -316,7 +318,7 @@ def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
         base = gaussian_filter1d(base, .03 / hop); pit = pit - C["tune"] * base
         if C["vib"] != 1:
             slow = gaussian_filter1d(pit, .09 / hop); pit = slow + (pit - slow) * C["vib"]
-    L = alive(pit, list(zip(nmidi, nd, nrest)), hop, float(C["life"]), float(C["rate"]), int(seed), drawn_=C["pitch"] == "curve") if C["life"] > 0 else None
+    L = alive(pit, list(zip(nmidi, nd, nrest)), hop, float(C["life"]), float(C["rate"]), int(seed)) if C["life"] > 0 else None
     if L: pit = L["pitch"]
     f0 = 440 * 2 ** ((pit - 69) / 12)
     if sketch: perform.last = dict(names=names, dur=dur, hop=hop, pitch=pit); return pit, hop, sung  # only the pitch was wanted
@@ -424,7 +426,7 @@ def worker(job):
 
 
 def croon(syl, wav, seed=1, lead=.6, tail=.5, **ctl):
-    """One phrase in the voice of the recording `wav`. The model is given the notes and words (pitch=model), or a pitch curve to follow: vocal.py's (pitch=curve), the plain notes (pitch=notes),
+    """One phrase in the voice of the recording `wav`. The model is given the notes and words (pitch=model), or a pitch curve to follow: the plain notes (pitch=notes),
     or the curve a DiffSinger voice's pitch model would sing (pitch=tiger, pitch=azure ...)."""
     import tempfile
     C = dict(CTL, **ctl); st = stress(syl); score = []
@@ -442,8 +444,7 @@ def croon(syl, wav, seed=1, lead=.6, tail=.5, **ctl):
     if C.get("cfg"): job["cfg"] = float(C["cfg"])
     if C["pitch"] != "model":
         fps = 100; N = int((syl[-1]["t"] + syl[-1]["d"] + lead + tail) * fps); end = syl[-1]["t"] + syl[-1]["d"] + lead
-        if C["pitch"] == "curve": pit = drawn(syl, C["body"] or "ana", seed, N, 1 / fps, lead)
-        elif C["pitch"] == "notes": pit = None
+        if C["pitch"] == "notes": pit = None
         else: p_, hop, _ = perform(syl, C["pitch"], seed, lead, tail, sketch=True, **{k: v for k, v in ctl.items() if k in ("expr", "tune", "vib", "air", "steps", "draft", "key")}); pit = np.interp(np.arange(N) / fps, np.arange(len(p_)) * hop, p_)
         if pit is not None:
             f = 440 * 2 ** ((pit - 69) / 12); t = np.arange(N) / fps; on = np.zeros(N, bool)
@@ -454,19 +455,6 @@ def croon(syl, wav, seed=1, lead=.6, tail=.5, **ctl):
     if sr != SR: x = resample_poly(x, SR, sr)
     perform.last = dict(engine="soulx", answer=r)
     return x, lead + float(r.get("offset") or 0)
-
-
-def drawn(syl, body, seed, N, hop, lead):
-    """The pitch vocal.py's performer would sing for this phrase (semitones, one value a frame): its performance code runs with the throat switched off."""
-    import vocal
-    got = {}; keep = vocal.sing
-    def mute(f0, av, *a, **k): got["f0"] = np.asarray(f0, float); return np.zeros(len(got["f0"]))
-    vocal.sing = mute
-    try: _, ld = vocal.perform(syl, dict(BODY, **BODIES.get(body, BODIES["ana"])), int(seed))
-    except Exception as e: print(f"  (vocal.py's pitch could not be read: {e}; the model's is used)"); return None
-    finally: vocal.sing = keep
-    if "f0" not in got: return None
-    t = (np.arange(N) * hop - lead + ld) * vocal.SR; f = np.interp(t, np.arange(len(got["f0"])), got["f0"]); return 69 + 12 * np.log2(np.maximum(f, 20) / 440)
 
 
 def starts(x, when, thr=6., soft=3.):
@@ -518,7 +506,7 @@ def timed(syl, spec, seed, **c):
     perform.last = best[3]; return best[0], best[1], best[2] * 1000
 
 
-def alive(pit, notes, hop, life=1., rate=5.4, seed=1, drawn_=False):
+def alive(pit, notes, hop, life=1., rate=5.4, seed=1):
     """What a singer does inside a held note and a model leaves still. Measured on the dry singers in singers/ (30 held notes) against these voices: the pitch models already give vibrato
     (31 cents, but at 5.9 Hz and full from the start) and drift, but loudness moves 2.5 dB where singers move 5, it beats 0.4 dB with the vibrato where theirs beats 0.7 to 1, and brightness moves 1.3 dB where theirs moves 4.7.
     Returns the pitch (vibrato slowed to `rate`, small at first and deepening), dB of loudness, dB an octave of brightness, and dB of breath, for every frame."""
@@ -536,16 +524,15 @@ def alive(pit, notes, hop, life=1., rate=5.4, seed=1, drawn_=False):
         c0 = i + int(.1 * fr); c1 = j - int(.04 * fr)
         if c1 - c0 < int(.3 * fr): continue
         v = fast[c0:c1]
-        if not drawn_:
-            zc = np.sum(np.diff(np.sign(v)) != 0) / 2 / ((c1 - c0) * hop)  # how fast the model's vibrato beats
-            if rate and 4 < zc < 8 and abs(zc - rate) > .15: v = np.interp(np.arange(c1 - c0) * (rate / zc), np.arange(c1 - c0), v)  # played slower: the same wobble, at a singer's speed
-            vs = gaussian_filter1d(v, .12 * fr); vb = v - vs  # the slide into the note and its drift, and the vibrato on top: only the vibrato is reshaped
-            tt = np.arange(c1 - c0) * hop; dep = np.std(vb[tt > min(.25, .4 * tt[-1])]) * 141  # cents each way once the note has settled. The models are uneven: one held note gets 100 cents of wobble, the next 8 and sounds dead
-            if dep < 8: vb = vb + (26 - dep) / 100 * np.sin(np.cumsum(2 * np.pi * (rate or 5.4) * (1 + .05 * wav1[c0:c1]) * hop) + rng.uniform(0, 6.28)) * (1 + .2 * wav2[c0:c1])  # a note with no vibrato at all is given one, never quite regular
-            elif dep < 24: vb = vb * min(2.5, 25 / dep)  # a faint one is brought up to a singer's
-            elif dep > 52: vb = vb * 52 / dep  # and a wobble is calmed
-            grow = (.3 + .7 * np.clip((tt - .12) / .5, 0, 1) ** 1.5) * (1 + .3 * tt / max(T, .5)); grow = 1 + w * (grow - 1) if w < 1 else grow
-            edge = np.minimum(1, np.minimum(np.arange(c1 - c0), np.arange(c1 - c0)[::-1]) / (.04 * fr)); pit[c0:c1] = smooth[c0:c1] + fast[c0:c1] * (1 - edge) + (vs + vb * grow) * edge
+        zc = np.sum(np.diff(np.sign(v)) != 0) / 2 / ((c1 - c0) * hop)  # how fast the model's vibrato beats
+        if rate and 4 < zc < 8 and abs(zc - rate) > .15: v = np.interp(np.arange(c1 - c0) * (rate / zc), np.arange(c1 - c0), v)  # played slower: the same wobble, at a singer's speed
+        vs = gaussian_filter1d(v, .12 * fr); vb = v - vs  # the slide into the note and its drift, and the vibrato on top: only the vibrato is reshaped
+        tt = np.arange(c1 - c0) * hop; dep = np.std(vb[tt > min(.25, .4 * tt[-1])]) * 141  # cents each way once the note has settled. The models are uneven: one held note gets 100 cents of wobble, the next 8 and sounds dead
+        if dep < 8: vb = vb + (26 - dep) / 100 * np.sin(np.cumsum(2 * np.pi * (rate or 5.4) * (1 + .05 * wav1[c0:c1]) * hop) + rng.uniform(0, 6.28)) * (1 + .2 * wav2[c0:c1])  # a note with no vibrato at all is given one, never quite regular
+        elif dep < 24: vb = vb * min(2.5, 25 / dep)  # a faint one is brought up to a singer's
+        elif dep > 52: vb = vb * 52 / dep  # and a wobble is calmed
+        grow = (.3 + .7 * np.clip((tt - .12) / .5, 0, 1) ** 1.5) * (1 + .3 * tt / max(T, .5)); grow = 1 + w * (grow - 1) if w < 1 else grow
+        edge = np.minimum(1, np.minimum(np.arange(c1 - c0), np.arange(c1 - c0)[::-1]) / (.04 * fr)); pit[c0:c1] = smooth[c0:c1] + fast[c0:c1] * (1 - edge) + (vs + vb * grow) * edge
         nv = (pit[c0:c1] - gaussian_filter1d(pit[c0:c1], .085 * fr)); beat[c0:c1] = np.clip(nv / (np.percentile(np.abs(nv), 90) + 1e-6), -1.3, 1.3) * w
     loud = gaussian_filter1d(loud, .03 * fr); held = gaussian_filter1d((loud != 0) * 1., .05 * fr) * life
     loud = loud + held * (.9 * wav1 + .45 * wav2) + .8 * beat  # it wavers, and each swing of vibrato is a little louder at the top
@@ -604,7 +591,7 @@ def read(path):
         try:
             if w[0] == "bpm": bpm = float(w[1])
             elif w[0] == "key": key = " ".join(w[1:])
-            elif w[0] == "body": d = dict(a.split("=") for a in w[2:]); lk = d.pop("like", ""); own[w[1]] = dict(BODY, **BODIES.get(lk, {}), **own.get(lk, {}), **{k: float(v) for k, v in d.items()}, like=lk)
+            elif w[0] == "body": d = dict(a.split("=") for a in w[2:]); lk = d.pop("like", ""); own[w[1]] = {**BODY, **BODIES.get(lk, {}), **own.get(lk, {}), **{k: float(v) for k, v in d.items()}, "like": lk}  # later ones win: a body like another, with some of its numbers changed
             elif w[0] == "sound": cur = w[1]; S[cur] = dict(lines=[], takes=[], own=[])
             elif cur is None: raise ValueError("start with: sound NAME")
             elif w[0] == "take":
@@ -619,7 +606,7 @@ def read(path):
 
 def stamp(spec, seed, syl, c, lead=.6, tail=.5):
     """The name a sung phrase is kept under: a hash of everything that decides its sound. The voice's model files (by size and time), the words as sounds, every start, length and note,
-    the controls and the seed. None for a phrase that is not kept (a voice from a recording, or a pitch drawn by other code or lent by another voice)."""
+    the controls and the seed. None for a phrase that is not kept (a voice from a recording, or a pitch lent by another voice)."""
     import hashlib
     C = dict(CTL, **c)
     if reference(spec) or C["pitch"] not in ("model", "notes"): return None
@@ -651,7 +638,7 @@ def remember(h, x, lead, e, most=200):
 
 
 def write(path, only=None, align=False, again=False, **ctl):
-    """Every sound of a score to sounds/NAME/SOUND-v1-1.wav, as vocal.py's write does, so a song plays either. Nothing is sung twice: a phrase with the same words, notes, starts, voice, controls
+    """Every sound of a score to sounds/NAME/SOUND-v1-1.wav (44.1 kHz, stereo, 24 bits; the file starts at beat 0 of the score). Nothing is sung twice: a phrase with the same words, notes, starts, voice, controls
     and seed as one sung before is taken from where it was kept (see stamp), and a sound whose every phrase and mix setting is as last time is left as it is. again (--again, or NEURAL_KEEP=0)
     sings everything again."""
     import time, hashlib
