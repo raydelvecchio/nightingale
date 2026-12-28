@@ -1,5 +1,5 @@
 """The studio's own singer: a singing model trained on this computer from recordings of real singers. It reads the same scores as vocal.py.
-own.py write scores/NAME.txt [--voice V] [--set key=value,...] [--stage bank|net] [--out SET] | try "words" [VOICE] [NOTE] | voices | train [acoustic|pitch|all] [--steps N] [--only house] [--as NAME] [--from NAME] [--grow] [--batch B] [--lr R] | check SET | verify [VOICE] [NOTE] | data | prep [--workers N] [--budget SECONDS] [--invent] | sweep SCORE [SETTINGS...] | demo KEY LOW HIGH [VOICE] | people WAV | round3 | cast [--seeds N] | use [acoustic=NAME pitch=NAME | newest | device=cpu|gpu] | record | forget | setup
+own.py write scores/NAME.txt [--voice V] [--set key=value,...] [--stage bank|net] [--out SET] | perform scores/NAME.txt [--voice V] [--set ...] [--out SET] [--guide] | try "words" [VOICE] [NOTE] | voices | train [acoustic|pitch|all] [--steps N] [--only house] [--as NAME] [--from NAME] [--grow] [--batch B] [--lr R] | check SET | verify [VOICE] [NOTE] | data | prep [--workers N] [--budget SECONDS] [--invent] | sweep SCORE [SETTINGS...] | demo KEY LOW HIGH [VOICE] | people WAV | round3 | cast [--seeds N] | use [acoustic=NAME pitch=NAME | newest | device=cpu|gpu] | record | forget | setup
 
 What it is
   Nothing here is a hand-set formant. Three learned parts, all in models/own (never committed):
@@ -1569,8 +1569,9 @@ def anchored(tl, seed, dim):
     return x
 
 
-def perform(syl, V, seed=1, lead=.45, stage="net", f0=None):
-    """One singer, one phrase -> (audio, seconds of audio before the first beat)."""
+def perform(syl, V, seed=1, lead=.45, stage="net", f0=None, keep=None, dry=False):
+    """One singer, one phrase -> (audio, seconds of audio before the first beat). `keep` (a dict) receives the performance the take is sung from: the
+    timeline, the pitch curve in Hz, the written note and the expression curves per frame; `dry` stops there and returns no audio."""
     M = _models(); rng = np.random.default_rng(seed)
     if stage == "bank" or "acoustic" not in M: return bank_perform(syl, V, seed, lead)
     ck = M["acoustic"]; net = ck["net"]; tl = timeline([dict(s) for s in syl], _durs(), lead)
@@ -1584,8 +1585,10 @@ def perform(syl, V, seed=1, lead=.45, stage="net", f0=None):
     if R_ and ck.get("rel") and net.cfg.get("nph", NPH0) > NPH0: tl["say"] = accented(tl, syl, R_, amt)
     if V.get("lang") and V["lang"] not in LANGS: raise ValueError(f"a language is one of: {', '.join(LANGS[:-1])} (not '{V['lang']}')")
     lang_ = torch.tensor([LANGS.index(V["lang"])], device=DEV) if V.get("lang") and net.cfg.get("dom") else None
-    ph_, pos_ = sounds(tl, V, ck)
-    mel = net.sing(T(ph_), T(hz), e, T(tech), T(controls(tl, V, live, ph_ if ck.get("rel") else None)), T(pos_), lang_, _style(V, net), torch.tensor([V["size"] / 12], device=DEV) if net.cfg.get("shift") else None, None, _accent(V, net), _room(V, net), steps=int(V["steps"]), start=1 - float(os.environ.get("OWN_DEPTH", V["depth"])), gen=g, aux_only=float(os.environ.get("OWN_DEPTH", V["depth"])) <= 0, g=float(os.environ.get("OWN_SHARP", V["sharp"])), gv=float(V["likeness"]), gto=float(V["sharpto"]), fs=None if (fs_ := depthmap(tl, V)) is None else T(fs_), gs=None if (gs_ := guidemap(tl, V, ph_)) is None else T(gs_))[0].cpu().numpy()
+    ph_, pos_ = sounds(tl, V, ck); C_ = controls(tl, V, live, ph_ if ck.get("rel") else None)
+    if keep is not None: keep.update(tl=tl, hz=hz, C=C_, note=(tl["note"] + 12 * V["oct"] * (tl["note"] > 0)).astype("f4"))
+    if dry: return None, tl["lead"]
+    mel = net.sing(T(ph_), T(hz), e, T(tech), T(C_), T(pos_), lang_, _style(V, net), torch.tensor([V["size"] / 12], device=DEV) if net.cfg.get("shift") else None, None, _accent(V, net), _room(V, net), steps=int(V["steps"]), start=1 - float(os.environ.get("OWN_DEPTH", V["depth"])), gen=g, aux_only=float(os.environ.get("OWN_DEPTH", V["depth"])) <= 0, g=float(os.environ.get("OWN_SHARP", V["sharp"])), gv=float(V["likeness"]), gto=float(V["sharpto"]), fs=None if (fs_ := depthmap(tl, V)) is None else T(fs_), gs=None if (gs_ := guidemap(tl, V, ph_)) is None else T(gs_))[0].cpu().numpy()
     if V.get("endlift"): mel = endlifted(mel, tl, ph_, float(V["endlift"]))
     if V.get("even"): mel = evened(mel, tl, float(V["even"]))
     return vocode(mel, hz), tl["lead"]
@@ -1695,7 +1698,34 @@ def polish(x):
 
 
 TAKE = dict(body="ana", seed=1, gain=0, pan=0, late=0, harm=0, oct=0, loose=12)
-def write(path, force=None, stage="net", out=None, sets=None, quiet=False):
+def perfdata(base, parts, L, meta, words, notes):
+    """The performance of one sound as data, on the score's clock (frame i is i / FPS seconds after beat 0, where the rendered file starts too):
+    BASE.perf.npz and BASE.perf.json. `parts`: (start second of the line's audio, the line's beat second, what perform kept, the take's audio or None)."""
+    n = int(L * FPS) + 1; keys = ("f0", "note", "energy", "breath", "tension", "loud_db", "breath_db", "tilt_db"); Z = {k: np.zeros(n, "f4") for k in keys}; sung = np.zeros(n, bool); P = []
+    for t0, at, K, x in parts:
+        tl = K["tl"]; o = int(round(t0 * FPS)); a = max(0, -o); b = min(tl["n"], n - o)
+        if b <= a: continue
+        sl = slice(o + a, o + b); on = tl["ph"][a:b] > 1; sung[sl] = on; Z["f0"][sl] = np.where(on, K["hz"][a:b], 0); Z["note"][sl] = K["note"][a:b]
+        for q, k in enumerate(keys[2:5]): Z[k][sl] = K["C"][a:b, q]
+        if x is not None:  # what the rendered take measures: loudness, noise against harmonics (breath), highs against lows (brightness), in dB
+            _, _, en, br, ti = analyse(x.astype("f4"), K["hz"]); fit = lambda v: np.pad(np.nan_to_num(v), (0, max(0, tl["n"] - len(v))))[a:b]
+            Z["loud_db"][sl] = fit(en); Z["breath_db"][sl] = np.where(on, fit(br), 0); Z["tilt_db"][sl] = fit(ti)
+        P += [[at + a_, at + z_, p_, int(w_)] for a_, z_, p_, w_, _ in tl["seq"]]
+    for q in P:  # each phoneme's own averages: pitch (median Hz, 0 for a rest), energy, breath, tension
+        i, j = max(0, int(round(q[0] * FPS))), min(n, int(round(q[1] * FPS))); j = max(j, i + 1) if q[1] > 0 and i < n else i; v = Z["f0"][i:j]; v = v[v > 0]  # a sound that ends before beat 0 is before the file: zeros
+        q += [float(np.median(v)) if len(v) else 0.] + [float(Z[k][i:j].mean()) if j > i else 0. for k in keys[2:5]]
+    meta = dict(meta, fps=FPS, frames=n, clock="frame i is i / fps seconds after beat 0 of the score; the rendered take's file starts at the same moment",
+                per_frame=dict(f0="the pitch curve the voice is driven with, Hz (0 outside sung sounds)", note="the written note, midi (0 = none)", sung="1 inside a sung sound, 0 in rests and breaths",
+                               energy="asked loudness, in that singer's standard deviations (0 = as they usually sing that sound)", breath="asked breathiness, same unit", tension="asked tension, same unit",
+                               loud_db="measured on the rendered take: loudness, dB (zeros without --guide)", breath_db="measured: noise against harmonics, dB", tilt_db="measured: highs (2 to 6 kHz) against lows (0.1 to 1.5 kHz), dB"),
+                per_phoneme="start s, end s, phoneme, syllable number in its line, median pitch Hz, mean energy, mean breath, mean tension", notes_are="start s, length s, midi")
+    np.savez(base + ".perf.npz", **Z, sung=sung, phone=np.array([q[2] for q in P]), phone_start=np.array([q[0] for q in P], "f4"), phone_end=np.array([q[1] for q in P], "f4"), phone_syllable=np.array([q[3] for q in P], "i4"),
+             phone_stats=np.array([q[4:] for q in P], "f4").reshape(len(P), 4), notes=np.array(notes, "f4").reshape(-1, 3), words=words, meta=json.dumps(meta))
+    json.dump(dict(meta, words=words, notes=[[round(float(v), 4) for v in r] for r in notes], phones=[[round(q[0], 4), round(q[1], 4), q[2], q[3]] + [round(v, 3) for v in q[4:]] for q in P],
+                   sung=sung.astype(int).tolist(), **{k: [round(float(v), 3) for v in Z[k]] for k in keys}), open(base + ".perf.json", "w"))
+
+
+def write(path, force=None, stage="net", out=None, sets=None, quiet=False, data=False, guide=True):
     bpm = 120.; key = "A minor"; cur = None; S = {}; st = out or os.path.splitext(os.path.basename(path))[0]; own = {}
     for no, l in enumerate(open(path), 1):
         l = re.sub(r"(^|\s)#.*", "", l).strip()
@@ -1719,22 +1749,29 @@ def write(path, force=None, stage="net", out=None, sets=None, quiet=False):
         except (ValueError, IndexError) as e: raise ValueError(f"{path} line {no}: {e}")
     os.makedirs(f"{ROOT}/sounds/{st}", exist_ok=True); words = {}; wrote = {}; phones = {}
     for f in os.listdir(f"{ROOT}/sounds/{st}"):
-        if f.endswith(".wav"): os.remove(f"{ROOT}/sounds/{st}/{f}")
+        if f.endswith(".wav") and guide: os.remove(f"{ROOT}/sounds/{st}/{f}")
     for nm, d in S.items():
+        parts = []
         if not d["lines"]: raise ValueError(f"sound {nm} has no lines")
         L = max(at + s[-1]["t"] + s[-1]["d"] for at, s, _ in d["lines"]) + 1.2; y = np.zeros((int(L * SR), 2))
         for k, t in enumerate(d["takes"] or [dict(TAKE, v=dict(voice(force or "ana", own), **{k: v if isinstance(VKEYS[k], str) else float(v) for k, v in (sets or {}).items()}))]):
             rng = np.random.default_rng(int(t["seed"]) * 77 + k)
+            if k and not guide: break  # the data is the first take's; the others are only needed for the sound
             for j, (at, syl, _) in enumerate(d["lines"]):
                 sy = [dict(s, notes=[((degree(m, int(t["harm"]), key) if t["harm"] else m) + 12 * int(t["oct"]), dd) for m, dd in s["notes"]], t=s["t"] + (rng.normal() * t["loose"] / 1000 if k else 0)) for s in syl]
                 if k == 0: wrote.setdefault(nm, []).extend([at + s_["t"] + sum(d_ for _, d_ in s_["notes"][:q]), dd, m + 12 * t["v"]["oct"]] for s_ in sy for q, (m, dd) in enumerate(s_["notes"]))
                 if k == 0:
                     tl_ = timeline([dict(s_) for s_ in sy], _durs()); phones.setdefault(nm, dict(singer=_main(t["v"]), seq=[]))["seq"] += [[at + a_, at + z_, p_] for a_, z_, p_, _, _ in tl_["seq"]]
-                x, lead = perform(sy, t["v"], int(t["seed"]) * 131 + j * 7 + k, stage=stage); x = polish(x) * 10 ** (t["gain"] / 20); i = int((at - lead + t["late"] / 1000) * SR)
+                K = {} if data and k == 0 else None; x, lead = perform(sy, t["v"], int(t["seed"]) * 131 + j * 7 + k, stage=stage, keep=K, dry=not guide)
+                if K: parts.append((at - lead + t["late"] / 1000, at, K, x)); meta = dict(score=os.path.relpath(path, ROOT) if os.path.isabs(path) else path, sound=nm, bpm=bpm, key=key, singer=_main(t["v"]), seed=int(t["seed"]), settings={k_: t["v"][k_] for k_ in ("life", "vibrato", "tune", "oct", "energy", "breath", "tension", "style", "tech")})
+                if x is None: continue
+                x = polish(x) * 10 ** (t["gain"] / 20); i = int((at - lead + t["late"] / 1000) * SR)
                 if i < 0: x = x[-i:]; i = 0
                 x = x[:len(y) - i]; a = (t["pan"] + 1) * np.pi / 4; y[i:i + len(x), 0] += x * np.cos(a) * 1.414; y[i:i + len(x), 1] += x * np.sin(a) * 1.414
-        y *= .8 / max(.8, np.abs(y).max()); sf.write(f"{ROOT}/sounds/{st}/{nm}-v1-1.wav", y, SR, subtype="PCM_24"); words[nm] = " ".join(t for _, _, t in d["lines"])
-        if not quiet: print(f"{st}/{nm}: {len(d['lines'])} lines, {len(d['takes']) or 1} takes, {L * bpm / 60:.1f} beats")
+        words[nm] = " ".join(t for _, _, t in d["lines"])
+        if guide: y *= .8 / max(.8, np.abs(y).max()); sf.write(f"{ROOT}/sounds/{st}/{nm}-v1-1.wav", y, SR, subtype="PCM_24")
+        if parts: perfdata(f"{ROOT}/sounds/{st}/{nm}", parts, L, meta, words[nm], wrote.get(nm, []))
+        if not quiet: print(f"{st}/{nm}: {len(d['lines'])} lines, {len(d['takes']) or 1} takes, {L * bpm / 60:.1f} beats" + (f"; the performance as data: sounds/{st}/{nm}.perf.npz and .perf.json" if parts else "") + ("" if guide else "; no sound rendered"))
     json.dump(words, open(f"{ROOT}/sounds/{st}/words.json", "w")); json.dump(wrote, open(f"{ROOT}/sounds/{st}/notes.json", "w")); json.dump(phones, open(f"{ROOT}/sounds/{st}/phones.json", "w"))
 
 
@@ -2113,6 +2150,10 @@ if __name__ == "__main__":
             sets = dict(x.split("=", 1) for x in opt("--set", "").split(",") if x)
             if set(sets) - set(VKEYS): raise ValueError(f"--set takes: {', '.join(VKEYS)}")
             write(a[1], opt("--voice"), opt("--stage", "net"), opt("--out"), sets)
+        elif c == "perform":  # the performance of a score as data (and, with --guide, the plain rendered take sung from exactly it)
+            sets = dict(x.split("=", 1) for x in opt("--set", "").split(",") if x)
+            if set(sets) - set(VKEYS): raise ValueError(f"--set takes: {', '.join(VKEYS)}")
+            write(a[1], opt("--voice"), "net", opt("--out"), sets, data=True, guide="--guide" in a)
         elif c == "try":
             x, syl, lead = attempt(a[1], a[2] if len(a) > 2 and not a[2].startswith("--") else "ana", a[3] if len(a) > 3 and not a[3].startswith("--") else "A3", f"{ROOT}/sounds/lab/own-v1-1.wav", opt("--stage", "net"))
             h = heard(x); pc = pitch_check(x, syl, lead); print(f"heard: {h} ({match(a[1], h):.0%}); pitch {pc[0]:.0f} cents off the note; sounds/lab/own-v1-1.wav")
