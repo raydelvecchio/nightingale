@@ -133,7 +133,7 @@ const C: Record<string, (...x: any[]) => any> = {
     const [what, x] = a; if (!what) fail("sing fetch | who [SINGER] | scores/NAME.txt"); const w = what === "fetch" || what === "who", f = w ? "" : [what, `scores/${what}.txt`, `songs/${what}.txt`].find(p => p.endsWith(".txt") && existsSync(p)) ?? fail(`no score '${what}'`);
     const r = run([".venv/bin/python", "tools/sing.py", ...(w ? [what, ...(x ? [x] : [])] : ["write", f])]); if (!r.ok) fail(r.err); console.log(r.out); if (!w) await C.hear(basename(f, ".txt"));
   },
-  async audition() { // (open the page) | add GROUP FILE... [--line "text"] | about GROUP "Title" "what it is" [PLACE] | ratings | drop GROUP[/NAME]
+  async audition() { // (open the page) | add GROUP FILE... [--line "text"] | about GROUP "Title" "what it is" [PLACE] | ratings | drop GROUP[/NAME] | shelve [GROUP...] | unshelve GROUP...
     const [what, ...r] = a, D = "auditions"; mkdirSync(D, { recursive: true }); const json = (f: string) => { try { return JSON.parse(read(f)); } catch { return {}; } };
     const ping = async () => { await up(); await fetch(URL_ + "/cmd", { method: "POST", body: JSON.stringify({ do: "auditions" }) }); };
     if (!what) { await up(); run(["open", URL_ + "/auditions"]); console.log(`auditions open at ${URL_}/auditions`); }
@@ -153,7 +153,11 @@ const C: Record<string, (...x: any[]) => any> = {
       for (const g of all) { const s = g.items.filter((i: any) => i.stars).map((i: any) => i.stars); console.log(`${g.title}: ${s.length ? `${(s.reduce((p: number, q: number) => p + q, 0) / s.length).toFixed(1)} of 5 from ${s.length} rated, best ${Math.max(...s)}` : "not rated"}${g.items.length - s.length ? `, ${g.items.length - s.length} waiting` : ""}`); }
       console.log(Object.entries(R).sort((p: any, q: any) => q[1].stars - p[1].stars || p[0].localeCompare(q[0])).map(([id, v]: any) => `${v.stars || "-"}  ${id}${v.note ? `  "${v.note}"` : ""}`).join("\n") || "(nothing rated yet)");
     } else if (what === "drop") { const [g, n] = (r[0] ?? fail("audition drop GROUP[/NAME]")).split("/"); clean(g); if (n) { clean(n); for (const e of ["wav", "json"]) rmSync(`${D}/${g}/${n}.${e}`, { force: true }); } else rmSync(`${D}/${g}`, { recursive: true, force: true }); await ping(); }
-    else fail('audition | add GROUP FILE... [--line "text"] | about GROUP "Title" "what it is" | ratings | drop GROUP[/NAME]');
+    else if (what === "shelve" || what === "unshelve") { // put groups away without losing a take or a rating (auditions/.shelf/GROUP), or bring them back; `shelve` alone lists what is put away
+      const S = `${D}/.shelf`; mkdirSync(S, { recursive: true }); if (!r.length) { console.log(readdirSync(S).filter(g => !g.startsWith(".")).join("\n") || "(nothing put away)"); return; }
+      for (const g0 of r) { const g = clean(g0), [from, to] = what === "shelve" ? [`${D}/${g}`, `${S}/${g}`] : [`${S}/${g}`, `${D}/${g}`]; if (!existsSync(from)) fail(`no group ${g} ${what === "shelve" ? "on the page" : "put away"}`); if (existsSync(to)) fail(`${g} is already ${what === "shelve" ? "put away" : "on the page"}`); renameSync(from, to); console.log(`${g} ${what === "shelve" ? "put away" : "back on the page"}`); }
+      await ping();
+    } else fail('audition | add GROUP FILE... [--line "text"] | about GROUP "Title" "what it is" | ratings | drop GROUP[/NAME] | shelve [GROUP...] | unshelve GROUP...');
   },
   async vocal() { // SCORE | try "words" [BODY] [NOTE] | judge SET | bodies | check FILE.. | compare A B | lab ...
     const [what, ...r] = a; if (!what) fail('vocal SCORE | try "words" [BODY] [NOTE] | judge SET | bodies | check FILE | compare A B | lab ...'); const py = (f: string, ...x: string[]) => { const q = run([".venv/bin/python", f, ...x]); if (!q.ok) fail(q.err); console.log(q.out); };

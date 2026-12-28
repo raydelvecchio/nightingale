@@ -17,6 +17,7 @@ You cannot hear, and a voice can pass every measurement and still sound like a m
 - Put every candidate on the auditions page: `./nightingale audition add GROUP FILE --line "what was measured"`. A group is one approach or one idea; give it a title with `audition about GROUP "Title" "what it is"`.
 - `./nightingale audition` opens the page. They play each take at matched loudness and rate it from 1, a robot, to 5, a person, with a note on what they hear.
 - `./nightingale audition ratings` prints their ratings and notes, best first. Read it before deciding what to do next, and before saying anything is good.
+- Keep the page short: a few groups, a few takes in each, the best first. When a line of work is over, put its groups away with `./nightingale audition shelve GROUP...` (takes and ratings are kept, `unshelve` brings them back; `shelve` alone lists them). Replace a superseded take instead of adding beside it.
 - Keep a real recording in the `reference` group, so a 5 has something to be compared with.
 - Never tell them a take is human because it scored well. Say what was measured and ask them to listen.
 
