@@ -71,8 +71,8 @@ TEXT_EXT = {'txt', 'md', 'lrc', 'rtf'}
 LANES = [          # 'SOURCE:TEXT' takes only that source's parts whose name holds TEXT (names: gather.py forecast)
     ('acapellas', 4, ['ccmixter']),
     ('tracks', 1, ['jamendo:voice tag', 'archive:tagged vocal', 'jamendo', 'archive']),
-    ('voices', 1, ['sets', 'stems:voice of each song', 'speech:first 20 minutes', 'packs', 'gtsinger-more:first 60',
-                   'speech', 'stems', 'gtsinger-more']),
+    ('voices', 1, ['sets:NUS-48E', 'stems:voice of each song', 'sets:VocalSet', 'speech:first 20 minutes', 'sets:M4Singer: first',
+                   'packs', 'gtsinger-more:first 60', 'speech', 'stems', 'sets:M4Singer', 'gtsinger-more']),
 ]
 MINE = ('ccmixter', 'packs', 'gtsinger-more', 'speech', 'sets', 'stems', 'jamendo', 'archive', 'fma', 'soundcloud')   # record files this tool owns
 
@@ -143,6 +143,7 @@ HOST_RULES = {                     # host suffix: (connections at once, seconds 
     'zenodo.org': (2, 0.5),
     'archive.org': (3, 0.4),
     'huggingface.co': (3, 0.2),
+    'datasets-server.huggingface.co': (2, 0.5),
     'openslr.elda.org': (2, 0.3),
     'openslr.trmal.net': (2, 0.3),
     'openslr.org': (2, 0.5),
@@ -1090,7 +1091,7 @@ def cc_fetch(p, url, dest, common, referer, folder, group_has_mix):
 
 
 def src_ccmixter(args):
-    return run_source('ccmixter', cc_tasks(args), args, workers=2)
+    return run_source('ccmixter', cc_tasks(args), args, workers=JOB_CONNECTIONS)
 
 
 # ---------------------------------------------------------------- MTG-Jamendo (full tracks, fetched one by one)
@@ -1353,11 +1354,33 @@ class RemoteZip:
 
 
 def hf_files(repo):
-    """[(path, size, url)] of a Hugging Face dataset repository (public ones need no account)."""
-    rows = json.loads(fetch('https://huggingface.co/api/datasets/%s/tree/main?recursive=true' % repo))
-    return [(r['path'], (r.get('lfs') or {}).get('size', r.get('size', 0)),
-             'https://huggingface.co/datasets/%s/resolve/main/%s' % (repo, urllib.parse.quote(r['path'])))
-            for r in rows if r.get('type') == 'file']
+    """[(path, size, url)] of a Hugging Face dataset repository (public ones need no account).
+    Every page of the listing; kept in the cache for a day."""
+    cache = os.path.join(CACHE, 'hf', safe_name(repo.replace('/', '__')) + '.json')
+    if os.path.exists(cache) and time.time() - os.path.getmtime(cache) < 86400:
+        with open(cache) as f:
+            rows = json.load(f)
+    else:
+        rows, url = [], 'https://huggingface.co/api/datasets/%s/tree/main?recursive=true&limit=1000' % repo
+        while url:
+            for attempt in range(6):
+                try:
+                    with Slot(url):
+                        with _open(url, timeout=120) as r:
+                            page, link = json.loads(r.read().decode('utf-8')), r.headers.get('Link') or ''
+                    break
+                except NET_ERRORS + (ValueError,) as e:
+                    if attempt == 5:
+                        raise SourceDown('Hugging Face listing of %s: %s' % (repo, e))
+                    time.sleep(5 + 10 * attempt)
+            rows += [{'path': r['path'], 'size': (r.get('lfs') or {}).get('size', r.get('size', 0))} for r in page if r.get('type') == 'file']
+            url = link[link.index('<') + 1:link.index('>')] if 'rel="next"' in link else None
+        os.makedirs(os.path.dirname(cache), exist_ok=True)
+        with open(cache + '.tmp', 'w') as f:
+            json.dump(rows, f)
+        os.replace(cache + '.tmp', cache)
+    return [(r['path'], r['size'], 'https://huggingface.co/datasets/%s/resolve/main/%s' % (repo, urllib.parse.quote(r['path'])))
+            for r in rows]
 
 
 # ---------------------------------------------------------------- stems: songs with the true voice as its own file
@@ -1477,6 +1500,104 @@ def sets_tasks(args):
             rec['notes'] = 'phone timings made by hand are in the .txt beside it; word timings in whisper_align/%s/sing/%s.json' % (
                 singer, parts[3].rsplit('.', 1)[0])
         yield url, 'sets nus48e %s' % path, (lambda url=url, dest=dest, rec=rec: (download(url, dest), [finish_file(dest, rec)])[1]), size, 'NUS-48E'
+
+
+    # VocalSet: 20 trained singers (9 men, 11 women), scales, arpeggios and song excerpts in 17 techniques
+    page = 'https://huggingface.co/datasets/' + VOCALSET_REPO
+    for path, size, url in sorted(hf_files(VOCALSET_REPO)):
+        if path.endswith('.parquet'):
+            yield (url, 'sets vocalset %s' % path, (lambda url=url, path=path, page=page: vocalset_fetch(url, path, page)), size, 'VocalSet')
+    # M4Singer: 20 Mandarin studio singers, a folder each; 30 clips of every singer first
+    page = 'https://huggingface.co/datasets/' + M4_REPO
+    by = {}
+    for path, size, url in hf_files(M4_REPO):
+        parts = path.split('/')
+        if len(parts) == 2 and ext_of(path) == 'wav':
+            by.setdefault(parts[0], []).append((parts[1], size, url))
+    order = []
+    for singer, files in by.items():
+        for n, (name, size, url) in enumerate(sorted(files)):
+            order.append((n // 30, n, singer, name, size, url))
+    for rnd, n, singer, name, size, url in sorted(order):
+        voice = singer.split('-')[0]
+        rec = {'key': url, 'file_url': url, 'page_url': page, 'dataset': 'M4Singer', 'title': name, 'artist': singer,
+               'singer': 'M4Singer:' + singer, 'licence': 'not stated in the copy', 'tags': ['m4singer', 'studio', voice.lower()],
+               'bpm': None, 'language': 'zh', 'sex': 'female' if voice in ('Soprano', 'Alto') else 'male' if voice in ('Tenor', 'Bass') else None,
+               'has_voice': 'yes', 'kind': 'acapella', 'role': 'voice', 'voice_only': 'stated', 'group': 'm4singer:%s' % singer,
+               'notes': 'sex from the voice type in the folder name; words and notes are not in this copy'}
+        dest = os.path.join(TEMP, 'sets', 'm4singer', safe_name(singer), safe_name(name))
+        yield (url, 'sets m4singer %s' % name[-30:], (lambda url=url, dest=dest, rec=rec: (download(url, dest), [finish_file(dest, rec)])[1]),
+               size, 'M4Singer: first 30 clips of each singer' if rnd == 0 else 'M4Singer: the rest, 30 clips of each singer in turn')
+
+
+VOCALSET_REPO = 'Bill13579/vocalset-mirror'    # the set as 6 parquet pieces; the first host (Zenodo) answers at 15 KB/s here
+M4_REPO = 'AKRTR/m4singer'
+PARQUET_AUDIO = r"""
+import sys, os, json, re
+import pyarrow.parquet as pq
+src, out = sys.argv[1], sys.argv[2]
+pf = pq.ParquetFile(src)
+names = None
+try:
+    feats = json.loads(pf.schema_arrow.metadata[b'huggingface'])['info']['features']
+    names = (feats.get('label') or {}).get('names')
+except Exception:
+    pass
+os.makedirs(out, exist_ok=True)
+n = 0
+for batch in pf.iter_batches(batch_size=8):
+    for row in batch.to_pylist():
+        a = row.get('audio') or {}
+        data = a.get('bytes')
+        n += 1
+        if not data:
+            continue
+        ext = 'wav' if data[:4] == b'RIFF' else 'flac' if data[:4] == b'fLaC' else 'ogg' if data[:4] == b'OggS' else \
+            'mp3' if data[:3] == b'ID3' or data[:2] in (b'\xff\xfb', b'\xff\xf3') else None
+        if not ext:
+            continue
+        base = re.sub(r'[^A-Za-z0-9._-]+', '_', os.path.basename(a.get('path') or ''))[:120]
+        base = (base.rsplit('.', 1)[0] if '.' in base else base) or 'row'
+        name = '%s__%06d.%s' % (base, n, ext)
+        with open(os.path.join(out, name), 'wb') as f:
+            f.write(data)
+        label = row.get('label')
+        print(json.dumps({'file': name, 'orig': a.get('path'), 'label': names[label] if names and isinstance(label, int) else label}))
+"""
+
+
+def vocalset_fetch(url, path, page):
+    """One parquet piece: fetched, its clips written out as audio files by the collector's own
+    Python (pyarrow, in models/gather/.venv), the piece deleted. Only audio comes out of it."""
+    py = os.path.join(VENV, 'bin', 'python')
+    if not os.path.exists(py):
+        raise Permanent('models/gather/.venv is missing: python3 tools/gather.py setup')
+    shard = os.path.join(TEMP, 'sets', 'vocalset', '_piece', safe_name(os.path.basename(path)))
+    out = os.path.join(TEMP, 'sets', 'vocalset', safe_name(os.path.basename(path).rsplit('.', 1)[0]))
+    download(url, shard)
+    zbytes, zsha = os.path.getsize(shard), sha1_of(shard)
+    res = subprocess.run(['nice', '-n', '10', py, '-I', '-c', PARQUET_AUDIO, shard, out], capture_output=True, text=True)
+    if res.returncode != 0:
+        raise Permanent('the parquet piece could not be read: %s' % res.stderr.strip()[-200:])
+    lines = []
+    for l in res.stdout.split('\n'):
+        if not l.strip():
+            continue
+        row = json.loads(l)
+        m = re.match(r'([fm])(\d+)_', os.path.basename(row.get('orig') or ''))
+        singer = (m.group(1) + m.group(2)) if m else None
+        rec = {'key': url + '#' + row['file'], 'file_url': url, 'member': row.get('orig'), 'page_url': page, 'dataset': 'VocalSet',
+               'title': row.get('orig') or row['file'], 'artist': singer, 'singer': 'VocalSet:%s' % singer if singer else None,
+               'licence': 'CC BY 4.0, as the copy states', 'tags': ['vocalset', 'studio'] + ([row['label']] if row.get('label') else []),
+               'technique': row.get('label'), 'bpm': None, 'language': None,
+               'sex': {'f': 'female', 'm': 'male'}.get(m.group(1)) if m else None, 'has_voice': 'yes', 'kind': 'acapella', 'role': 'voice',
+               'voice_only': 'stated', 'group': 'vocalset:%s' % (singer or 'unknown'), 'archive_bytes': zbytes, 'archive_sha1': zsha,
+               'notes': 'singer and sex from the file name, technique from the label; scales, arpeggios, long tones and excerpts'}
+        lines.append(finish_file(os.path.join(out, row['file']), rec))
+    os.remove(shard)
+    lines.append({'key': url, 'file_url': url, 'page_url': page, 'dataset': 'VocalSet', 'kind': 'archive', 'role': 'none', 'bytes': 0,
+                  'path': None, 'archive_bytes': zbytes, 'archive_sha1': zsha, 'note': 'written out as %d audio files, piece deleted' % len(lines)})
+    return lines
 
 
 def src_sets(args):
@@ -1963,8 +2084,9 @@ def voices():
                 r['language'] = '+'.join(x for x in r['language'].split('+') if x != 'la') or 'not stated'
             if name == 'packs':
                 who = None
-            add({'gtsinger-more': 'GTSinger, fetched here', 'sets': 'NUS-48E', 'packs': 'sample packs',
-                 'stems': 'MUSDB18-HQ voices', 'speech': 'speech: %s' % r.get('dataset')}.get(name, name),
+            add({'gtsinger-more': 'GTSinger, fetched here', 'packs': 'sample packs',
+                 'stems': 'MUSDB18-HQ voices', 'speech': 'speech: %s' % r.get('dataset')}.get(name, name)
+                if name != 'sets' else r.get('dataset') or 'NUS-48E',
                 r.get('sex'), r.get('language'), accent, who, r.get('seconds'))
     print('| Where | Sex | Language | Accent | Singers or speakers | Hours |')
     print('| --- | --- | --- | --- | --- | --- |')
@@ -2010,7 +2132,7 @@ MILESTONES = [
     ('Every house, dance and regional acapella of ccMixter (second and later ones of the same uploaders)', [('ccmixter', 'further acapellas: house')]),
     ('Every sung acapella of ccMixter in a compressed copy', [('ccmixter', 'further acapellas')]),
     ('Jamendo tracks with a voice tag in regional, house and dance styles', [('jamendo', 'voice tag')]),
-    ('True voice files of the MUSDB18-HQ songs and the NUS-48E singers', [('stems', 'voice of each song'), ('sets', 'NUS')]),
+    ('True voice files of the MUSDB18-HQ songs; the NUS-48E and VocalSet singers', [('stems', 'voice of each song'), ('sets', 'NUS'), ('sets', 'VocalSet')]),
     ('First 20 minutes of every accent and sex (speech)', [('speech', 'first 20 minutes')]),
 ]
 
@@ -2207,8 +2329,9 @@ def main():
         return print('queue.jsonl:', build_queue(), 'files')
     if args.what == 'setup':
         os.makedirs(os.path.dirname(VENV), exist_ok=True)
-        subprocess.check_call(['uv', 'venv', VENV])
-        return subprocess.check_call(['uv', 'pip', 'install', '--python', os.path.join(VENV, 'bin', 'python'), 'yt-dlp'])
+        if not os.path.exists(os.path.join(VENV, 'bin', 'python')):
+            subprocess.check_call(['uv', 'venv', VENV])
+        return subprocess.check_call(['uv', 'pip', 'install', '--python', os.path.join(VENV, 'bin', 'python'), 'yt-dlp', 'pyarrow'])
     signal.signal(signal.SIGTERM, lambda *a: STOP.set())
     os.makedirs(TEMP, exist_ok=True)
     if not args.nolock:

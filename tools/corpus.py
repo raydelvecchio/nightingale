@@ -388,15 +388,16 @@ def truth_run(names, only=None):
     S = jload(f"{T}/set.json")
     if only: S = [s for s in S if int(s["id"]) in only]
     if not S: raise SystemExit("! build the truth test first: corpus.py truth build")
+    tag = ("" if ENGINE == "torch" else f"@{ENGINE}") + ("" if os.environ.get("CORPUS_OVERLAP", "2") == "2" else f"@overlap{os.environ['CORPUS_OVERLAP']}")  # another engine or setting is measured as a chain of its own
     for nm in names:
-        out = f"{T}/stems/{nm}"; res = jload(f"{out}/result.json", {}); os.makedirs(out, exist_ok=True); pace0 = train_pace(); t_all = 0.; sec = 0.
+        out = f"{T}/stems/{nm}{tag}"; res = jload(f"{out}/result.json", {}); os.makedirs(out, exist_ok=True); pace0 = train_pace(); t_all = 0.; sec = 0.
         for it in S:
             if it["id"] in res: continue
-            wait_for_memory(); mix = read(f"{T}/mix/{it['id']}.wav"); t = time.time(); st = chain(mix, nm, lambda q: f"{T}/stems/{q}/{it['id']}.flac"); dt = time.time() - t
+            wait_for_memory(); mix = read(f"{T}/mix/{it['id']}.wav"); t = time.time(); st = chain(mix, nm, None if tag else (lambda q: f"{T}/stems/{q}/{it['id']}.flac")); dt = time.time() - t
             save(f"{out}/{it['id']}.flac", st, sub="PCM_16")
             m = truth_measure(st, read(f"{T}/voice/{it['id']}.wav"), read(f"{T}/band/{it['id']}.wav"), it["labels"]); m["time"] = round(dt, 1); res[it["id"]] = m; jsave(f"{out}/result.json", res)
             t_all += dt; sec += it["seconds"]; log(f"  {nm} {it['id']} vbr {it['vbr']:+d} {'wet' if it['wet'] else 'dry'}: left {m['left']} gap {m['gap']} lost {m['lost']} sdr {m['sdr']}  ({dt:.0f} s)")
-        if sec: log(f"{nm}: {sec / t_all:.1f} times faster than real time on {device()}; training pace {pace0} -> {train_pace()} s/step")
+        if sec: log(f"{nm}{tag}: {sec / t_all:.1f} times faster than real time on {device() if ENGINE == 'torch' else 'the graphics chip (MLX)'}; training pace {pace0} -> {train_pace()} s/step")
         release()
 
 
@@ -1315,7 +1316,9 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
     Writes TEMPORARY/corpus/SRC/KEY/: ctx.json, the voice of each sung stretch (flac), cNNN.wav + cNNN.json per clip. Returns the summary that goes in the record.
     `most`: seconds of singing to take at most (the stretches where the voice is clearest first), for a quick first look at a track."""
     import align
-    chain_name = chain_name or CHAIN; key = rec["key"]; d = f"{H}/{src}/{key}"; os.makedirs(d, exist_ok=True); t0 = time.time(); x = read(rec["path"]); dur = len(x) / SR
+    chain_name = chain_name or CHAIN; key = rec["key"]; d = f"{H}/{src}/{key}"; os.makedirs(d, exist_ok=True); t0 = time.time(); TT = {}; x = read(rec["path"]); dur = len(x) / SR
+    def tick(k, t): TT[k] = round(TT.get(k, 0) + time.time() - t, 1); return time.time()
+    tk = tick("read", t0)
     if "sha1" not in rec: rec["sha1"] = file_sha1(rec["path"])
     if "regions" not in rec: rank(rec)
     ctx = jload(f"{d}/ctx.json")
@@ -1324,6 +1327,7 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
         if kind == "track": ctx.update(grid(x)); ctx["key"], ctx["key_sure"] = key_of(x); ctx["grid_from"] = "track"
         else: ctx.update(bpm=rec.get("bpm"), grid_from="tag" if rec.get("bpm") else None)
         jsave(f"{d}/ctx.json", ctx)
+    tk = tick("beat grid and key", tk)
     if redo:  # the stretches already separated are listened to again with today's rules; nothing is separated twice
         for f in glob.glob(f"{d}/c[0-9]*"): os.remove(f)
         only = {int(os.path.basename(f)[6:9]) for f in glob.glob(f"{d}/voice-*-{chain_name.replace('&', 'and')}.flac")} if kind == "track" else None; most = None
@@ -1347,11 +1351,12 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
         a, b = reg[0], reg[1]; seg = x[int(a * SR):int(b * SR)]; sung += b - a; done_r.add(ri)
         if kind == "track": stem = read(f"{d}/voice-{ri:03d}-{chain_name.replace('&', 'and')}.flac")[:len(seg)]; rest = seg - stem
         else: stem, rest = seg, None
-        sm = stem.mean(1); f0 = pitch_of(sm)
+        tk = time.time(); sm = stem.mean(1); f0 = pitch_of(sm); tk = tick("pitch", tk)
         if (f0 > 0).mean() < .08: no("no sung pitch once the band was removed (a synth or an effect, not a voice)", b - a); continue
         W, lang, lp_ = align.hear(sm, (meta or {}).get("language") if (meta or {}).get("language") in LANGS else None)   # a language the source states is believed over a guess from singing
+        tk = tick("words", tk)
         if not W: no("no words heard (a wordless voice, a chopped sample or a synth)", b - a); continue
-        tune = tuning(f0); P = phrases(f0 > 0, W, b - a); used = 0.; L = Looker(stem, rest, f0); PR, gain = produced(stem, f0, P, ctx.get("bpm")); smc = sm if gain is None else sm * np.pad(gain, (0, max(0, len(sm) - len(gain))), constant_values=1.)[:len(sm)]
+        tune = tuning(f0); P = phrases(f0 > 0, W, b - a); used = 0.; L = Looker(stem, rest, f0); tk = tick("checks", tk); PR, gain = produced(stem, f0, P, ctx.get("bpm")); tk = tick("echo, fades, filters", tk); smc = sm if gain is None else sm * np.pad(gain, (0, max(0, len(sm) - len(gain))), constant_values=1.)[:len(sm)]
         for (ca, cb), pr in zip(P, PR):
             cw = [(w, round(s_ - ca, 3), round(e_ - ca, 3), round(p_, 3)) for w, s_, e_, p_ in W if ca <= (s_ + e_) / 2 <= cb]
             if not cw: no("no words in the phrase", cb - ca); continue
@@ -1370,6 +1375,7 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
                 if e is not None: np.save(f"{d}/c{n - 1:03d}.emb.npy", e)
             if c["tier"] is None: no(c["why"][0] if c["why"] else "dropped", cb - ca)
             jsave(f"{d}/c{n - 1:03d}.json", c); clips.append(c)
+        tk = tick("clips: checks, labels, voiceprint", tk)
         if b - a - used > 1: no("between phrases, or phrases too short or too long to cut", b - a - used)
     allc = [c for c in (jload(j) for j in sorted(glob.glob(f"{d}/c[0-9]*.json"))) if c]; kept = sorted([c for c in allc if c["tier"]], key=lambda c: (c["tier"] != "dry", c["checks"].get("leak", 0)))
     # the same sung sample looped through a track teaches nothing new and would count one line many times: the two cleanest copies stay, the rest are
@@ -1397,7 +1403,8 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
                kept=dict(dry=keep("dry"), wet=keep("wet"), repeats=round(sum(c["seconds"] for c in allc if c.get("repeat")), 1)),
                rejected={k: round(rec.get("rejected", {}).get(k, 0) + v, 1) for k, v in {**{k: 0 for k in rec.get("rejected", {})}, **rej}.items()},
                leak_median=(lambda v: round(float(np.median(v)), 1) if v else None)([c["checks"]["leak"] for c in allc if c["tier"] and "leak" in c["checks"]]),
-               bpm=ctx.get("bpm"), steady=ctx.get("steady"), compute_s=round(rec.get("compute_s", 0) + time.time() - t0), separate_s=round(rec.get("separate_s", 0) + t_sep))
+               bpm=ctx.get("bpm"), steady=ctx.get("steady"), compute_s=round(rec.get("compute_s", 0) + time.time() - t0), separate_s=round(rec.get("separate_s", 0) + t_sep), engine=ENGINE if kind == "track" else None,
+               took={**TT, "separation": round(t_sep, 1)})
     rec.update(out); return out
 
 
@@ -1451,7 +1458,6 @@ def export(src="library", confirmed=None):
 
 
 # ---------------------------------------------------------------- the job that keeps going
-PILOT = 30  # library tracks that may be processed before the listener has confirmed the acapella samples by ear
 STOP = f"{REC}/STOP-corpus"
 
 
@@ -1603,35 +1609,6 @@ def _queue_pass(stop, first=True):
     return did > 0
 
 
-def pilot(n_rank=60, n_take=8, most=100.):
-    """The first look, for the listener's ears: look for singing in a sample of the library, take the clearest stretches of the tracks with the most
-    singing through the chain, and write the six samples. Everything it does is in the record, so the full run later skips nothing and repeats nothing."""
-    if _locked(): log("! another corpus job is already running (data-record/corpus.lock)"); return
-    R = scan(quiet=True); new = sorted([r for r in R.values() if r["status"] == "new" and (r.get("kind") or kind_of(r.get("name_key", ""))) == "track"], key=lambda r: r["key"])[:max(0, n_rank - sum(1 for r in R.values() if r["status"] in ("ranked", "done")))]
-    t0 = time.time(); sec = 0.
-    for i, r in enumerate(new):
-        try: rank(r); sec += r["seconds"]
-        except Exception as e: r["status"] = f"skip: cannot be read ({str(e)[:60]})"
-        if i % 10 == 9 or i == len(new) - 1: records_save("library", R); log(f"  {i + 1}/{len(new)} tracks looked at")
-    if new: logline(f"Pilot, first look: {len(new)} library tracks ({sec / 3600:.1f} hours) checked for singing without separation in {(time.time() - t0) / 60:.0f} minutes ({sec / max(1e-9, time.time() - t0):.0f} times faster than real time); {sum(1 for r in new if r.get('sung', 0) >= 8)} have singing, {sum(r.get('sung', 0) for r in new) / 3600:.2f} hours of it.")
-    top = sorted([r for r in R.values() if r["status"] == "ranked" and r.get("sung", 0) >= 20 and not r.get("regions_done")], key=lambda r: -r["sung"])[:n_take]
-    for r in top:
-        try: o = take(r, most=most); log(f"track: {o['sung_done'] / 60:.1f} min of singing taken -> {o['kept']['dry']:.0f} s voice-only, {o['kept']['wet']:.0f} s for pitch and timing; {o['compute_s'] / 60:.1f} min of computing")
-        except Exception as e: r["status"] = f"failed: {type(e).__name__}: {str(e)[:120]}"; log(f"! a track failed and was set aside: {type(e).__name__}: {str(e)[:120]}")
-        records_save("library", R)
-    did = [r for r in R.values() if r.get("regions_done")]
-    top = [r for r in top if r.get("regions_done")]
-    if top: logline(f"Pilot, chain {CHAIN}: {len(top)} tracks, {sum(r['sung_done'] for r in top) / 60:.1f} minutes of singing taken -> {sum(r['kept']['dry'] for r in top) / 60:.1f} minutes pass as voice-only, {sum(r['kept']['wet'] for r in top) / 60:.1f} minutes kept for pitch and timing only, in {sum(r['compute_s'] for r in top) / 60:.0f} minutes of computing.")
-    try: os.remove(f"{REC}/corpus.lock")
-    except OSError: pass
-    return did
-
-
-def _batch_log(b):
-    rej = "; ".join(f"{v / 60:.1f} min {k}" for k, v in sorted(b["rej"].items(), key=lambda q: -q[1])[:5])
-    logline(f"Library batch: {b['n']} tracks, {b['dry'] / 60:.1f} minutes of voice-only clips kept, {b['wet'] / 60:.1f} minutes kept for pitch and timing only, in {b['t'] / 3600:.1f} hours of computing. Not kept: {rej or 'nothing'}.")
-
-
 def status():
     """Where the job is, what it kept, how fast it goes and when it should be done, in plain lines. The pace is taken from the last 40 tracks worked on."""
     when = lambda h: time.strftime("%a %d %b %H:%M", time.localtime(time.time() + h * 3600)); R = records("library")
@@ -1725,8 +1702,7 @@ def main():
     elif a[0] == "redo":
         R = records("library")
         for r in [r for r in R.values() if r.get("regions_done")]:
-            o = take(r, kind=r.get("kind") or "track", chain_name=r.get("chain") or CHAIN, redo=True); records_save("library", R); log(f"listened again: {o['sung_done'] / 60:.1f} min of singing -> {o['kept']['dry']:.0f} s voice-only, {o['kept']['wet']:.0f} s for pitch and timing")
-    elif a[0] == "pilot": pilot(*(int(q) for q in a[1:4]))
+            o = take(r, kind=r.get("kind") or "track", chain_name=r.get("chain") or CHAIN, redo=True); records_save("library", R, only=[r]); log(f"listened again: {o['sung_done'] / 60:.1f} min of singing -> {o['kept']['dry']:.0f} s voice-only, {o['kept']['wet']:.0f} s for pitch and timing")
     elif a[0] == "status": status()
     elif a[0] == "samples": samples()
     elif a[0] == "export": log(f"{export(confirmed='--confirmed' in a)} clips handed to the own model")
