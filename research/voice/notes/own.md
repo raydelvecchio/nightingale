@@ -1,6 +1,6 @@
 # The studio's own singing model (`tools/own.py`, `models/own/`)
 
-Status file for the "own model" approach. A fresh agent can continue from this file alone. Last update: 2026-12-27 23:30. Every data and training action is also one line in `research/voice/LOG.md` (training itself appends there); where the data came from is in `research/voice/DATA.md` and `data-record/`.
+Status file for the "own model" approach. A fresh agent can continue from this file alone. Last update: 2026-12-28 00:00. Every data and training action is also one line in `research/voice/LOG.md` (training itself appends there); where the data came from is in `research/voice/DATA.md` and `data-record/`.
 
 ## What it is and why
 
@@ -16,7 +16,9 @@ Why this and not fine-tuning a published acoustic checkpoint: the published Engl
 
 Expression controls are stored as "standard deviations from what this singer usually does on this phoneme" (`Data.learn`, `Data.stat`), so 0 always means natural and no predictor is needed at render time; they are dropped 40% of the time in training.
 
-Consonant lengths follow tempo: per consonant and position, log(length) = a + b log(syllable length), fitted on the singers and saved in the checkpoint (`durs`). A crowded syllable gives up vowel before consonants (never below half length); word-final consonants before a rest keep their slow-tempo length. The vowel lands on the beat, onsets before it.
+Consonant lengths follow tempo: per consonant and position, log(length) = a + b log(syllable length), fitted on the singers and saved in the checkpoint (`durs`; the newest fit is also in `models/own/durs.json`). A consonant with few examples shares the slope of the others (CH had almost none at fast tempo and stayed 134 ms long at 128 BPM; now 100). Consonants before a vowel are sung in the time of the syllable before them, so their length follows the shorter of the two syllables. A crowded syllable gives up vowel before consonants (never below half length). The vowel lands on the beat, onsets before it. **A stop that ends a phrase is fed 1.6 times its usual length** (voiced ones 1.3): the teacher voices take 128 ms there against 70 to 104 elsewhere, the studio singers 105 ms; see "Word endings".
+
+Each take's noise is tied to its phonemes, not to the clock (`anchored`): when a word is moved a few frames, it is sung the same way at its new place (the moved word differs from itself by 0.15 to 0.21 in the mel picture, against 0.27 to 0.48 with clock noise and 1.0 for another seed). First notes of phrases: the settled part of every note is pulled toward the written pitch (`tune`), and the scoop into a phrase's first note is held to what 9 of 10 real ones do (`ATTACK`: at most 1.9 semitones under at the vowel's start, 0.9 at 150 ms, 0.6 at 200 ms).
 
 Stage 1 (`--stage bank`): a voicebank without a network (real phoneme units of one singer, re-timed, joined, vocoded on our pitch). Rough joins; kept as a fallback. It needs the training data, so it stops working after `own.py forget`.
 
@@ -26,7 +28,7 @@ Stage 1 (`--stage bank`): a voicebank without a network (real phoneme units of o
 | --- | --- | --- | --- |
 | v1 | stopped at 14k steps; `ckpt/acoustic-v1.pt`, `ckpt/pitch-v1.pt` | first model: 6.7M weights, 2 altos, rule pitch, later an early pitch model | proved the route: rated soft 3/5, hook 2/5 ("too soft", "muddier", "doesn't finish the consonants at the end of words") |
 | v2 | **training now**: `ckpt/acoustic.pt` (10.75M weights, 6 decoder blocks) to its first listening milestone at 20k steps; `ckpt/pitch.pt` to 20k | wider decoder, consonant frames weigh 2.5x, articulation input (`clarity`), guidance (`sharp`), style and language inputs, performance model, tempo-aware consonant lengths and protected word endings, a real tenor, per-word controls | "doesn't finish the consonants", "too soft", "muddier", monotone held notes, "sounds sped up" |
-| v3 | **code ready and tested** (`NEW`, `PNEW` in `tools/own.py`); starts from v2's weights after the v2 milestone and runs overnight | 14.9M weights (9 decoder blocks; the 3 new ones start as identity). New inputs, all starting silent so the grown model sings exactly as v2 on its first step (checked: difference 0): **speaker embedding** (CAM++, 192 numbers from `models/cast/spk/campplus.onnx`) beside the singer table, so any recording can be a voice; **key shift** and **speed** of the clip's second analysis; a fourth style (`song`); 128 phoneme slots (non-English sounds as their own tokens). Data: every GTSinger language, VocalSet, teacher clips, house clips, second analyses, and invented people once the listener passes them. Training set read from disk a window at a time (8 MB of memory per hour of singing), so hundreds of hours fit | men and women in many voices, voices from a reference, range, house flavour; with more data and steps, less mud |
+| v3 | **code ready and tested** (`NEW`, `PNEW` in `tools/own.py`); starts from v2's weights after the v2 milestone and runs overnight | 14.9M weights (9 decoder blocks; the 3 new ones start as identity). New inputs, all starting silent so the grown model sings exactly as v2 on its first step (checked: difference 0): **speaker embedding** (CAM++, 192 numbers from `models/cast/spk/campplus.onnx`) beside the singer table, so any recording can be a voice; **key shift** and **speed** of the clip's second analysis; a fourth style (`song`); 128 phoneme slots (non-English sounds as their own tokens); **the release of each stop and affricate as a sound of its own**, weighing 6 in the loss (see "Word endings"). Data: every GTSinger language, VocalSet, teacher clips, house clips, second analyses, and invented people (passed by the listener in round 2). Training set read from disk a window at a time (8 MB of memory per hour of singing), so hundreds of hours fit | men and women in many voices, voices from a reference, range, house flavour; with more data and steps, less mud |
 
 How v3 is started (after v2's milestone files are out; keeps v2 as `acoustic-before-grow-STEP.pt`):
 
@@ -42,7 +44,7 @@ Ideas weighed and not taken, with the reason: attention blocks in the decoder (t
 
 Where it is: `TEMPORARY/own/data/` (`gts/` GTSinger recordings, `dl/` metadata and download parts, `extra/` and `house/` clips from the other agents, `feat/` analysed English clips, `featx/` clips with non-English sounds). Rule: nothing outside `TEMPORARY/` holds training data.
 
-In training now (23:20): **13.3 hours, 4,914 clips**: EN-Alto-1 3.44 h, EN-Alto-2 4.86 h, EN-Tenor-1 4.76 h (GTSinger English, complete), teacher clips 0.2 h and arriving at about 360 an hour in `extra/T-azure|T-canary|T-leona|T-tiger` (at most 10% of an acoustic batch, never in the performance model). Arriving: GTSinger Italian, German, Spanish, French, Korean, Japanese, Chinese, Russian (500 clips per singer, 4 connections, `models/own/src/dl_all.sh`; Italian at 1,050 of 1,345); they are analysed into `featx/` and join v3 only. VocalSet: 2.36 of 2.49 GB (`PAR=4 bash models/own/src/pdl.sh URL TEMPORARY/own/data/dl/VocalSet.zip 2488206010 32`); once the zip exists unzip it to `TEMPORARY/own/data/vocalset/` and prep picks up its vowel takes by itself (`vowel_notes`: one vowel per take, notes found from the pitch; singers `VS-f1` ... `VS-m11`; techniques belt, breathy, fry, straight, vibrato, trill become `tech` flags).
+Analysed at midnight: **23.2 hours, 8,000 clips, 16 voices**. Version 2 trains on the English part (13.6 h: EN-Alto-1 3.44 h, EN-Alto-2 4.86 h, EN-Tenor-1 4.76 h, complete, plus teacher clips: 0.4 h so far, arriving at about 360 an hour in `extra/T-azure|T-canary|T-leona|T-tiger`, at most 15% of an acoustic batch, never in the performance model). Version 3 also gets the other GTSinger languages, analysed into `featx/` (so far Italian: two basses and a soprano, 4.95 h; German: soprano and tenor, 2.64 h; Spanish: bass and soprano, 1.95 h; French, Korean, Japanese, Chinese, Russian are arriving: 500 clips per singer, 4 connections, `models/own/src/dl_all.sh`). VocalSet: 2.36 of 2.49 GB (`PAR=4 bash models/own/src/pdl.sh URL TEMPORARY/own/data/dl/VocalSet.zip 2488206010 32`); once the zip exists unzip it to `TEMPORARY/own/data/vocalset/` and prep picks up its vowel takes by itself (`vowel_notes`: one vowel per take, notes found from the pitch; singers `VS-f1` ... `VS-m11`; techniques belt, breathy, fry, straight, vibrato, trill become `tech` flags).
 
 What prep makes of each recording (`own.py prep`, run every two minutes by `models/own/src/loop.sh` with 2 workers at low priority):
 
@@ -51,32 +53,59 @@ What prep makes of each recording (`own.py prep`, run every two minutes by `mode
 | `.npz` | pitch, loudness, breath (noise between harmonics), tilt, phoneme, note, technique per frame; phoneme list, lengths, words; singer, source, tier, tempo |
 | `.mel.npy` | the mel picture (float16), read from disk a window at a time during training |
 | `.emb.npy` | whose voice it is: the CAM++ speaker embedding |
+| `.rel.npy` | per frame, whether a stop is being released (made when a version 3 training first reads the clip) |
+| `voice.json` (one per singer) | sex (from the voice type in the name, else from the median pitch) and the range sung (5th to 95th percentile): what an invented person made from this singer must respect |
 | `.alt.npy` | a second mel picture of the same clip at another key (1.5 to 5 semitones up or down: analysed through a longer or shorter window, so harmonics and formants move together, exactly) and/or speed (0.78 to 1.27: frames taken further apart). Which key and speed is fixed per clip (`altp`). 30% of v3's lines use it, with key and speed given to the model as inputs, same singer. This is DiffSinger's random pitch shifting and time stretching; it widens every singer's range and gives the `size` dial |
 
-**The record that outlives the data** (`own.py record`, also run at the end of every prep pass): `data-record/gtsinger.jsonl` and `vocalset.jsonl`, one line per source recording (dataset, singer, file, URL, seconds, date fetched, clips made from it), and `data-record/altered.jsonl`, one line per altered copy (what it was made from, with which settings). Lines are only added or updated. Now: 5,831 GTSinger recordings, 5,918 second analyses.
+**The record that outlives the data** (`own.py record`, also run at the end of every prep pass): `data-record/gtsinger.jsonl` and `vocalset.jsonl`, one line per source recording (dataset, singer, file, URL, seconds, date fetched, clips made from it), and `data-record/altered.jsonl`, one line per altered copy (what it was made from, with which settings). Lines are only added or updated. At 23:25: 6,034 GTSinger recordings, 6,110 second analyses (both grow with every prep pass).
 
 **Emptying the data when training is over**: `python tools/own.py forget` shows what would be deleted and deletes nothing; `python tools/own.py forget --yes` deletes `TEMPORARY/own/data`. It refuses unless the record covers every recording on disk, both models load, the checkpoint carries the consonant lengths, and a test line sings. Not to be run by an agent: the coordinator runs it when the person says training is done.
 
-## Invented people (altered recordings as new singers): not in training yet
+## Invented people (altered recordings as new singers): on, by the rule from the listener's two rounds
 
-The person asked for recordings altered "a little bit to make them sound like different people", for studio and house clips. Round 1 (one formant scale: +2.1, -2.1, -3.0 semitones at the sung pitch): all four files rated 5 of 5, so altering keeps a recording human; but only +2.1 was heard as someone else, and as a child; -2.1 and -3.0 were heard as the original singer.
+The person asked for recordings altered "a little bit to make them sound like different people", for studio and house clips alike.
 
-What was measured after that (8 clips of EN-Alto-1; speaker-embedding similarity of each altered clip to the OTHER recordings of the original singer; an untouched clip reads 0.64 against its own singer and 0.47 against the other real alto, which is the yardstick):
+**Round 1** (one formant scale: +2.1, -2.1, -3.0 semitones at the sung pitch): all four files rated 5 of 5, so altering keeps a recording human; but only +2.1 was heard as someone else, and as a child; -2.1 and -3.0 were heard as the original singer.
 
-| alteration | similarity | heard as |
-| --- | --- | --- |
-| formants -2.1 only | 0.39 | the same singer (round 1) |
-| formants +2.1 only | 0.44 | a child (round 1) |
-| register +3, formants following a third | 0.61 | not sent |
-| register -4, low formants -2.4, high -2.0, darker | 0.36 to 0.47 | round 2, waiting |
-| register +3.5, low +0.8, high -2.2, less ring, air | 0.44 | round 2, waiting |
-| register -3, low -1.0, high -2.6, brighter, more ring | 0.29 to 0.39 | round 2, waiting |
+**Round 2** (register and throat moved together): original 5; 4 semitones lower with formants 2.4 and 2.0 down: 3, "sounds like AI, too deep for a woman"; 3.5 higher with low formants 0.8 up and high 2.2 down, less ring, some air: 4; 3 lower with formants 1.0 and 2.6 down, more ring: 5. None was called "the same".
 
-So the embedding passes things the listener hears as the same person: it is a necessary check, not a sufficient one. Formant tracking as a "child check" was tried and dropped (on high sung notes it reads a throat shortened by 13% as longer); instead a woman's formants are never moved up by more than one semitone, by construction.
+**The rule adopted** (`person`, `alter`, `SPAN`, `voicecard`):
 
-The method now (`person`, `alter`): the line is re-analysed at a new register (2.5 to 4.5 semitones lower or higher; every harmonic lands exactly where the moved pitch puts it), then only the smooth outline of the spectrum is slid, separately for low and high formants, so the throat follows the register only partly, as between real voices; plus tilt, ring around 3 kHz, optional air and vibrato depth; then the vocoder sings it on the moved pitch. Words 100% the same, pitch within 2 cents, breath within 1.7 dB, noise floor within 2.3 dB.
+- the register moves 2 to 3 semitones (person 1 of a singer down, person 2 up); every harmonic lands exactly where the moved pitch puts it, because the line is analysed again at the new register;
+- the formants always move the same way as the register and never more than 2 semitones. Toward the other sex (a woman down, a man up) the low formants follow by 0.8 to 1.8 and the high ones by 1 to 2; away from it (a woman up, a man down) by 0.3 to 1 and 0.2 to 0.8, because that is where "child" began in round 1;
+- the singer's whole range (5th to 95th percentile), moved, must stay where real singers of that sex sing (women E3 to C6, men E2 to C5); else the other direction is tried, then smaller moves; if nothing fits, no person is made. No woman is turned into a man;
+- brightness (tilt, up to 0.5 dB an octave), ring around 3 kHz (-2.5 to +3 dB), air and vibrato depth differ a little;
+- two invented people per singer; each clip is sung by one of them; each has its own speaker embedding and a line in `data-record/altered.jsonl` (source clip, every setting, and `same`: how close the speaker model finds the copy to its source clip).
 
-Round 2 is with the listener (`own model - invented people round 2 - 1 (original) ... 4`). Until it passes, invented copies are **not** made (`own.py prep --invent` turns them on: house first, then English, then the rest; about 3x real time per worker) and never used as new singers; the only alteration in training is the second analysis above. `own.py people WAV [--downloads]` repeats the check on any line.
+What the speaker model says about the first two made (from one studio alto; untouched clips read 0.82 to 0.87 against the singer's average voice, another real alto about 0.5):
+
+| invented person | against its source clip | against the singer's average voice | reading |
+| --- | --- | --- | --- |
+| lower (register -2.85, formants -1.3 and -1.6) | 0.67 | 0.58 | a different voice |
+| higher (register +2.63, formants +0.95 and +0.2) | 0.91 | 0.81 | the same voice, singing higher |
+
+So inside this rule there is no room for a clearly different higher woman (or lower man): those copies teach range with a natural throat, not a new person. The earlier yardstick numbers (similarity of an altered clip to the singer's other clips; untouched 0.64, other alto 0.47): formants -2.1 only 0.39 and yet heard as the same singer, so the embedding is a necessary check, never a sufficient one; formant tracking as a "child check" was tried and dropped (it reads a shortened throat as longer on high sung notes).
+
+Measured on the method (round 2 files): words 100% the same, pitch within 2 cents, breath within 1.7 dB, noise floor within 2.3 dB.
+
+Making them: the prep loop runs `own.py prep --invent` (house vocals first, then English, then the rest; 5 to 8 seconds a clip per worker, so the 8,000 clips analysed now take about six hours at 2 workers). In training (version 3 only: version 2 has no speaker-embedding input and is never shown them): 35% of the lines of a category that has invented people come from them (`INVENT`), never in the performance model (they perform exactly as their originals). The training header, the log line at every growth of the set, and the log line of every snapshot say how many invented voices and hours there are and what share of the lines they are, so words can be read against that share over time. `own.py people WAV [--downloads]` repeats the listening check on any line (it still writes the round 2 settings).
+
+## Word endings ("doesn't finish the consonants at the end of words")
+
+The evaluation agent located it: on the hook the t that ends "tonight" before the rest was missing in all 17 renders, the t of "light" in 12, the t of "don't" in 7; DiffSinger sings all three. What was measured (`models/own/src/resynth_test.py`, `ending_test.py`, acoustic step 11,000 to 12,000):
+
+| | a clear release (the highs rise 12 dB or more after the closure) |
+| --- | --- |
+| the studio singers themselves, 60 word-final stops before a rest | 37% |
+| the same clips sung again by the model from their own labels, pitch and expression | 27% (first guess), 28% (flow from it), 38% (flow from noise) |
+| from a score, final stop fed 81 ms (the fit over all positions) | 6 to 8% |
+| from a score, final stop fed 105 ms (what the studio singers take there) | 61% |
+| from a score, final stop fed 130 ms (what the teacher voices take: 128 ms, against 70 to 104 elsewhere) | 83% |
+| asking for firmness (`clarity` on the final stop +1, +2, +3) | 39%, 6%, 0% |
+
+Reading: (1) with real input the model releases as often as its singers do, so it can make the burst; (2) the feed was the main fault: the final stop was too short; fixed for every model (`FINLEN`), words on the test lines 71% to 80%; (3) the singers themselves swallow two of three endings, so "as the singers do" is not good enough; (4) the firmness input was learned as the loudness of the whole stop, and a loud stop is one whose silence is filled in: `clarity` above 0 costs words (the evaluation agent measured the same).
+
+For version 3 the release is a sound of its own (`RELS`, `relflags`, `sounds`): in every clip the release of each stop and affricate is found (the quietest moment of the highs inside the stop, then a rise of 10 dB or more) and those frames get their own phoneme id (120 to 127), their own place-and-length input, and weight 6 in the loss; firmness is then the loudness of the release, never of the closure. In the 23 hours analysed: 2.6% of all frames are releases; before a vowel a stop is released 68 to 79% of the time; before a rest T 47%, K 50%, D 29%, P 18%; before another sound T 33%, D 36%, K 62%. At render a release is asked for at every stop before a vowel and at every word ending; `ending=-1` leaves endings as people often leave them, `ending=1` also releases the ones people usually swallow. A release token starts as a copy of its stop, so the grown model still equals version 2 on its first step (difference 0 with the same positions).
 
 ## Data contract (for the data agents: how a new clip becomes training data)
 
@@ -108,10 +137,10 @@ The person: "studio singers is totally fine, house is for extra flavour"; then "
 | lib | 35% | 1 h | 50% | 0.5 h |
 | house | 20% | 2 h | 30% | 1 h |
 | song | 10% | 3 h | 5% | 3 h |
-| teach | 10% | 1 h | never | |
+| teach | 15% | 1.5 h | never | |
 | studio | what is left (at least 25%) | | what is left (at least 15%) | |
 
-Inside a category 35% of the lines would come from its invented people (`INVENT`, once they exist), and 30% of all lines are a second analysis (`ALT`). The evidence rule for raising or lowering shares: every 5,000 steps the snapshot writes the words understood on the hook to `models/own/logs/renders.log` and the log; if words fall by more than 10 points after house joins, lower `lib` and `house` in `SHARE` and restart.
+Inside a category 35% of the lines come from its invented people (`INVENT`, where it has any), and 30% of all lines are a second analysis (`ALT`); teacher clips reach their 15% at 1.5 hours. The evidence rule for raising or lowering shares: every 5,000 steps the snapshot writes the words understood on the hook to `models/own/logs/renders.log` and the log; if words fall by more than 10 points after house joins, lower `lib` and `house` in `SHARE` and restart.
 
 The dial: both models take the style. At render time it is a direction with an amount: `style=house`, `style=house:1.5`, `style=house:.5` (`_style` moves the style vector from studio toward house by that factor), per take or for a whole render (`--set style=house`). Meaningless until house clips are trained in.
 

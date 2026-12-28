@@ -68,9 +68,9 @@ TEXT_EXT = {'txt', 'md', 'lrc', 'rtf'}
 LANES = [
     ('voices', 1, ['ccmixter']),
     ('tracks', 1, ['jamendo']),
-    ('stems', 1, ['stems']),
+    ('stems', 1, ['packs', 'sets', 'stems']),
 ]
-MINE = ('ccmixter', 'stems', 'jamendo', 'archive', 'fma', 'soundcloud', 'packs')   # record files this tool owns
+MINE = ('ccmixter', 'packs', 'sets', 'stems', 'jamendo', 'archive', 'fma', 'soundcloud')   # record files this tool owns
 
 STOP = threading.Event()
 
@@ -134,6 +134,7 @@ HOST_RULES = {                     # host suffix: (connections at once, seconds 
     'zenodo.org': (2, 0.5),
     'archive.org': (3, 0.4),
     'huggingface.co': (3, 0.2),
+    'musicradar.com': (2, 0.3),
     'cambridge-mt.com': (2, 0.6),
     'jamendo.com': (3, 0.4),
     'freemusicarchive.org': (2, 0.8),
@@ -1230,6 +1231,88 @@ def src_stems(args):
     return run_source('stems', musdb_tasks(args), args, workers=JOB_CONNECTIONS)
 
 
+# ---------------------------------------------------------------- packs: free vocal sample packs (direct zips, no sign-up)
+
+PACK_HOST = 'https://cdn.mos.musicradar.com/audio/samples/'
+PACKS = [   # (zip name, page, sex of the singer as the pack states it, folders in the order wanted)
+    ('musicradar-female-vocal-samples', 'https://www.musicradar.com/news/tech/free-female-vocal-samples', 'female',
+     ['house - disco', 'trance', 'other', 'mor', 'rock', 'operaesque']),
+    ('musicradar-vocal-adlib-samples', None, None, ['Ad Libs']),          # its FX and spoken Words folders are left out
+]
+PACK_LICENCE = 'as the page states: royalty-free for use in music, not to be passed on as samples'
+
+
+def packs_tasks(args):
+    for name, page, sex, folders in PACKS:
+        url = PACK_HOST + name + '.zip'
+        with Slot(url):
+            with _open(url, method='HEAD') as r:
+                size = int(r.headers['Content-Length'])
+        rz = RemoteZip([(url, size)], 'packs/%s.entries.json' % name)
+        wanted = []
+        for e in rz.entries():
+            parts = e['name'].split('/')
+            if '__MACOSX' in parts or ext_of(e['name']) not in AUDIO_EXT or len(parts) < 3 or parts[1] not in folders:
+                continue
+            wanted.append((folders.index(parts[1]), e['name'], e))
+        wanted.sort(key=lambda w: w[:2])
+        log('packs: %s, %d voice files wanted, %.0f MB of the %.0f MB zip' % (name, len(wanted), sum(w[2]['csize'] for w in wanted) / 1e6, size / 1e6))
+        for _, member, e in wanted:
+            parts = member.split('/')
+            key = url + '#' + member
+            dest = os.path.join(TEMP, 'packs', name, safe_name(parts[1]), safe_name('_'.join(parts[2:])))
+            m = re.search(r'(\d{2,3})\s?bpm', member, re.I)
+            rec = {'key': key, 'file_url': url, 'member': member, 'page_url': page, 'pack': name,
+                   'title': parts[-1], 'artist': 'MusicRadar SampleRadar', 'licence': PACK_LICENCE,
+                   'tags': ['sample pack', parts[1].lower().replace(' - ', ' ').replace(' ', '_')] + parts[1].lower().replace(' - ', ' ').split(),
+                   'bpm': float(m.group(1)) if m and 60 <= float(m.group(1)) <= 200 else None, 'bpm_from': 'file name' if m else None,
+                   'language': None, 'sex': sex, 'notes': None, 'has_voice': 'yes', 'kind': 'acapella', 'role': 'voice',
+                   'voice_only': 'stated', 'group': 'packs:%s/%s' % (name, parts[1])}
+            yield key, 'packs %s' % parts[-1], (lambda e=e, dest=dest, rec=rec, rz=rz: (rz.get(e, dest), [finish_file(dest, rec)])[1])
+
+
+def src_packs(args):
+    return run_source('packs', packs_tasks(args), args, workers=JOB_CONNECTIONS)
+
+
+# ---------------------------------------------------------------- sets: open sets of real singing, voice alone
+
+NUS_REPO = 'guey-khala-mari/NUS-48E'      # 12 singers, 48 sung performances of 20 English songs, phone timings by hand
+
+
+def sets_tasks(args):
+    rows = hf_files(NUS_REPO)
+    page = 'https://huggingface.co/datasets/' + NUS_REPO
+    lic = 'as the corpus states: research use only'
+    wanted = []
+    for path, size, url in rows:
+        parts = path.split('/')
+        if len(parts) == 4 and parts[2] == 'sing' and parts[0] in ('corpus', 'whisper_align'):
+            wanted.append((0 if path.endswith('.wav') else 1, path, size, url))
+        elif path in ('README.md', 'SOURCE.txt', 'LICENSE', 'corpus/README.txt'):
+            wanted.append((2, path, size, url))
+    wanted.sort()
+    log('sets: NUS-48E, %d sung recordings and %d text files wanted, %.2f GB' % (
+        sum(1 for w in wanted if w[0] == 0), sum(1 for w in wanted if w[0] > 0), sum(w[2] for w in wanted) / 1e9))
+    for rank, path, size, url in wanted:
+        parts = path.split('/')
+        dest = os.path.join(TEMP, 'sets', 'nus48e', *[safe_name(x) for x in parts])
+        singer = parts[1] if len(parts) == 4 else None
+        rec = {'key': url, 'file_url': url, 'page_url': page, 'dataset': 'NUS-48E', 'title': path, 'artist': singer,
+               'singer': singer, 'licence': lic, 'tags': ['nus48e', 'studio'] + ([singer] if singer else []),
+               'bpm': None, 'language': 'en', 'sex': None, 'has_voice': 'yes' if rank == 0 else None,
+               'kind': 'acapella' if rank == 0 else 'text', 'role': 'voice' if rank == 0 else 'text',
+               'voice_only': 'stated' if rank == 0 else 'no', 'group': 'nus48e:%s' % singer if singer else 'nus48e'}
+        if rank == 0:
+            rec['notes'] = 'phone timings made by hand are in the .txt beside it; word timings in whisper_align/%s/sing/%s.json' % (
+                singer, parts[3].rsplit('.', 1)[0])
+        yield url, 'sets nus48e %s' % path, (lambda url=url, dest=dest, rec=rec: (download(url, dest), [finish_file(dest, rec)])[1])
+
+
+def src_sets(args):
+    return run_source('sets', sets_tasks(args), args, workers=JOB_CONNECTIONS)
+
+
 # ---------------------------------------------------------------- queue and status
 
 HOUSE_WORDS = ('house', 'deephouse', 'deep_house', 'garage', 'techhouse', 'electrohouse', 'club', 'dance', 'edm',
@@ -1353,7 +1436,7 @@ def status():
 
 # ---------------------------------------------------------------- main
 
-SOURCES = {'ccmixter': src_ccmixter, 'jamendo': src_jamendo, 'stems': src_stems}
+SOURCES = {'ccmixter': src_ccmixter, 'jamendo': src_jamendo, 'stems': src_stems, 'packs': src_packs, 'sets': src_sets}
 
 
 def take_lock():
