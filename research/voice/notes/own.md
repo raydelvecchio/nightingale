@@ -55,10 +55,16 @@ Logs: `models/own/logs/train-acoustic.log` (loss: aux L1, flow), `models/own/log
 
 Reading: pitch is right by construction. Teacher-forced on real conditioning the model is already intelligible; from a score the smooth aux head is intelligible and the flow decoder is not yet (it needs far more steps). Real singers score 84-99 on the judge; nothing here is close yet, and the judge is known to be too kind to vocoded audio. No claim of humanness is made.
 
+Listening files so far (`~/Downloads`): `own model - early alto hook (12k steps).wav`, `own model - early alto soft (12k steps).wav` (scores/grid.txt, depth .5, rule pitch: no learned pitch movement yet).
+
+At 12k steps on scores/grid.txt (128 BPM), `depth` (how much the flow decoder re-imagines) trades words for texture: depth 0: words 61%, judge 1.6 stars; .5: 47%, 1.9; .7: 37%, 2.0. The fast second half ("don't let go till the light") is where words are lost.
+
+The bar (person's ratings): community DiffSinger voices driven by our score get 4/5; complaints: held end notes "too monotone, slightly robotic", fast tempo "sounds sped up". So what must be learned, not ruled: movement inside held notes (pitch model + loudness/breath movement) and consonant timing that follows tempo.
+
 ## Known problems / next steps (in order)
 
-1. Shallow flow: train the flow mostly on the refinement half (t in 0.5..1) and render from the aux mel at `start=0.5`, as DiffSinger does, so early checkpoints keep the words and gain texture. (Being done now.)
-2. Expression curves: smooth more (0.3 s) and drop them out 40% of the time in training, so "all zeros" at render time is something the model has seen.
+1. DONE in code from step 10k on: shallow flow (70% of flow training on t in 0.5..1; render starts from the aux mel, voice key `depth`, default .5) and expression curves smoothed to 0.3 s and dropped 40% of the time.
+2. Running now (started 22:18): acoustic to 70k (`logs/run-acoustic.out`), pitch model to 15k (`logs/run-pitch.out`), EN-Tenor-1 download from huggingface.co (`logs/dl_tenor.log`), altos from ModelScope, VocalSet from zenodo, prep loop.
 3. Resume acoustic training to 60k+; render `scores/grid.txt` at each 5k milestone to `~/Downloads/own model - ... (N steps).wav`.
 4. Train the pitch model (15k steps, light) so pitch movement is learned from the singers instead of `rule_pitch`.
 5. Men: EN-Tenor-1 from huggingface.co; then IT/ES/DE male singers (phoneme map + language embedding); VocalSet adapter (vowel-only clips, technique flags belt/fry/straight/breathy/vibrato).

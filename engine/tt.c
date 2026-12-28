@@ -46,7 +46,7 @@ static int N, bars, lineno, stems; static FILE *evf;
 static double spstep;
 static char *outdir, *voxdir, *mute = "", *solo = "";
 static int *kicks, nk;
-static double *mixL, *mixR;
+static double *mixL, *mixR, *leadL, *leadR; static int nlead, backing; // lead tracks (lead=1) are left out when the master measures the balance, so a voice in front is not turned down to fit
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static float peaks[MAXT][1000]; static float loudest[MAXT], rmsdb[MAXT];
 
@@ -189,7 +189,7 @@ static void pattern(char *body, Pat *p) {
     if (!p->n || p->n % 4) die("pattern '%s' has %d steps; use a multiple of 16 (one bar)", p->name, p->n);
 }
 
-static const char *TK = " gain level pan hp lp drive duck rel width rev size dly dtime dfb tune decay open tone punch click snap len hum "
+static const char *TK = " gain level lead pan hp lp drive duck rel width rev size dly dtime dfb tune decay open tone punch click snap len hum "
     "wave uni det sub cut res env fd a d s r fm ratio lfo lfoamt glide gate noise "
     "set pitch vary loose push drift crush wow back loop trigger art strum ";
 static void section(char *body, Sect *s) {
@@ -537,7 +537,7 @@ static void *render(void *arg) {
         free(fl); free(q); if (fclose(f)) { fprintf(stderr, "disk write failed: %s\n", fn); exit(1); }
     }
     if (stems) { char fn[1200]; snprintf(fn, sizeof fn, "%s/stems/%s.wav", outdir, t->name); for (int i = 0; i < N; i++) { b.L[i] *= .5f; b.R[i] *= .5f; } wav(fn, b.L, b.R, N); for (int i = 0; i < N; i++) { b.L[i] *= 2; b.R[i] *= 2; } }
-    if ((!*solo || listed(solo, t->name)) && !listed(mute, t->name)) { pthread_mutex_lock(&mu); for (int i = 0; i < N; i++) { mixL[i] += b.L[i]; mixR[i] += b.R[i]; } pthread_mutex_unlock(&mu); }
+    if ((!*solo || listed(solo, t->name)) && !listed(mute, t->name)) { pthread_mutex_lock(&mu); for (int i = 0; i < N; i++) { mixL[i] += b.L[i]; mixR[i] += b.R[i]; } if (num(o, "lead", 0) > 0) { nlead++; for (int i = 0; i < N; i++) { leadL[i] += b.L[i]; leadR[i] += b.R[i]; } } pthread_mutex_unlock(&mu); }
     free(b.L); free(b.R); for (int k = 0; k < 6; k++) free(*au[k]); free(ev); return 0;
 }
 
@@ -594,7 +594,7 @@ static void glue(float *a, float *b, const float *eq) {
     static const float ef[6] = {36, 86, 245, 1000, 4000, 11500}, eqq[6] = {.8f, 1.2f, .7f, .7f, .7f, .9f}; Bq ql[6], qr[6]; for (int k = 0; k < 6; k++) ql[k] = qr[k] = bell(ef[k], eqq[k], eq[k]);
     float env = 0; Svf z[4] = {{0}}; Cf hc = cf(24, .7f), sc = cf(120, .7f), tc = cf(18800, .75f); Svf zt[2] = {{0}}; Svf xl = {0}, xr = {0}; Cf xc = cf(170, .5f); float eh = 0;
     for (int i = 0; i < N; i++) {
-        float l = (float)mixL[i], r = (float)mixR[i]; svf(&z[0], &hc, l, 0, &l); svf(&z[1], &hc, r, 0, &r); for (int k = 0; k < 6; k++) if (eq[k] != 0) { l = bq(&ql[k], l); r = bq(&qr[k], r); }
+        float l = (float)(backing ? mixL[i] - leadL[i] : mixL[i]), r = (float)(backing ? mixR[i] - leadR[i] : mixR[i]); svf(&z[0], &hc, l, 0, &l); svf(&z[1], &hc, r, 0, &r); for (int k = 0; k < 6; k++) if (eq[k] != 0) { l = bq(&ql[k], l); r = bq(&qr[k], r); }
         float side = (l - r) * .5f, mid = (l + r) * .5f; svf(&z[2], &sc, side, 0, &side); l = svf(&zt[0], &tc, mid + side, 0, 0); r = svf(&zt[1], &tc, mid - side, 0, 0);
         float ll = svf(&xl, &xc, l, 0, 0), lr = svf(&xr, &xc, r, 0, 0), hl = l - ll, hr = r - lr, p = ll * ll + lr * lr, q = hl * hl + hr * hr; env += (p > env ? .0025f : .00018f) * (p - env); eh += (q > eh ? .0008f : .00006f) * (q - eh);
         float g = env > .10f ? powf(env / .10f, -.22f) : 1, h = eh > .05f ? powf(eh / .05f, -.1f) : 1; ll = tanhf(ll * g * mdrive * .6f) / .6f; lr = tanhf(lr * g * mdrive * .6f) / .6f;
@@ -609,7 +609,7 @@ int main(int c, char **v) {
     parse(v[1]); spstep = 60.0 / bpm / 4 * SR; double len = bars * 16 * spstep; if (len > SR * 900.0) die("the song is over 15 minutes"); N = (int)len;
     kicks = malloc(sizeof(int) * MAXE);
     for (int si = 0; si < nS; si++) for (int s = 0; s < S[si].bars * 16; s++) for (int u = 0; u < S[si].nu; u++) { const Pat *p = &P[S[si].u[u].pat]; if ((!strcmp(T[p->tr].kind, "kick") || num(&T[p->tr].o, "trigger", 0) > 0) && p->s[s % p->n].on && inbar(&S[si].u[u].o, s / 16) && !gap(&S[si].u[u].o, s) && nk < MAXE) { kicks[nk++] = hitpos(p->tr, S[si].bar * 16 + s); break; } }
-    mixL = calloc((size_t)N, 8); mixR = calloc((size_t)N, 8); pthread_t th[MAXT];
+    mixL = calloc((size_t)N, 8); mixR = calloc((size_t)N, 8); leadL = calloc((size_t)N, 8); leadR = calloc((size_t)N, 8); pthread_t th[MAXT];
     if (stems) { char fn[1200]; snprintf(fn, sizeof fn, "%s/events.tsv", outdir); evf = fopen(fn, "w"); }
     long nc = sysconf(_SC_NPROCESSORS_ONLN); if (nc < 1) nc = 1; if (nc > nT) nc = nT; if (nc > MAXT) nc = MAXT;
     for (int i = 0; i < nc; i++) if (pthread_create(&th[i], 0, worker, 0)) { if (!i) { fprintf(stderr, "cannot start a thread\n"); return 1; } nc = i; }
@@ -623,7 +623,8 @@ int main(int c, char **v) {
         if (pass) for (int k = 0; k < 6; k++) { eq[k] += .8f * (TONES[tone].b[k] - got6[k]); eq[k] = fmaxf(-7, fminf(7, eq[k])); }
         glue(a, b, eq); m = lufs(a, b); if (m <= -80) { memset(L, 0, 4 * (size_t)N); memset(R, 0, 4 * (size_t)N); break; }
         for (int k = 0; k < 4; k++) { if (k == 0) g = pow(10, (loud - m) / 20); limit(a, b, L, R, (float)g); double got = lufs(L, R); if (fabs(got - loud) < .15 || k == 3) { m = got; break; } g *= pow(10, (loud - got) / 20 * 1.2); if (g > 40) g = 40; }
-        balance(L, R, got6);
+        if (nlead && tone >= 0) { float *q[4]; for (int k = 0; k < 4; k++) q[k] = malloc(4 * (size_t)N); backing = 1; glue(q[0], q[1], eq); backing = 0; limit(q[0], q[1], q[2], q[3], (float)g); balance(q[2], q[3], got6); for (int k = 0; k < 4; k++) free(q[k]); } // the band without its lead, through the same master
+        else balance(L, R, got6);
     }
     float tpk = 0; for (int i = 0; i < N; i++) tpk = fmaxf(tpk, fmaxf(truepeak(L, i), truepeak(R, i)));
     char fn[1200]; snprintf(fn, sizeof fn, "%s/mix.wav", outdir); wav(fn, L, R, N);
@@ -636,7 +637,7 @@ int main(int c, char **v) {
     // say what is off, so nobody has to go looking for it
     static const char *bn[6] = {"sub (20-60 Hz)", "bass body (60-120 Hz)", "low mids (120-500 Hz)", "mids (0.5-2 kHz)", "highs (2-8 kHz)", "fizz (8-16 kHz)"};
     for (int i = 0; i < nT; i++) if (loudest[i] < -60) printf("! %s is silent or unused\n", T[i].name); else if (loudest[i] < -44) printf("! %s is too quiet to hear in the mix: give it level=-30 or more\n", T[i].name);
-    if (tone >= 0) for (int k = 0; k < 6; k++) { float d = got6[k] - TONES[tone].b[k]; if (fabsf(d) > 2.5f) printf("! %s %.1f dB %s for %s even after correction: change the sounds\n", bn[k], fabsf(d), d > 0 ? "too loud" : "short", TONES[tone].name); }
+    if (tone >= 0) for (int k = 0; k < 6; k++) { float d = got6[k] - TONES[tone].b[k]; if (fabsf(d) > 2.5f) printf("! %s %.1f dB %s for %s even after correction: change the sounds\n", bn[k], fabsf(d), d > 0 ? "too loud" : "short", TONES[tone].name); else if (fabsf(eq[k]) > 4) printf("! the master turned %s %s %.1f dB to match %s: whatever leads in that range now sits %s, so rebalance the tracks\n", bn[k], eq[k] > 0 ? "up" : "down", fabsf(eq[k]), TONES[tone].name, eq[k] > 0 ? "louder than you set it" : "lower than you set it"); }
     if (tpk > .95f) printf("! peaks over -0.5 dB\n");
     return 0;
 }

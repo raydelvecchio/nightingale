@@ -1,10 +1,11 @@
 """The listener: ears that can talk. An open audio-language model hears a vocal and says, in words, whether it sounds like a real person singing and what is off.
-listener.py hear FILE ["question"] | verdict FILE... | compare A B | calibrate [GROUP=GLOB ...] | setup [MODEL]   (any of them: --model moss|lfm3|qwen2, --ab N, --json)
+listener.py hear FILE ["question"] | verdict FILE... | compare A B | agree | calibrate [GROUP=GLOB ...] | setup [MODEL]   (any of them: --model moss|lfm3|qwen2, --ab N, --json, --out FILE)
 `hear` asks five questions one at a time (real or synthetic, the voice, what sounds unnatural, the words, a producer's rating) or the one you give.
 `verdict` prints one line per file: HUMAN / SYNTHETIC / UNSURE, a 0-100 "sounds human" number, the parts it is made of, and the biggest complaint. The number never comes from one answer:
   open  the same question asked many ways (both word orders, yes/no in both polarities, lettered choices swapped, a 1-5 rating), read from the model's own odds for each answer rather than from one sampled word;
   a/b   the file and a real singer from singers/ joined with a beep, in both orders, asked which is the real one and which is the fake one. A real singer is picked about half the time, so 50 here means "as real as a real one".
 `compare` puts two files through the same forced choice against each other and asks for the differences in words.
+`agree` runs verdict on every take on the auditions page and prints how well its order matches the stars the person gave. That, not a score, says whether these ears are worth anything.
 `calibrate` runs verdict over known real and known built voices and prints how often it is right; read that before trusting a line. It writes the measured ranges to models/listener/calib-MODEL.json, which `verdict` then uses.
 Lives in its own environment (models/listener/.venv: mlx-audio); `setup` builds it and fetches the weights (ModelScope by default, LISTENER_HUB=hf for Hugging Face). Apple silicon only. Nothing is downloaded while listening."""
 import glob, hashlib, json, os, re, subprocess, sys, time
@@ -60,6 +61,7 @@ join = lambda a, b: np.concatenate([a, beep(), b])
 # ---------- the models: each takes clips and a question, and gives either words or its odds for the next word ----------
 class Base:
     pre = ""  # put in front of the answer (a thinking model is told it has finished thinking)
+    multi = True  # takes several clips in one question
 
     def __init__(self, key):
         self.key = key; self.dir = wdir(key); self._ids = {}
@@ -130,6 +132,7 @@ class Lfm3(Base):
 
 class Qwen2(Base):
     """Qwen2-Audio 7B (Alibaba): the general-purpose baseline; hears 30 seconds at most."""
+    multi = False
 
     def load(self):
         from mlx_audio.stt.utils import load_model as ld
@@ -143,6 +146,14 @@ class Qwen2(Base):
 
 
 KINDS = {"moss": Moss, "lfm3": Lfm3, "qwen2": Qwen2}
+
+
+def ask(be, clips, q, n=320, think=False):
+    """Words from the model, with any thinking-aloud taken out. A model that starts thinking unasked gets room to finish."""
+    t = be.say(clips, q, n, think)
+    if "<think>" in t and "</think>" not in t: t = be.say(clips, q, n + 900, think)
+    t = re.sub(r"<think>.*?</think>", "", t, flags=re.S)
+    return re.sub(r"<think>.*", "", t, flags=re.S).strip() or "(no answer)"
 
 
 def backend(key):
@@ -168,7 +179,8 @@ OPEN = [  # (question, the answers that mean a person, the answers that mean a m
 ]
 RATE = "Rate how natural and human this voice sounds, from 1 (completely robotic) to 5 (completely natural, a real person). Answer with one digit."
 TWO = "This recording has two singing clips with a beep between them. One is a real human singer and the other is a computer-synthesized voice. "
-AB = [(TWO + "Which clip is the real human? Answer with one word: first or second.", True), (TWO + "Which clip is the computer-synthesized voice? Answer with one word: first or second.", False)]
+SEP = "You are given two singing clips. One is a real human singer and the other is a computer-synthesized voice. "
+ENDS = [("Which clip is the real human? Answer with one word: first or second.", True), ("Which clip is the computer-synthesized voice? Answer with one word: first or second.", False)]
 WORST = "In one short sentence: what is the single most unnatural or weakest thing about this vocal?"
 HEAR = [
     ("Real or synthetic", "Is this a real human singing, or a synthetic, computer-generated voice? Say which, and what in the sound tells you."),
@@ -182,8 +194,8 @@ HEAR = [
 def open_score(be, x):
     """0-1: the model's belief that a person is singing, averaged over every way of asking. Also each answer, for anyone who wants to look."""
     ps = [be.odds([x], q, {"h": h, "s": s})[0]["h"] for q, h, s in OPEN]
-    r, _ = be.odds([x], RATE, {str(i): [str(i)] for i in range(1, 6)}); ps.append((sum(int(k) * v for k, v in r.items()) - 1) / 4)
-    return float(np.mean(ps)), [round(p, 3) for p in ps]
+    r, _ = be.odds([x], RATE, {str(i): [str(i)] for i in range(1, 6)}); rate = (sum(int(k) * v for k, v in r.items()) - 1) / 4
+    return float(np.mean(ps)), float(rate), [round(p, 3) for p in ps]
 
 
 def singers(path=None):
@@ -193,25 +205,29 @@ def singers(path=None):
 
 
 def versus(be, a, b, rng, n=7.0):
-    """0-1: how strongly the model takes clip a, not clip b, for the real singer. Both orders and both ways of asking, so a taste for "first" or "second" cancels."""
-    k = int(min(len(a), len(b), n * SR)); a, b = window(a, k, rng), window(b, k, rng); out = []
+    """0-1 twice: how strongly the model takes clip a, not clip b, for the real singer; once with the two joined by a beep, once handed over as two separate clips (None if the model takes one clip only).
+    Both orders and both ways of asking, so a taste for "first" or "second" cancels: a model that only has that taste lands on exactly 0.5 for everything."""
+    k = int(min(len(a), len(b), n * SR)); a, b = window(a, k, rng), window(b, k, rng); out = {"ab": [], "ab2": []}
     for a_first in (True, False):
-        x = join(a, b) if a_first else join(b, a)
-        for q, real in AB:
-            p = be.odds([x], q, {"first": ["first", "1", "one"], "second": ["second", "2", "two"]})[0]["first"]
-            out.append(p if a_first == real else 1 - p)
-    return float(np.mean(out))
+        pair = [a, b] if a_first else [b, a]
+        for end, real in ENDS:
+            for how, clips, q in (("ab", [join(*pair)], TWO + end), ("ab2", pair, SEP + end)):
+                if how == "ab2" and not be.multi: continue
+                p = be.odds(clips, q, {"first": ["first", "1", "one"], "second": ["second", "2", "two"]})[0]["first"]
+                out[how].append(p if a_first == real else 1 - p)
+    return {k: float(np.mean(v)) for k, v in out.items() if v}
 
 
 def ab_score(be, x, path, rounds, seed=0):
     refs = singers(path)
-    if not refs or rounds < 1: return None
+    if not refs or rounds < 1: return {}
     rng = np.random.default_rng(int(hashlib.md5(f"{os.path.basename(path)}{seed}".encode()).hexdigest()[:8], 16))
-    return float(np.mean([versus(be, x, load(refs[i]), rng) for i in rng.choice(len(refs), min(rounds, len(refs)), replace=False)]))
+    vs = [versus(be, x, load(refs[i]), rng) for i in rng.choice(len(refs), min(rounds, len(refs)), replace=False)]
+    return {k: float(np.mean([v[k] for v in vs])) for k in vs[0]}
 
 
 def calib(key):
-    """What this model's numbers looked like on voices known to be real and known to be built: {"open": [built, real], "ab": [built, real]}."""
+    """Which parts to trust for this model and where voices known to be built and known to be real landed on each: {part: [built, real, weight]}."""
     try: return json.load(open(f"{HOME}/calib-{key}.json"))
     except Exception: return BUILT_IN.get(key)
 
@@ -219,37 +235,39 @@ def calib(key):
 BUILT_IN = {}  # measured on this machine by `calibrate`; see the report at the end of the docstring of calibrate()
 
 
-def judge(o, ab, c):
-    """The 0-100 number and the word. With calibration each part is placed between where built voices and real singers landed; without it, raw."""
-    place = lambda v, lo, hi: float(np.clip((v - lo) / (hi - lo + 1e-9), 0, 1))
-    parts = [place(o, *c["open"]) if c else o] + ([place(ab, *c["ab"]) if c else min(1, ab / .5)] if ab is not None else [])
-    wt = c.get("weight", [1, 1]) if c else [1, 1]; n = 100 * float(np.average(parts, weights=wt[: len(parts)]))
+PARTS = ("open", "rate", "ab", "ab2")
+
+
+def judge(parts, c):
+    """The 0-100 number and the word. With calibration, each trusted part is placed between where built voices and real singers landed; without it, the raw parts, a/b doubled because a real singer scores a half there."""
+    c = c or {k: [0, .5 if k.startswith("ab") else 1, 1] for k in parts}; use = [k for k in c if parts.get(k) is not None]
+    n = 100 * float(np.average([np.clip((parts[k] - c[k][0]) / (c[k][1] - c[k][0] + 1e-9), 0, 1) for k in use], weights=[c[k][2] for k in use]))
     return round(n), "HUMAN" if n >= 65 else "SYNTHETIC" if n <= 35 else "UNSURE"
 
 
 def verdict_one(be, path, rounds=3, worst=True):
-    t = time.time(); x = load(path, 30.0); o, each = open_score(be, x); ab = ab_score(be, x, path, rounds); n, word = judge(o, ab, calib(be.key))
-    return {"file": path, "verdict": word, "human": n, "open": round(o, 3), "ab": None if ab is None else round(ab, 3), "each": each, "complaint": re.sub(r"\s+", " ", be.say([x], WORST, 60)) if worst else "", "seconds": round(time.time() - t, 1)}
+    t = time.time(); x = load(path, 30.0); o, rate, each = open_score(be, x); parts = {"open": round(o, 3), "rate": round(rate, 3), **{k: round(v, 3) for k, v in ab_score(be, x, path, rounds).items()}}; n, word = judge(parts, calib(be.key))
+    return {"file": path, "verdict": word, "human": n, **parts, "each": each, "complaint": re.sub(r"\s+", " ", ask(be, [x], WORST, 60)) if worst else "", "seconds": round(time.time() - t, 1)}
 
 
 def line(r):
-    return f"{r['verdict']:9s} {r['human']:3d}  open {r['open']:.2f}  a/b {'  - ' if r['ab'] is None else format(r['ab'], '.2f')}  {r['seconds']:5.1f}s  {os.path.basename(r['file'])}" + (f"  |  {r['complaint']}" if r["complaint"] else "")
+    return f"{r['verdict']:9s} {r['human']:3d}  " + "  ".join(f"{k} {r[k]:.2f}" for k in PARTS if r.get(k) is not None) + f"  {r['seconds']:5.1f}s  {os.path.basename(r['file'])}" + (f"  |  {r['complaint']}" if r["complaint"] else "")
 
 
 # ---------- commands ----------
 def hear(be, path, q=None, think=False):
     t = time.time(); x = load(path); print(f"{os.path.basename(path)}: {len(x) / SR:.1f} s heard by {be.key}")
-    for head, ask in ([("Answer", q)] if q else HEAR): print(f"\n## {head}\n{be.say([x], ask, 400, think)}")
+    for head, qq in ([("Answer", q)] if q else HEAR): print(f"\n## {head}\n{ask(be, [x], qq, 400, think)}", flush=True)
     print(f"\n{time.time() - t:.1f} s")
 
 
 def compare(be, a, b):
-    t = time.time(); xa, xb = load(a, 30.0), load(b, 30.0); rng = np.random.default_rng(1); p = float(np.mean([versus(be, xa, xb, rng) for _ in range(2)])); oa, ob = open_score(be, xa)[0], open_score(be, xb)[0]
+    t = time.time(); xa, xb = load(a, 30.0), load(b, 30.0); rng = np.random.default_rng(1); vs = [versus(be, xa, xb, rng) for _ in range(2)]; p = float(np.mean([np.mean(list(v.values())) for v in vs])); oa, ob = open_score(be, xa)[0], open_score(be, xb)[0]
     na, nb = os.path.basename(a), os.path.basename(b); k = int(min(len(xa), len(xb), 10 * SR))
     print(f"forced choice (both orders, asked both ways): {na} is taken for the real singer {100 * p:.0f}% of the time, {nb} {100 * (1 - p):.0f}%")
     print(f"asked alone, belief that a person is singing: {na} {oa:.2f}, {nb} {ob:.2f}")
     print(f"more human: {na if p + oa - ob > .5 else nb}" + ("  (close: do not lean on it)" if abs(p - .5) < .1 and abs(oa - ob) < .1 else ""))
-    print(f"\n## In its words (first clip is {na}, second is {nb})\n" + be.say([join(window(xa, k, rng), window(xb, k, rng))], "This recording has two singing clips with a beep between them. Which one sounds more like a real human singer, the first or the second, and why? Describe the specific differences you hear in pitch, tone, breath and consonants.", 400))
+    print(f"\n## In its words (first clip is {na}, second is {nb})\n" + ask(be, [join(window(xa, k, rng), window(xb, k, rng))], "This recording has two singing clips with a beep between them. Which one sounds more like a real human singer, the first or the second, and why? Describe the specific differences you hear in pitch, tone, breath and consonants.", 400))
     print(f"\n{time.time() - t:.1f} s")
 
 
@@ -260,18 +278,41 @@ def auc(pos, neg):
 
 
 def calibrate(be, groups, rounds, out=None):
-    """Runs verdict on groups of files (the first group must be the real singers) and prints how well each part separates them."""
+    """Runs verdict on groups of files (the first group must be the real singers) and prints how well each part tells the others from them."""
     res = {}; t = time.time()
     for g, files in groups.items():
         res[g] = []
         for f in files:
-            r = verdict_one(be, f, rounds, worst=g != "real" or len(res[g]) < 6); r["group"] = g; res[g].append(r); print(f"{g:8s} {line(r)}", flush=True)
+            r = verdict_one(be, f, rounds); r["group"] = g; res[g].append(r); print(f"{g:8s} {line(r)}", flush=True)
             if out: json.dump(res, open(out, "w"), indent=1)
-    real = res[next(iter(res))]; print(f"\n{be.key}: {sum(map(len, res.values()))} files in {time.time() - t:.0f} s\n\nseparation from the real singers (1.00 perfect, 0.50 a coin toss):")
-    for g, rs in list(res.items())[1:]:
-        print(f"  {g:10s} n={len(rs):2d}   open {auc([r['open'] for r in real], [r['open'] for r in rs]):.2f}   a/b {auc([r['ab'] for r in real], [r['ab'] for r in rs]):.2f}   both {auc([r['open'] + r['ab'] for r in real], [r['open'] + r['ab'] for r in rs]):.2f}")
-    print("\nmean of each part:"); [print(f"  {g:10s} open {np.mean([r['open'] for r in rs]):.2f} (min {min(r['open'] for r in rs):.2f}, max {max(r['open'] for r in rs):.2f})   a/b {np.mean([r['ab'] for r in rs]):.2f} (min {min(r['ab'] for r in rs):.2f}, max {max(r['ab'] for r in rs):.2f})") for g, rs in res.items() if rs]
+    real = res[next(iter(res))]; ps = [k for k in PARTS if real[0].get(k) is not None]
+    print(f"\n{be.key}: {sum(map(len, res.values()))} files in {time.time() - t:.0f} s\n\nchance that a real singer outscores a file of each group (1.00 perfect, 0.50 a coin toss):")
+    for g, rs in list(res.items())[1:]: print(f"  {g:10s} n={len(rs):2d}   " + "   ".join(f"{k} {auc([r[k] for r in real], [r[k] for r in rs]):.2f}" for k in ps))
+    print("\nmean (lowest to highest) of each part:")
+    for g, rs in res.items(): print(f"  {g:10s} " + "   ".join(f"{k} {np.mean([r[k] for r in rs]):.2f} ({min(r[k] for r in rs):.2f}-{max(r[k] for r in rs):.2f})" for k in ps))
     return res
+
+
+def rho(a, b):
+    """Spearman rank agreement, ties sharing a rank: 1 the same order, 0 no relation, -1 backwards."""
+    rk = lambda v: (lambda v, o: np.array([np.mean(np.flatnonzero(v[o] == x)) for x in v]))(np.asarray(v, float), np.argsort(v))
+    ra, rb = rk(a), rk(b); return float(np.corrcoef(ra, rb)[0, 1]) if np.std(ra) and np.std(rb) else float("nan")
+
+
+def agree(be, rounds, out=None, old=None):
+    """Verdict on every take on the auditions page, next to the stars the person gave (1 a robot, 5 a person), and how well each part ranks them the way the person did."""
+    stars = json.load(open(f"{ROOT}/auditions/ratings.json")) if os.path.exists(f"{ROOT}/auditions/ratings.json") else {}
+    done = {r["file"]: r for r in (json.load(open(old)) if old and os.path.exists(old) else [])}; rs = []
+    for f in sorted(glob.glob(f"{ROOT}/auditions/*/*.wav")):
+        k = os.path.relpath(f, f"{ROOT}/auditions")[:-4]; r = done.get(k) or {**verdict_one(be, f, rounds), "file": k}; r.update(stars=stars.get(k, {}).get("stars"), note=stars.get(k, {}).get("note", "")); rs.append(r)
+        print(f"{r['stars'] or '-'}  {line(r)}" + (f"  ||  person: {r['note']}" if r["note"] else ""), flush=True)
+        if out: json.dump(rs, open(out, "w"), indent=1)
+    got = [r for r in rs if r["stars"]]
+    if len(got) > 3:
+        print(f"\n{be.key}: rank agreement with the person over {len(got)} rated takes (1.00 same order, 0 none, negative backwards):")
+        for k in ("human",) + PARTS:
+            if got[0].get(k) is not None: print(f"  {k:6s} {rho([r[k] for r in got], [r['stars'] for r in got]):+.2f}   mean by stars: " + "  ".join(f"{st}*: {np.mean([r[k] for r in got if r['stars'] == st]):.2f}" for st in sorted({r["stars"] for r in got})))
+    return rs
 
 
 def fetch(key):
@@ -328,7 +369,7 @@ def setup(keys):
 
 def main():
     a = sys.argv[1:]; opt = {}
-    for flag, n in (("--model", 1), ("--ab", 1), ("--json", 0), ("--think", 0), ("--out", 1)):
+    for flag, n in (("--model", 1), ("--ab", 1), ("--json", 0), ("--think", 0), ("--out", 1), ("--reuse", 1)):
         if flag in a: i = a.index(flag); opt[flag] = a[i + 1] if n else True; del a[i: i + 1 + n]
     if not a: raise SystemExit(__doc__)
     cmd, r = a[0], a[1:]; key = opt.get("--model", DEFAULT); rounds = int(opt.get("--ab", 3))
@@ -344,9 +385,10 @@ def main():
         else: print(f"{len(r)} file{'s' * (len(r) > 1)}, {(time.time() - t) / len(r):.1f} s each after {be.load_s:.0f} s to load {be.key}" + ("" if calib(be.key) else "  (not calibrated: the number is raw)"), file=sys.stderr)
         return
     if cmd == "compare" and len(r) == 2: return compare(backend(key), *r)
+    if cmd == "agree": return agree(backend(key), rounds, opt.get("--out"), opt.get("--reuse"))
     if cmd == "calibrate":
         gl = lambda s: sorted(f for g in s.split(",") for f in glob.glob(os.path.expanduser(g)))
-        groups = {k: gl(v) for k, v in (x.split("=", 1) for x in r)} if r else {"real": gl(f"{ROOT}/singers/*.wav"), "built": gl(f"{ROOT}/sounds/first/*-v1-1.wav,~/Downloads/voice checkpoint*.wav"), "neural": gl("~/Downloads/neural test*.wav,~/Downloads/skin test*.wav,~/Downloads/muse test*.wav,~/Downloads/own model*.wav")}
+        groups = {k: gl(v) for k, v in (x.split("=", 1) for x in r)} if r else {"real": gl(f"{ROOT}/singers/*.wav"), "built": gl(f"{ROOT}/sounds/first/*-v1-1.wav,{ROOT}/auditions/built-voice/*.wav"), "controls": gl(f"{HOME}/controls/*.wav")}
         return calibrate(backend(key), {k: v for k, v in groups.items() if v}, rounds, opt.get("--out"))
     raise SystemExit(__doc__)
 

@@ -16,9 +16,10 @@ if not os.environ.get("JUDGE_ONLINE"): os.environ["HF_HUB_OFFLINE"] = "1"; os.en
 
 import numpy as np, soundfile as sf
 from scipy.signal import butter, resample_poly, sosfiltfilt
+from scipy.ndimage import uniform_filter1d as box
 from math import gcd
 
-VER = 3  # change when the features change: old caches and models are ignored
+VER = 4  # change when the features change: old caches and models are ignored
 SR = 32000; HOP = 160; FR = SR / HOP; NFFT = 1024; NM = 64; WIN = 300; STEP = 150  # 5 ms frames, 1.5 s windows every 0.75 s
 RATES = [.7, 2, 4, 6, 8, 12, 18, 30, 50, 100]  # Hz: edges of the movement-rate bins
 NG = 8  # bands grouped in eights for movement and noisiness
@@ -55,7 +56,61 @@ def names():
                                           "how alike the hiss inside neighbouring pulses is", "how much the hiss inside pulses varies", "how steady the pitch detector finds the note", "how much that steadiness varies")]
     n += [("loudness shape", w) for w in ("spread of loudness", "lopsidedness of loudness", "loudness change between frames", "share of the time the voice is sounding")]
     n += [("pitch shape", w) for w in ("share of the time there is a note", "pitch change between frames (cents)", "largest pitch changes (cents)", "sudden pitch jumps against small ones")]
+    n += [("pitch over seconds", f"movement of the pitch {b}, over four seconds") for b in LB]
+    n += [("vibrato", w) for w in ("how much the vibrato is one pure, even wobble", "vibrato speed (Hz)", "vibrato depth", "how much the loudness swings with the vibrato", "how much the brightness swings with the vibrato")]
+    n += [("loudness over seconds", f"movement of the loudness {b}, over four seconds") for b in LB]
+    n += [("held notes", w) for w in ("length of held notes (s)", "how far the pitch wanders inside a held note (cents, vibrato removed)", "how much a held note slides up or down (cents a second)", "vibrato depth in held notes",
+                                      "how much the vibrato grows from the first half of a note to the second", "how evenly the vibrato repeats inside a note", "vibrato speed inside a note (Hz)", "how far into a note the vibrato arrives",
+                                      "spread of loudness inside a held note (dB)", "whether a held note gets louder or softer (dB a second)", "how much a held note swells and falls (arc)", "quick loudness flutter inside a held note (dB)",
+                                      "how much the tone colour moves inside a held note", "how different the second half of a held note sounds from the first", "frame-to-frame change of tone inside a held note",
+                                      "how much the breathiness changes inside a held note", "held notes a second", "share of the time spent on held notes")]
+    n += [("note changes", w) for w in ("time between two notes (s)", "how far the pitch shoots past the new note (cents)", "speed of the slide between notes (cents a second)")]
     return n
+
+
+LR = [.25, .5, 1, 2, 3, 4, 5, 6, 7, 8, 10, 14]; LB = [f"{LR[i]:g}-{LR[i + 1]:g} times a second" for i in range(len(LR) - 1)]; LONG = 800  # performance is measured over 4 s
+
+
+def _spec(tr):
+    tr = tr - tr.mean(); S = np.abs(np.fft.rfft(tr * np.hanning(len(tr)), 1600)) ** 2 / len(tr); f = np.fft.rfftfreq(1600, 1 / FR)
+    return np.array([10 * np.log10(S[(f >= LR[i]) & (f < LR[i + 1])].mean() + 1e-6) for i in range(len(LR) - 1)]), S, f
+
+
+def _band(tr, lo, hi):
+    F = np.fft.rfft(tr - tr.mean()); f = np.fft.rfftfreq(len(tr), 1 / FR); F[(f < lo) | (f > hi)] = 0; return np.fft.irfft(F, len(tr))
+
+
+def _co(a, b):
+    """Strongest likeness of two tracks within 50 ms of each other."""
+    a = a - a.mean(); b = b - b.mean(); d = np.sqrt((a ** 2).sum() * (b ** 2).sum()) + 1e-9; return max(abs((a[max(0, k):len(a) + min(0, k)] * b[max(0, -k):len(b) + min(0, -k)]).sum()) for k in range(-10, 11)) / d
+
+
+def long(A, s):
+    """The performance around a window: four seconds of pitch and loudness, the held notes in it and the moves between them."""
+    n = len(A["L"]); a = int(np.clip(s + WIN // 2 - LONG // 2, 0, max(0, n - LONG))); b = min(n, a + LONG); N = b - a; nan = np.nan
+    f0 = A["f0"][a:b]; voi = A["voi"][a:b]; L = A["L"][a:b]; L = np.maximum(L, L.max() - 45); M = A["M"][a:b]; M = np.maximum(M, M.max() - 60); Sh = M - M.mean(1, keepdims=True); fl = A["flat"][a:b]; ls = _spec(L)[0]
+    if voi.sum() < max(60, .2 * N): return np.r_[np.full(len(LB) + 5, nan), ls, np.full(21, nan)]
+    ct = 1200 * np.log2(np.interp(np.arange(N), np.flatnonzero(voi), f0[voi]) / np.median(f0[voi])); ps, S, f = _spec(ct); k = int(np.argmax(S * ((f >= 4) & (f <= 8))))
+    P = 10 ** (M / 10); br = (P * np.log2(CEN)).sum(1) / P.sum(1); v = _band(ct, 4, 8) * voi
+    head = [S[max(k - 1, 0):k + 2].sum() / (S[(f >= 2.5) & (f <= 10)].sum() + 1e-9), f[k], np.log(v.std() + 1), _co(v, _band(L, 4, 8) * voi), _co(v, _band(br, 4, 8) * voi)]
+    sm = box(box(ct, 40), 40); notes = []; i = 0  # the note without its vibrato
+    while i < N:
+        if not voi[i]: i += 1; continue
+        j = i + 1; m = sm[i]
+        while j < N and voi[j] and abs(sm[j] - m) < 70: m += (sm[j] - m) / (j - i + 1); j += 1
+        if j - i >= 70: notes.append((i + 6, j - 6, m))
+        i = j
+    R = []
+    for i, j, m in notes:
+        c = ct[i:j]; s_ = sm[i:j]; w = c - s_; l = L[i:j]; sh = Sh[i:j]; t = np.arange(j - i) / FR; h = (j - i) // 2; w0 = w - w.mean()
+        ac = np.array([(w0[q:] * w0[:-q]).sum() for q in range(20, min(61, j - i - 5))]) / ((w0 ** 2).sum() + 1e-9); q = int(ac.argmax()); env = box(np.abs(w), 30)
+        R.append([(j - i) / FR, s_.std(), np.log(abs(np.polyfit(t, s_, 1)[0]) + 1), np.log(w.std() * 1.414 + 1), np.log((w[h:].std() + 1) / (w[:h].std() + 1)), ac[q], FR / (q + 20), np.argmax(env > .6 * env.max()) / (j - i),
+                  l.std(), np.polyfit(t, l, 1)[0], np.polyfit(t, l, 2)[0], (l - box(l, 20)).std(), sh.std(0).mean(), np.abs(sh[:h].mean(0) - sh[h:].mean(0)).mean(), np.abs(np.diff(sh, axis=0)).mean(), fl[i:j].std(0).mean()])
+    T = []
+    for (i1, j1, m1), (i2, j2, m2) in zip(notes[:-1], notes[1:]):
+        g = i2 - j1 - 12
+        if g < 60 and abs(m2 - m1) > 80: d = np.sign(m2 - m1); T.append([(g + 12) / FR, max(0., float((d * (ct[i2 - 6:i2 + 20] - m2)).max())), abs(m2 - m1) / ((g + 12) / FR)])
+    return np.r_[ps, head, ls, np.median(R, 0) if R else np.full(16, nan), [len(notes) / (N / FR), sum(j - i + 12 for i, j, _ in notes) / N], np.median(T, 0) if T else np.full(3, nan)]
 
 
 def load(path):
@@ -122,7 +177,7 @@ def window(A, s):
         pp = [np.log(np.median(j) + 1e-5), np.log(np.median(rap) + 1e-5), np.log(np.median(np.abs(c[:, 3])) + 1e-3), np.log(np.median(un) + 1e-5), np.log(np.percentile(un, 90) + 1e-5) - np.log(np.median(un) + 1e-5), np.log(np.percentile(un, 98) + 1e-5), np.median(c[:, 5]), c[:, 5].std()]
     else: pp = [np.nan] * 8
     la = L[act]; ls = [la.std(), ((la - la.mean()) ** 3).mean() / (la.std() ** 3 + 1e-9), np.abs(np.diff(L))[act[1:] & act[:-1]].mean() if act.sum() > 2 else 0., act.mean()]
-    return np.concatenate([a.mean(0), a.std(0), d.mean(0), _mod(G).ravel(), _mod(L[:, None])[0], pm, ca.mean(0), ca.std(0), d1.std(0), d2.std(0), fl.mean(0), fl.std(0), pp, [np.log(1 - per.mean() + 1e-4), per.std()], ls, ps])
+    return np.concatenate([a.mean(0), a.std(0), d.mean(0), _mod(G).ravel(), _mod(L[:, None])[0], pm, ca.mean(0), ca.std(0), d1.std(0), d2.std(0), fl.mean(0), fl.std(0), pp, [np.log(1 - per.mean() + 1e-4), per.std()], ls, ps, long(A, s)])
 
 
 def feats(path):
@@ -180,7 +235,7 @@ def sets():
         out += [(f, 0, "syn-" + meta.get(os.path.basename(f), {}).get("body", os.path.basename(d[:-1]) + os.path.basename(f))) for f in fl]
     out += [(f, 0, "bad-" + os.path.basename(f).split("-")[0]) for f in sorted(glob.glob(f"{DATA}/bad/*.wav"))]
     # takes the person rated on the auditions page are labels that outrank everything else: 5 is a person, 1 a robot, 3 half of each
-    return out + [(f, HUMAN[int(round(st))], "rated-" + k) for f, (st, k) in sorted(ratings().items())]
+    return out + [(f, HUMAN[int(round(st))], "rated-" + family(k)) for f, (st, k) in sorted(ratings().items())]
 
 
 GEN = r'''
@@ -235,6 +290,14 @@ def ratings():
     try: R = json.load(open(f"{ROOT}/auditions/ratings.json"))
     except (OSError, ValueError): return {}
     return {f"{ROOT}/auditions/{k}.wav": (float(v["stars"]), k) for k, v in R.items() if isinstance(v, dict) and v.get("stars") and os.path.exists(f"{ROOT}/auditions/{k}.wav")}
+
+
+def family(k):
+    """Which approach a take on the auditions page belongs to. A whole approach is held out together when the judge is tested: it must predict the person on a kind of voice it has no rating for."""
+    g, _, nm = k.partition("/")
+    for pat, fam in (("control", "vocoder"), ("seed", "seed-vc"), ("diffsinger", "diffsinger"), ("soulx", "soulx"), ("ace-step", "ace-step")):
+        if pat in nm: return fam
+    return {"steering": "diffsinger", "reference": "real", "built-voice": "built"}.get(g, g)
 
 
 def evidence(p):

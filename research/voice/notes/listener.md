@@ -4,12 +4,15 @@ Goal: an open audio-language model (audio + a question in, words out) that says 
 
 ## State (update this block at every save)
 
-- `tools/listener.py` is written and parses; **no model has run yet** (weights still downloading).
-- Environment: `models/listener/.venv` (Python 3.12, `mlx-audio==0.6.13`, mlx 0.33). Built with `uv venv models/listener/.venv --python 3.12` and `uv pip install --python models/listener/.venv/bin/python mlx-audio==0.6.13 soundfile numpy scipy`. `python tools/listener.py setup [moss|lfm3|qwen2]` does the same and fetches weights.
-- Weights go to `models/listener/w/NAME/`. Downloads resumed 22:10 with `LISTENER_THREADS=12 python3 tools/listener.py setup lfm3` and `... setup moss` (each resumes from the `FILE.parts/` pieces already on disk; rerun the same command after any drop). A model is complete when its folder has `config.json` and no `.parts` folders:
-  - `LiquidAI/LFM3-Audio-2B-MLX-8bit` (2.5 GB), key `lfm3`
-  - `mlx-community/MOSS-Music-8B-Thinking-4bit` (6.0 GB), key `moss`, the main candidate: trained on music, answers questions about a clip, has time markers
-  - not started: `mlx-community/Qwen2-Audio-7B-Instruct-4bit` (6.6 GB), key `qwen2`; its `logits()` in listener.py is a stub to finish if it is ever fetched
+- `tools/listener.py` runs end to end with **LFM3-Audio 2B** (`--model lfm3`, weights complete and checksum-verified in `models/listener/w/LFM3-Audio-2B-MLX-8bit/`): `hear`, `verdict`, `compare`, `agree`, `calibrate` all work. 4 s to load, about 5 s a file with `--ab 1`, 12 s with the default 3 rounds.
+- **MOSS-Music 8B** (`--model moss`, default) is still downloading: rerun `LISTENER_THREADS=12 python3 tools/listener.py setup moss` after any drop; complete when `models/listener/w/MOSS-Music-8B-Thinking-4bit/` has no `.parts` folder. Then check `shasum -a 256 model.safetensors` = `17560d5e601103ec84981673692f69602ed78ffeea07b522d731649cc9711a44`. It has not run yet; the `Moss` class is untested.
+- Environment: `models/listener/.venv` (Python 3.12, `mlx-audio==0.6.13`, mlx 0.33). `python3 tools/listener.py setup [moss|lfm3|qwen2]` builds it and fetches weights from ModelScope in resumable ranged pieces.
+- Run outputs are kept in `models/listener/runs/` (not committed): `calib-MODEL.json/.log`, `auditions-MODEL.json/.log`.
+- First findings on LFM3 (three files only, full calibration running):
+  - The forced choice a/b is **useless on LFM3**: it answers "first" to "which is real" and "second" to "which is fake" whatever it hears, with a beep-joined clip and with two separate clips, so with both orders balanced every file lands on exactly 0.50.
+  - Asked alone it called a sawtooth and macOS `say` synthetic, but called the formant voice human on 8 of 9 phrasings. Only the 1-5 rating separated it (real 5, formant voice 1).
+  - Its sentences are generic ("The vocal is monotone and lacks emotional expression").
+- Not started: `mlx-community/Qwen2-Audio-7B-Instruct-4bit` (6.6 GB), key `qwen2`; its `logits()` in listener.py is a stub.
 
 ## Which models were considered
 
@@ -49,8 +52,8 @@ None yet.
 
 ## Next steps, in order
 
-1. When `models/listener/w/LFM3-Audio-2B-MLX-8bit/config.json` exists with no `.parts` folders left: `python tools/listener.py hear singers/f1.wav --model lfm3`, then the same on `sounds/first/solo-v1-1.wav`. Fix whatever breaks in the `Lfm3` class.
-2. Same for `moss` when it lands. Check that the answer really starts where `Moss.pre` says (a thinking model may open with `<think>`).
-3. `python tools/listener.py calibrate --model KEY --out FILE.json` in the background over real, built, controls, neural. Read the separation numbers. If open and a/b are both near 0.50, say so here and move to the next model.
-4. `verdict` on every `auditions/*/*.wav`, table here next to the person's stars.
-5. Put measured ranges in `BUILT_IN` in listener.py so `verdict` gives calibrated numbers without a calibration file.
+1. Read `models/listener/runs/calib-lfm3.log` (bottom: separation per part) and put the table under Results. If it is not there, rerun: `python3 tools/listener.py calibrate --model lfm3 --ab 1 --out models/listener/runs/calib-lfm3.json > models/listener/runs/calib-lfm3.log`.
+2. `python3 tools/listener.py agree --model lfm3 --ab 1 --out models/listener/runs/auditions-lfm3.json > models/listener/runs/auditions-lfm3.log`: verdict on every `auditions/*/*.wav` and rank agreement with `auditions/ratings.json`. Table under Results.
+3. When MOSS is complete: `python3 tools/listener.py hear singers/f1.wav` and on `sounds/first/solo-v1-1.wav`; fix the `Moss` class if needed (check the answer starts where `Moss.pre` says: a thinking model may open with `<think>`). Then steps 1 and 2 with `--model moss` and the default 3 rounds.
+4. Whichever parts separate real from built and agree with the stars: write their ranges into `BUILT_IN` in listener.py (format `{part: [built, real, weight]}`) so `verdict` is calibrated. If nothing separates, say so plainly here and in the docstring.
+5. Compare the written complaints with the person's notes ("roboticy", "staticy", "end note hold is too monotone", "sounds sped up").

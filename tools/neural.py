@@ -339,6 +339,8 @@ def croon(syl, wav, seed=1, lead=.6, tail=.5, **ctl):
             else: e["phones"] = [*y["on"], y["v"] + d, *y["co"]]
             score.append(e)
     out = tempfile.mktemp(suffix=".wav", dir=os.environ.get("TMPDIR")); job = dict(score=score, prompt=wav, out=out, seed=int(seed), tail=tail)
+    vj = os.path.join(os.path.dirname(wav), "voice.json")  # a cast voice knows the words of its own recording
+    if os.path.exists(vj) and json.load(open(vj)).get("text"): job["prompt_text"] = json.load(open(vj))["text"]
     if C["steps"]: job["steps"] = int(C["steps"])
     if C.get("cfg"): job["cfg"] = float(C["cfg"])
     if C["pitch"] != "model":

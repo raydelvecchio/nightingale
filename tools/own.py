@@ -4,7 +4,8 @@ own.py write scores/NAME.txt [--voice V] [--stage bank|net] [--out SET] | try "w
 What it is
   Nothing here is a hand-set formant. Three learned parts, all in models/own (never committed):
   1. an acoustic model (ckpt/acoustic.pt): phonemes + timing + pitch curve + singer + technique + expression curves -> a mel spectrogram, by rectified flow.
-  2. a pitch model (ckpt/pitch.pt): the written notes -> a human pitch curve (slides, overshoot, vibrato, drift), sampled, so two takes differ.
+  2. a performance model (ckpt/pitch.pt): the written notes -> a human pitch curve (slides, overshoot, vibrato, drift) together with how loudness, breath
+     and tension move inside each note and phrase; drawn afresh for every take (seed), so two takes differ as two takes of a person do.
   3. a vocoder (voc/): the published openvpi pc-nsf-hifigan (44.1 kHz), used as is. It turns mel + pitch into sound.
   Before the networks are trained, `--stage bank` sings from the voicebank: real phoneme units of one singer (their analysed spectra, never their audio),
   chosen by context and pitch, stretched to the score's timing and joined; their own pitch movement is laid over the written notes.
@@ -18,6 +19,7 @@ Voices
     energy   -3..3   effort / loudness of the tone itself                                       vibrato  0..2   scale on the vibrato the pitch model sings (1 = as learned)
     tech     any of mix falsetto breathy pharyngeal vibrato glissando belt fry straight (joined with +)
     oct      whole octaves added to every note (a man reading a woman's line)                   steps    solver steps (quality against time, default 24)
+    life     0..2    how much loudness, breath and tension move inside notes and phrases (1 = as the singers did, 0 = held still)
     depth    0..1    how much of the sound the flow decoder re-imagines from the smooth first guess (0 = smooth and plain, 1 = everything; default .5)
   In a score, `take body=NAME` picks the voice (ana, leo, nox, wisp, belt exist, so every vocal.py score sings unchanged), and a take may override
   breath= tension= energy= vibrato= tech= for that take alone. A word ending in ! is sung with more effort, ? with less.
@@ -301,9 +303,10 @@ class Acoustic(nn.Module):
 
 PSC = 2.  # pitch is trained as semitones away from the written note, / PSC
 class Pitcher(nn.Module):
+    """The performance: how the pitch moves around the written notes, and how loudness, breath and tension move with it, drawn together so a held note lives as one gesture."""
     def __init__(s, d=192, w=256, layers=6):
         super().__init__(); s.cfg = dict(d=d, w=w, layers=layers); s.ph = nn.Embedding(len(PH), d); s.spk = nn.Embedding(NSPK, d); s.num = nn.Linear(8, d); s.tech = nn.Linear(len(TECH), d, bias=False)
-        s.enc = nn.ModuleList([Block(d, 9, dl, 2) for dl in (1, 2, 4, 8)]); s.flow = Flow(1, d, w, layers)
+        s.enc = nn.ModuleList([Block(d, 9, dl, 2) for dl in (1, 2, 4, 8)]); s.flow = Flow(4, d, w, layers)
 
     def cond(s, ph, num, spk, tech):
         e = s.spk(spk) if spk.dtype == torch.long else spk; h = s.ph(ph) + s.num(num) + e[:, None] + s.tech(tech)
@@ -430,12 +433,12 @@ def batch_ac(D, B, T, rng):
 
 
 def batch_pi(D, B, T, rng, pool):
-    X = dict(y=np.zeros((B, T, 1), "f4"), w=np.zeros((B, T), "f4"), ph=np.zeros((B, T), "i8"), num=np.zeros((B, T, 8), "f4"), spk=np.zeros(B, "i8"), tech=np.zeros((B, T, len(TECH)), "f4"))
+    X = dict(y=np.zeros((B, T, 4), "f4"), w=np.zeros((B, T), "f4"), ph=np.zeros((B, T), "i8"), num=np.zeros((B, T, 8), "f4"), spk=np.zeros(B, "i8"), tech=np.zeros((B, T, len(TECH)), "f4"))
     for b in range(B):
         it = D.items[pool[rng.integers(len(pool))]]; n = it["n"]; a = rng.integers(0, max(1, n - T + 1)); z = min(n, a + T); L = z - a
         if "nf" not in it: it["nf"] = notefeat(it["note"])
         num, nf = it["nf"]; num = num[a:z].copy(); num[:, 7] = it["vib"][a:z] + 1 if rng.random() > .3 else 0  # 0 = no vibrato wish given; otherwise depth in semitones + 1
-        X["num"][b, :L] = num; X["y"][b, :L, 0] = np.clip(it["st"][a:z] - nf[a:z], -12, 12) / PSC; X["w"][b, :L] = np.where((it["note"][a:z] > 0) & ~it["uv"][a:z], 1., .05)
+        X["num"][b, :L] = num; X["y"][b, :L, 0] = np.clip(it["st"][a:z] - nf[a:z], -12, 12) / PSC; X["y"][b, :L, 1:] = it["ctrl"][a:z]; X["w"][b, :L] = np.where((it["note"][a:z] > 0) & ~it["uv"][a:z], 1., .05)
         X["ph"][b, :L] = it["ph"][a:z]; X["spk"][b] = it["spk"]
         if rng.random() > .15: X["tech"][b, :L] = techvec(it["tech"][a:z])
     return {k: torch.as_tensor(v, device=DEV) for k, v in X.items()}
@@ -562,7 +565,7 @@ def timeline(syl, durs, lead=.45, tail=.4):
 
 
 # ---------------------------------------------------------------- voices
-VKEYS = dict(mix="", pitch="", breath=0., tension=0., energy=0., vibrato=1., tech="", oct=0., steps=24., depth=.5, like="")
+VKEYS = dict(mix="", pitch="", breath=0., tension=0., energy=0., vibrato=1., tech="", oct=0., steps=24., depth=.5, life=1., like="")
 BUILTIN = dict(  # the names vocal.py scores already use, sung by learned singers; replaced by better ones as more singers are trained
     ana="mix=EN-Alto-1:1", leo="mix=EN-Tenor-1|IT-Bass-2|DE-Tenor-1|ES-Bass-1|EN-Alto-1:1", wisp="mix=EN-Alto-2:1 breath=1.5 tension=-1 tech=breathy", nox="mix=IT-Bass-1|ES-Bass-1|EN-Tenor-1|EN-Alto-1:1 tension=-1 energy=-.5", belt="mix=EN-Alto-2:1 tension=1.5 energy=1.5 tech=mix",
     alto1="mix=EN-Alto-1:1", alto2="mix=EN-Alto-2:1", tenor="mix=EN-Tenor-1|DE-Tenor-1|EN-Alto-1:1", duo="mix=EN-Alto-1:.5,EN-Alto-2:.5",
@@ -623,7 +626,7 @@ def rule_pitch(note, rng):
 def sing_pitch(tl, V, seed, own=None):
     """The written notes -> a pitch curve in semitones (midi), as this singer would move through them."""
     M = _models(); rng = np.random.default_rng(seed); note = tl["note"] + 12 * V["oct"] * (tl["note"] > 0)
-    if "pitch" not in M: return rule_pitch(note, rng)
+    if "pitch" not in M: return rule_pitch(note, rng), np.zeros((tl["n"], 3), "f4")
     ck = M["pitch"]; net = ck["net"]; who = V["pitch"] or None
     if not who:
         cand = sorted(((float(x.partition(":")[2] or 1), x.partition(":")[0]) for x in V["mix"].split(",")), reverse=True); who = next((nm for _, nm in cand if nm in ck["spk"]), None) or next(iter(ck["spk"]))
@@ -632,7 +635,7 @@ def sing_pitch(tl, V, seed, own=None):
     for t in filter(None, V["tech"].split("+")): tech[tl["note"] > 0, TECH.index(t)] = 1
     g = torch.Generator(device=DEV).manual_seed(int(seed)); e, _ = spkvec(net, ck, f"{who}:1")
     c = net.cond(torch.as_tensor(tl["ph"], device=DEV)[None], torch.as_tensor(num, device=DEV)[None], e, torch.as_tensor(tech, device=DEV)[None])
-    y = net.flow.sample(c, 1, 24, gen=g)[0, :, 0].cpu().numpy() * PSC
+    Y = net.flow.sample(c, 4, 24, gen=g)[0].cpu().numpy(); y = Y[:, 0] * PSC; C = Y[:, 1:] * (tl["note"] > 0)[:, None]
     slow = box(y, 21); y = slow + (y - slow) * V["vibrato"]  # the vibrato control scales what moves faster than a quarter second
     # a sung note may wander, but must be the written note: pull each note's middle back if the model drifted more than a fifth of a semitone
     b = np.flatnonzero(np.diff(nf, prepend=-1e3, append=-1e3) != 0)
@@ -640,14 +643,14 @@ def sing_pitch(tl, V, seed, own=None):
         if z - a >= 8 and note[a] > 0:
             m = np.median(y[a + (z - a) // 4:z]); ex = m - np.clip(m, -.2, .2)
             if ex: y[a:z] -= ex * np.clip(np.minimum(np.arange(z - a) / 6, 1), 0, 1)
-    return nf + y
+    return nf + y, C
 
 
-def controls(tl, V, rng):
-    n = tl["n"]; C = np.zeros((n, 3), "f4"); sung = tl["ph"] > 1
-    C[:, 0] = V["energy"] + 1.2 * tl["vel"]; C[:, 1] = V["breath"]; C[:, 2] = V["tension"] + .6 * tl["vel"]
-    for j in range(3): C[:, j] += .35 * box(rng.normal(size=n), 43) * 6  # nobody holds perfectly still
-    return C * sung[:, None]
+def controls(tl, V, live):
+    """The voice's own settings and the score's accents, on top of the movement the performance model drew (scaled by `life`)."""
+    n = tl["n"]; C = np.asarray(live, "f4") * V["life"]; sung = tl["ph"] > 1
+    C[:, 0] += V["energy"] + 1.2 * tl["vel"]; C[:, 1] += V["breath"]; C[:, 2] += V["tension"] + .6 * tl["vel"]
+    return np.clip(C, -3.5, 3.5) * sung[:, None]
 
 
 def perform(syl, V, seed=1, lead=.45, stage="net", f0=None):
@@ -655,11 +658,11 @@ def perform(syl, V, seed=1, lead=.45, stage="net", f0=None):
     M = _models(); rng = np.random.default_rng(seed)
     if stage == "bank" or "acoustic" not in M: return bank_perform(syl, V, seed, lead)
     ck = M["acoustic"]; net = ck["net"]; tl = timeline([dict(s) for s in syl], ck.get("durs", {}), lead)
-    st = sing_pitch(tl, V, seed) if f0 is None else f0; hz = (440 * 2 ** ((st - 69) / 12)).astype("f4")
+    st, live = sing_pitch(tl, V, seed) if f0 is None else (f0, np.zeros((tl["n"], 3), "f4")); hz = (440 * 2 ** ((st - 69) / 12)).astype("f4")
     tech = np.zeros((tl["n"], len(TECH)), "f4")
     for t in filter(None, V["tech"].split("+")): tech[tl["ph"] > 1, TECH.index(t)] = 1
     e, _ = spkvec(net, ck, V["mix"]); g = torch.Generator(device=DEV).manual_seed(int(seed)); T = lambda a: torch.as_tensor(a, device=DEV)[None]
-    mel = net.sing(T(tl["ph"]), T(hz), e, T(tech), T(controls(tl, V, rng)), T(tl["pos"]), steps=int(V["steps"]), start=1 - float(os.environ.get("OWN_DEPTH", V["depth"])), gen=g, aux_only=float(os.environ.get("OWN_DEPTH", V["depth"])) <= 0)[0].cpu().numpy()
+    mel = net.sing(T(tl["ph"]), T(hz), e, T(tech), T(controls(tl, V, live)), T(tl["pos"]), steps=int(V["steps"]), start=1 - float(os.environ.get("OWN_DEPTH", V["depth"])), gen=g, aux_only=float(os.environ.get("OWN_DEPTH", V["depth"])) <= 0)[0].cpu().numpy()
     return vocode(mel, hz), tl["lead"]
 
 
