@@ -96,6 +96,264 @@ def readings(name):
     return json.load(open(p))
 
 
+# ---------------------------------------------------------------- where every sound of a reading is (tools/align.py)
+VOWS = set("IY IH EH AE AA AO UH UW AH ER EY AY OW AW OY".split()); STOPS = set("P B T D K G CH JH".split())
+def clean_words(words): return " ".join(re.findall(r"[A-Za-z']+", words.lower()))
+
+def aligned(wav, words):
+    """Phonemes with times for a spoken clip (cached beside it). The aligner is the studio's own (13 ms on clean speech by its test)."""
+    j = wav + ".align.json"; words = clean_words(words)
+    if os.path.exists(j) and os.path.getmtime(j) >= os.path.getmtime(wav):
+        r = json.load(open(j))
+        if r.get("_words") == words: return r
+    q = subprocess.run([PY, f"{TOOLS}/align.py", wav, words], capture_output=True, text=True)
+    if not os.path.exists(j) or os.path.getmtime(j) < os.path.getmtime(wav): raise SystemExit(f"the aligner could not place the words in {wav}:\n{q.stdout[-600:]}{q.stderr[-600:]}")
+    r = json.load(open(j)); r["_words"] = words; json.dump(r, open(j, "w")); return r
+
+
+def syllables_of(wav, words):
+    """The reading as syllables: each with its onset consonants, vowel and coda as (sound, start, end), and the flat list of segments (kind V vowel, C consonant, G pause)."""
+    import steer
+    r = aligned(wav, words); W = steer.wordsof(clean_words(words)); nw = len(clean_words(words).split()); by = [[] for _ in range(nw)]; segs = []
+    for ph, a, b, w in zip(r["ph"], r["starts"], r["ends"], r["word"]):
+        segs.append(dict(ph=ph, a=a, b=b, kind="G" if ph in ("SP", "AP") else "V" if ph in VOWS else "C", syl=None))
+        if w >= 0: by[w].append(len(segs) - 1)
+    out = []; wi = -1
+    for y in W:
+        if y["k"] == 0: wi += 1; vs = [i for i in by[wi] if segs[i]["kind"] == "V"]
+        if len(vs) != y["of"]: return None, segs, r   # a vowel swallowed or added: this reading cannot be placed syllable by syllable
+        v = vs[y["k"]]; lo = by[wi][0] if y["k"] == 0 else vs[y["k"] - 1] + 1; hi = by[wi][-1] if y["k"] == y["of"] - 1 else vs[y["k"] + 1] - 1
+        on = [i for i in range(lo, v) if segs[i]["kind"] == "C"]; co = [i for i in range(v + 1, hi + 1) if segs[i]["kind"] == "C"]
+        if y["k"] > 0: on = on[max(0, len(on) - len(y["on"])):]          # between two vowels of one word the dictionary says which consonants begin the next syllable
+        if y["k"] < y["of"] - 1: nxt = W[W.index(y) + 1]; co = co[:max(0, len(co) - len(nxt["on"]))]
+        k = len(out)
+        for i in [*on, v, *co]: segs[i]["syl"] = k
+        out.append(dict(word=y["word"], k=y["k"], of=y["of"], stress=y["stress"], on=on, v=v, co=co, t=segs[v]["a"], first=y["k"] == 0, stop=bool(on) and segs[on[0]]["ph"] in STOPS))
+    return out, segs, r
+
+
+# ---------------------------------------------------------------- the rhythm: written by steer.py say, or the reading's own, snapped to the 16ths
+def written(words, who, bpm, key, st, feel="chant", bars=2, once=False):
+    """steer.py say writes the rhythm and the notes (its three candidates line, line2, line3) into songs/ST.txt."""
+    q = subprocess.run([PY, f"{TOOLS}/steer.py", "say", clean_words(words), "--who", who or "", "--bpm", str(bpm), "--key", key, "--feel", feel, "--takes", "3", "--bars", str(bars), "--out", f"{ROOT}/songs/{st}.txt"] + (["--once"] if once else []), capture_output=True, text=True)
+    if q.returncode or not os.path.exists(f"{ROOT}/songs/{st}.txt"): raise SystemExit("steer.py say could not write a rhythm:\n" + q.stdout[-800:] + q.stderr[-800:])
+    return f"{ROOT}/songs/{st}.txt"
+
+
+def targets(score, sound):
+    """From a score: for every syllable in order the second its vowel opens, the second it ends, its written note (midi), and which phrase it belongs to."""
+    import steer
+    sc = steer.Score(score); ex = steer.expected(sc, sound); out = []; ph = -1; prev = None
+    for e in ex:
+        y = e["y"]
+        if prev is None or y["edges"][0] - prev > 1.01 or (y["k"] == 0 and False): pass
+        out.append(dict(t=sc.sec(y["edges"][0]), end=sc.sec(y["edges"][-1]), midi=float(y["midi"][0]), beat=y["edges"][0], word=e["word"])); prev = y["edges"][-1]
+    return out, sc
+
+
+SCALES = dict(minor=[0, 3, 5, 7, 10], major=[0, 2, 4, 7, 9])   # the five notes a chant leans on in each kind of key
+def spoken_rhythm(S, bpm, repeat=2):
+    """The reading's own rhythm, snapped to the 16ths at the pace nearest to how it was said: stressed syllables are drawn to the beats and 8ths, weak ones fall on the 16ths between.
+    Returns steps (16ths from the first beat of the line's first bar, negative for a pick-up), the bars one statement takes, and the uniform pace change it implies."""
+    d = 15. / bpm; t = np.array([y["t"] for y in S]); st = np.array([y["stress"] for y in S]); ref = int(np.flatnonzero(st == 2)[0]) if (st == 2).any() else 0; best = None
+    for r in np.arange(.78, 1.29, .01):
+        for sh in (-.5, -.25, 0, .25, .5):
+            q = np.round((t - t[ref]) * r / d + sh).astype(int)
+            for i in range(1, len(q)): q[i] = max(q[i], q[i - 1] + 1)
+            q = q - q[ref] + (0 if q[ref] % 4 == 0 else 0); q -= q[ref]
+            miss = (t - t[ref]) * r - q * d; cost = float(np.sum(miss ** 2)) * 1e4 + 30 * abs(math.log(r)) + sum((.0 if k % 4 == 0 else .25 if k % 2 == 0 else 1.5) for k, s in zip(q, st) if s == 2) + sum((.5 if k % 4 == 0 else 0) for k, s in zip(q, st) if s == 0)
+            if best is None or cost < best[0]: best = (cost, q.copy(), float(r))
+    _, q, r = best; span = q[-1] + max(2, int(round((S[-1]["end"] - S[-1]["t"]) * r / d))) ; bars = max(1, math.ceil((span + 1) / 16)); return q, bars, r
+
+
+def write_score(path, words, S, q, bars, bpm, key, notes, answer, repeat=2, who="", how=""):
+    """A score in the studio's format (the one steer.py reads): beat 4 is the first beat of the line, so the file starts one bar before it."""
+    import steer
+    L = [f"# written by tools/chant.py for the words: {clean_words(words)}", f"# {how}", "# beat 4 is the first beat of the line, so the file starts one bar before it: place it one bar early", f"bpm {steer.num(bpm)}", f"key {key}", "sound line"]
+    for n in range(repeat):
+        ns = answer if (n % 2 == 1 and answer) else notes; at = 4 + n * bars * 4; row = []; i = 0
+        while i < len(S):
+            g = [j for j in range(i, len(S)) if j - i < S[i]["of"]]; ln = []
+            for j in g: nx = q[j + 1] if j + 1 < len(S) else q[j] + max(2, min(8, bars * 16 - q[j] + (q[0] if q[0] < 0 else 0))); ln.append((nx - q[j]) / 4)
+            row.append(f"{S[i]['word']}:" + "/".join(steer.note(ns[j]) for j in g) + ":" + "/".join(steer.num(x) for x in ln)); i += len(g)
+        L.append(f"@{steer.num(at + q[0] / 4)} " + " ".join(row))
+    os.makedirs(os.path.dirname(path), exist_ok=True); open(path, "w").write("\n".join(L) + "\n"); return path
+
+
+# ---------------------------------------------------------------- onto the grid: pauses cut or opened, vowels stretched, consonants untouched
+VMAX = 1.3
+def plan(S, segs, T, last_end):
+    """New length for every segment so each vowel opens at its target second. Per span from one vowel start to the next: consonants keep their length; a pause is cut or opened first;
+    the vowel takes the rest, up to VMAX either way. Where that is not enough the vowel goes past VMAX (counted as `over`) or, at a word boundary or before a stop, a pause is opened."""
+    new = [s["b"] - s["a"] for s in segs]; add = {}; rep = []
+    for i, y in enumerate(S):
+        v = y["v"]; nxt = S[i + 1]["v"] if i + 1 < len(S) else None; L = (T[i + 1] - T[i]) if nxt is not None else None; vl = segs[v]["b"] - segs[v]["a"]
+        if nxt is None:
+            c = sum(segs[k]["b"] - segs[k]["a"] for k in y["co"]); want = last_end - T[i] - c; new[v] = float(np.clip(want, vl, vl * VMAX)); rep.append(dict(word=y["word"], k=new[v] / vl, pause=0., over=0.)); break
+        span = list(range(v + 1, nxt)); c = sum(new[k] for k in span if segs[k]["kind"] != "G"); G = [k for k in span if segs[k]["kind"] == "G"]; g = sum(new[k] for k in G); F = L - c; over = 0.; pause = 0.
+        if F < .03:   # the consonants alone are longer than the space: everything in the span is hurried evenly (reported)
+            kk = L / (vl + c + g)
+            for k in [v, *span]: new[k] *= kk
+            rep.append(dict(word=y["word"], k=kk, pause=0., over=1 / kk - 1, squeezed=True)); continue
+        if F >= vl + g:   # room to spare: hold the vowel a little, then open the pause
+            can = bool(G) or S[i + 1]["first"] or S[i + 1]["stop"]; vn = min(F - g, vl * VMAX) if can else F - g; rest = F - g - vn
+            if rest > 1e-4:
+                if G: new[G[-1]] += rest
+                else: add[S[i + 1]["on"][0] if S[i + 1]["on"] else nxt] = rest
+                pause = rest
+            new[v] = vn; over = max(0., vn / vl - VMAX)
+        else:             # too long: cut the pause first, then hurry the vowel
+            cut = min(g, vl + g - F); left = cut
+            for k in G: d = min(left, new[k]); new[k] -= d; left -= d
+            vn = F - (g - cut); new[v] = vn; over = max(0., vl / vn - VMAX); pause = -cut
+        rep.append(dict(word=y["word"], k=new[v] / vl, pause=pause, over=over))
+    return new, add, rep
+
+
+def cost(rep): return sum(r["over"] for r in rep) + .5 * sum(max(0., r["pause"] - .12) for r in rep) + .2 * sum(abs(math.log(r["k"])) for r in rep)
+
+
+def edit(x, segs, new, add):
+    """The pauses cut or opened in the recording itself (short fades at each cut). Returns the edited clip, where each segment now starts, and each vowel's stretch still to make."""
+    out = []; at = []; n = 0; f = int(.006 * SR)
+    def put(z): nonlocal n; out.append(z); n += len(z)
+    for i, s in enumerate(segs):
+        a, b = int(round(s["a"] * SR)), int(round(s["b"] * SR)); z = x[a:b].copy()
+        if i in add:   # a pause opened where there was none: the sound before it is faded out, the next one faded in
+            if out and len(out[-1]) > 2 * f: out[-1][-2 * f:] *= np.linspace(1, 0, 2 * f) ** 2
+            put(np.zeros(int(round(add[i] * SR)), "f4")); k = min(f, len(z)); z[:k] *= np.linspace(0, 1, k)
+        at.append(n / SR)
+        if s["kind"] == "G":
+            want = int(round(new[i] * SR)); h = len(z) // 2
+            if want < len(z):
+                cut = len(z) - want; p = max(0, h - cut // 2); l, r_ = z[:p].copy(), z[p + cut:].copy(); k = min(f, len(l)); l[len(l) - k:] *= np.linspace(1, 0, k); k = min(f, len(r_)); r_[:k] *= np.linspace(0, 1, k); z = np.concatenate([l, r_])
+            elif want > len(z):
+                l, r_ = z[:h].copy(), z[h:].copy(); k = min(f, len(l)); l[len(l) - k:] *= np.linspace(1, 0, k); k = min(f, len(r_)); r_[:k] *= np.linspace(0, 1, k); z = np.concatenate([l, np.zeros(want - len(z), "f4"), r_])
+        put(z)
+    return np.concatenate(out), at
+
+
+def dial_curve(times, hz, spans, notes, d):
+    """The dial on a pitch curve. times, hz: voiced points. spans: (start, end) of each syllable in the same clock. notes: Hz per syllable.
+    lf' = lf + c * (note - centre) - (1 - m) * (lf - centre): c goes 0 to 1 over the first half of the dial, m (how much of the syllable's own movement stays) 1 to 0.1 over the second."""
+    lf = np.log2(np.asarray(hz, float)); t = np.asarray(times, float); c = min(1., 2 * d); m = 1. if d <= .5 else 1 - 1.8 * (d - .5); cen = []
+    for a, b in spans:
+        k = (t >= a) & (t < b); cen.append(float(np.median(lf[k])) if k.sum() >= 2 else None)
+    known = [x for x in cen if x is not None]; base = float(np.median(known)) if known else 0.
+    cen = [x if x is not None else base for x in cen]; off = [math.log2(n) - x for n, x in zip(notes, cen)]; mid = [(a + b) / 2 for a, b in spans]; g = .03
+    xs = []; oc = []; cc = []   # level inside each syllable, a short glide (2 * g seconds) across each boundary
+    for i, (a, b) in enumerate(spans): xs += [a + g, max(a + g + 1e-4, b - g)]; oc += [off[i]] * 2; cc += [cen[i]] * 2
+    o = np.interp(t, xs, oc); ce = np.interp(t, xs, cc); return 2 ** (lf + c * o - (1 - m) * (lf - ce)), cen, off
+
+
+def psola(e, vow, spans, notes, d, lo, hi):
+    """One pass of Praat's overlap-add over the edited clip: vowels stretched by their factors, pitch moved by the dial. vow: [(start, end, factor)] in the clip's clock."""
+    import parselmouth; from parselmouth.praat import call
+    snd = parselmouth.Sound(e.astype("f8"), SR); mn = call(snd, "To Manipulation", .01, lo, hi); info = {}
+    if d > 0 and notes:
+        pt = call(mn, "Extract pitch tier"); n = int(call(pt, "Get number of points"))
+        if n > 4:
+            tt = [call(pt, "Get time from index", i) for i in range(1, n + 1)]; hz = [call(pt, "Get value at index", i) for i in range(1, n + 1)]; nh, cen, off = dial_curve(tt, hz, spans, notes, d)
+            call(pt, "Remove points between", 0, len(e) / SR + 1)
+            for a, b in zip(tt, nh): call(pt, "Add point", a, float(b))
+            call([pt, mn], "Replace pitch tier"); info = dict(centres=cen, moved_st=[12 * o * min(1., 2 * d) for o in off])
+    dt = call(mn, "Extract duration tier"); eps = .0005; any_ = False
+    for a, b, k in vow:
+        if abs(k - 1) > .004 and b - a > 4 * eps: call(dt, "Add point", a - eps, 1.); call(dt, "Add point", a + eps, k); call(dt, "Add point", b - eps, k); call(dt, "Add point", b + eps, 1.); any_ = True
+    if any_: call([dt, mn], "Replace duration tier")
+    if not any_ and not info: return e.astype("f4"), info
+    return call(mn, "Get resynthesis (overlap-add)").values[0].astype("f4"), info
+
+
+def pitch_range(hz): return (max(50., hz / 2.3), min(900., hz * 2.6)) if hz else (60., 600.)
+def midi_hz(m): return 440. * 2 ** ((m - 69) / 12)
+
+
+def place_reading(x, S, segs, T, last_end, notes, d, hz, via="psola"):
+    """One statement of the hook: the clip with every vowel on its target, and the second of the clip where the first vowel opens. T: target vowel seconds; notes: midi per syllable."""
+    new, add, rep = plan(S, segs, T, last_end); e, at = edit(x, segs, new, add); vow = []; spans = []
+    for i, y in enumerate(S):
+        s = segs[y["v"]]; vow.append((at[y["v"]], at[y["v"]] + (s["b"] - s["a"]), new[y["v"]] / (s["b"] - s["a"])))
+        a = at[y["on"][0]] if y["on"] else at[y["v"]]; b = (at[S[i + 1]["on"][0]] if S[i + 1]["on"] else at[S[i + 1]["v"]]) if i + 1 < len(S) else len(e) / SR; spans.append((a, b))
+    lo, hi = pitch_range(hz)
+    if via == "nsf": y_, info = nsf(e, vow, spans, [midi_hz(n) for n in notes], d, lo, hi)
+    else: y_, info = psola(e, vow, spans, [midi_hz(n) for n in notes], d, lo, hi)
+    first = at[S[0]["v"]]   # nothing before the first vowel is stretched, so it opens where it did in the edited clip
+    return y_, first, rep, info
+
+
+def octave(S_cen, notes):
+    """Whole octaves to move the written notes so they sit where this voice speaks."""
+    c = np.median([x for x in S_cen if x is not None]); return int(round((c - np.median([math.log2(midi_hz(n)) for n in notes]))))
+
+
+def speech_centres(x, S, segs, hz):
+    """Median pitch (log2 Hz) of every syllable's vowel as spoken, or None where it has no voice."""
+    import parselmouth
+    lo, hi = pitch_range(hz); p = parselmouth.Sound(x.astype("f8"), SR).to_pitch_ac(time_step=.005, pitch_floor=lo, pitch_ceiling=hi); f = p.selected_array["frequency"]; t = p.xs(); out = []
+    for y in S:
+        s = segs[y["v"]]; k = (t >= s["a"]) & (t < s["b"]) & (f > 0); out.append(float(np.median(np.log2(f[k]))) if k.sum() >= 2 else None)
+    return out
+
+
+def nearest_in_key(cen, key, base=None):
+    """Each syllable's own spoken pitch moved to the nearest of the key's five chant notes: the melody the speech already has, in the key."""
+    import steer
+    tonic = steer.tonic(key) % 12; sc = SCALES["major" if "major" in key.lower() else "minor"]; known = [c for c in cen if c is not None]; med = float(np.median(known)) if known else math.log2(220.); out = []
+    for c in cen:
+        m = 69 + 12 * ((c if c is not None else med) - math.log2(440.)); cand = [12 * o + tonic + s for o in range(0, 9) for s in sc]; out.append(float(min(cand, key=lambda n: abs(n - m))))
+    return out
+
+
+def make(name, words, bpm=128., key="A minor", dial=0., reading=None, via="psola", line="line", out=None, rhythm="spoken", notes=None, repeat=2, who=None, quiet=False):
+    import steer
+    R = readings(name); who = who or R[0]["who"]; st = out or f"chant_{slug(name)}"; d = f"{HOME}/{name}"; notes = notes or ("spoken" if rhythm == "spoken" else "written"); cands = []
+    if rhythm == "written": score = written(words, who, bpm, key, st); Tg, sc = targets(score, line)
+    for r in R:
+        if reading and r["id"] != reading: continue
+        if r["lost"] > .15 and not reading: continue
+        wav = f"{d}/{r['id']}.wav"; S, segs, al = syllables_of(wav, words)
+        if S is None: continue
+        S[-1]["end"] = segs[S[-1]["co"][-1] if S[-1]["co"] else S[-1]["v"]]["b"]
+        if rhythm == "spoken":
+            q, bars, pace = spoken_rhythm(S, bpm); T = [(16 + k) * 15. / bpm for k in q]; last_end = T[-1] + max(S[-1]["end"] - S[-1]["t"], .2)
+        else:
+            n = len(S)
+            if len(Tg) % n: raise SystemExit(f"the score has {len(Tg)} syllables and the words {n}")
+            T = [g["t"] for g in Tg[:n]]; last_end = Tg[n - 1]["end"]; q = None; bars = None; pace = None
+        new, add, rep = plan(S, segs, T, last_end); cands.append(dict(r=r, S=S, segs=segs, al=al, T=T, last_end=last_end, q=q, bars=bars, pace=pace, rep=rep, cost=cost(rep) + (.3 * abs(math.log(pace)) if pace else 0) + max(0, .6 - al["sure"])))
+    if not cands: raise SystemExit("no reading could be placed: make more with chant.py read")
+    cands.sort(key=lambda c: c["cost"]); c = cands[0]; r = c["r"]; S = c["S"]; segs = c["segs"]; x, sr_ = sf.read(f"{d}/{r['id']}.wav", dtype="float32"); cen = speech_centres(x, S, segs, r["hz"])
+    if not quiet:
+        for k in cands[:6]: say(f"  reading {k['r']['id']:14s} cost {k['cost']:.2f}  vowels stretched {min(q_['k'] for q_ in k['rep']):.2f} to {max(q_['k'] for q_ in k['rep']):.2f} times, pauses opened {sum(max(0, q_['pause']) for q_ in k['rep']) * 1000:.0f} ms, cut {-sum(min(0, q_['pause']) for q_ in k['rep']) * 1000:.0f} ms" + (f", pace {k['pace']:.2f}" if k["pace"] else "") + f", aligner sure {k['al']['sure']:.2f}")
+    if rhythm == "spoken":
+        base = nearest_in_key(cen, key) if notes == "spoken" else None
+        if notes == "spoken": nt = base; ans = list(nt); ans[-1] = float(min([12 * o + steer.tonic(key) % 12 for o in range(9)], key=lambda n: abs(n - nt[-1])))
+        else:
+            tn = float(min([12 * o + steer.tonic(key) % 12 for o in range(9)], key=lambda n: abs(n - (69 + 12 * (np.median([v for v in cen if v is not None]) - math.log2(440))))))
+            third = 3 if "major" not in key.lower() else 4; top = [i for i, y in enumerate(S) if y["stress"] == 2][-2:]; nt = [tn + (third if i in top else 0) for i in range(len(S))]; ans = list(nt); ans[-1] = tn
+        score = write_score(f"{ROOT}/songs/{st}.txt", words, S, c["q"], c["bars"], bpm, key, nt, ans, repeat, who, f"voice asked for: {who}. Spoken by a voice made from that description (reading {r['id']}); the rhythm is the reading's own, snapped to the 16ths (pace {c['pace']:.2f}); notes: {notes}")
+        Tg, sc = targets(score, line)
+    n = len(S); phrases = [Tg[i:i + n] for i in range(0, len(Tg), n)]; total = phrases[-1][-1]["end"] + 1.2; buf = np.zeros(int(total * SR), "f4"); shift = 0
+    if notes != "spoken" or rhythm != "spoken":
+        shift = octave(cen, [g["midi"] for g in Tg])
+    infos = []
+    for ph in phrases:
+        T = [g["t"] for g in ph]; nts = [g["midi"] + 12 * shift for g in ph]; y_, first, rep, info = place_reading(x, S, segs, T, ph[-1]["end"] if rhythm != "spoken" else T[-1] + max(S[-1]["end"] - S[-1]["t"], .2), nts, dial, r["hz"], via)
+        a = int(round((T[0] - first) * SR)); z = y_
+        if a < 0: z = z[-a:]; a = 0
+        z = z[:len(buf) - a]; buf[a:a + len(z)] += z; infos.append((rep, info))
+    pk = float(np.abs(buf).max()); buf = buf * min(1., .89 / (pk + 1e-9)); os.makedirs(f"{ROOT}/sounds/{st}", exist_ok=True); f = f"{ROOT}/sounds/{st}/{line}-v1-1.wav"; sf.write(f, np.stack([buf, buf], 1), SR, subtype="PCM_24")
+    rep = infos[0][0]; mv = infos[0][1].get("moved_st") or []
+    json.dump(dict(name=name, words=clean_words(words), who=who, reading=r, bpm=bpm, key=key, dial=dial, via=via, rhythm=rhythm, notes=notes, octave=shift, pace=c["pace"], plan=rep, moved_st=mv, score=os.path.relpath(score, ROOT), wav=os.path.relpath(f, ROOT), on=time.strftime("%Y-%m-%d %H:%M")), open(f"{ROOT}/sounds/{st}/chant.json", "w"), indent=1)
+    if not quiet:
+        say(f"made    sounds/{st}/{line}-v1-1.wav from reading {r['id']} ({r['style']}): {len(phrases)} statements, dial {dial}, via {via}" + (f", notes moved {shift:+d} octave{'s' * (abs(shift) != 1)} to where the voice speaks" if shift else ""))
+        say("  vowel lengths (times as spoken): " + " ".join(f"{q_['word'].split('/')[0][:6]}:{q_['k']:.2f}" for q_ in rep)); ov = [q_ for q_ in rep if q_["over"] > .01]
+        for q_ in ov: say(f"! '{q_['word']}' is stretched or hurried {q_['over'] * 100:.0f}% past the {VMAX} limit" + (" (the consonants too)" if q_.get("squeezed") else ""))
+        if mv: say("  pitch moved per syllable (semitones): " + " ".join(f"{v:+.1f}" for v in mv))
+    return dict(set=st, wav=f, score=score, reading=r, rep=rep, moved=mv)
+
+
 def opts(a):
     pos = []; o = {}; i = 0
     while i < len(a):
@@ -113,6 +371,8 @@ def main(a):
     if c == "read" and len(pos) >= 3: read(pos[0], pos[1], pos[2], tuple((o.get("styles") or "hype,cool,chant").split(",")), int(o.get("n", 3)), int(o.get("seed", 0)), float(o.get("heat", .9)), o.get("text"))
     elif c == "readings" and pos:
         for r in readings(pos[0]): say(f"  {r['id']:16s} {r['seconds']:4.1f} s  {r['syl_per_s']:4.1f} syl/s  pitch {r['median']} ({r['low']}-{r['high']})  words lost {r['lost']:.0%}  heard: {r['heard']}")
+    elif c == "make" and len(pos) >= 2:
+        make(pos[0], pos[1], float(o.get("bpm", 128)), o.get("key", "A minor"), float(o.get("dial", 0)), o.get("reading"), o.get("via", "psola"), o.get("line", "line"), o.get("out"), o.get("rhythm", "spoken"), o.get("notes"), int(o.get("repeat", 2)), o.get("who"))
     else: print(__doc__)
 
 

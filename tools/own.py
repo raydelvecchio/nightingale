@@ -1493,7 +1493,7 @@ def sing_pitch(tl, V, seed, own=None):
     if "pitch" not in M: return rule_pitch(note, rng), np.zeros((tl["n"], 3), "f4")
     ck = M["pitch"]; net = ck["net"]; who = V["pitch"] or None
     if not who:
-        cand = sorted(((float(x.partition(":")[2] or 1), x.partition(":")[0]) for x in V["mix"].split(",")), reverse=True); who = next((nm for _, nm in cand if nm in ck["spk"]), None) or next(iter(ck["spk"]))
+        cand = sorted(((float(x.partition(":")[2] or 1), x.partition(":")[0]) for x in V["mix"].split(",")), reverse=True); who = next((nm for _, x in cand for nm in x.split("|") if nm in ck["spk"]), None) or next(iter(ck["spk"]))  # a voice may name several singers in order of preference (A|B|C): the first one this save knows performs (they were not told apart here until 12-28 07:40, so every such voice was performed by the first singer of the table, the first alto)
     num, nf = notefeat(note); num[:, 7] = 0
     tech = np.zeros((tl["n"], len(TECH)), "f4")
     for t in filter(None, V["tech"].split("+")): tech[tl["note"] > 0, TECH.index(t)] = 1
