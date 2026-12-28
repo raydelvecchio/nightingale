@@ -338,3 +338,102 @@ Asked by the coordinator after the singer's owner measured that tune 0.2 leaves 
     ./nightingale sing "stay with me tonight" --who "a man, low" --as m3 --name stay
     models/skin/.venv/bin/python tools/skin.py render sounds/grid/hook-v1-1.wav OUT.wav --voice singers/f1.wav --method seed-big --steps 30 --cfg 0.7 --seed 0      (the bit comparison)
     ./nightingale audition line try-1-revoice-singer "Your line in the drop - woman, as a real singer" hook --line "..."
+
+## 15. Fast tempos (28 Dec, 13:00 to 17:05): the writer thinks in seconds
+
+The fault: at 144 BPM a written line fails the gate as sung for two voices, "spoken, not sung" (25 to 32% of the voice holds a note, limit 40%) and choppy 1.2. The same beats that work at 128 leave too little of the line on long notes.
+
+### What a sung syllable lasts (measures, as measures)
+
+| Where | Tempo | Unstressed | Stressed | Held | Time on notes of 0.43 s or more | The gate's "holds a note" | Drops a second |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| the hook he rated 5 | 128 | 0.234 s | 0.469 | 0.70, 1.17 | 74% | 0.66 | 0.19 to 0.20 |
+| the hook he rated 4, three takes | 140 | 0.214 | 0.429 | 0.64 to 1.07 | 74% | 0.69 to 0.70 | 0.42 to 0.44 |
+| the writer's house lines (not rated) | 130 | 0.231 | 0.46 | 0.69 | 47% | 0.41 to 0.47 | 0.5 to 1.1 |
+| the failing line | 144 | 0.208 | 0.417 | | | 0.25 to 0.32 | 1.2 |
+
+His records, counts only (1238 clips): the middle gap between sung syllables is 0.267 s at 118 to 126 BPM (473 clips), 0.244 at 126 to 134 (583), 0.221 at 134 to 142 (41), 0.232 s at 142 to 152 (50 clips: 2.3 sixteenths, so NOT half time on the middle clip), and 0.336 s above 152 (56 clips: 3.7 sixteenths, half time). Syllables a bar: 5.2, 5.1, 6.2, 4.8, 3.1; syllables a second: 2.70, 2.73, 3.48, 2.95, 2.15. So released vocals between 142 and 152 BPM mostly keep house pace in seconds; half time becomes the rule only above 152. The writer goes to half time earlier because its own lines, sung by this singer, have read as sung only from 0.22 s for the shortest syllable.
+
+### The rule (`tools/steer.py`: `WEAK_S, PICKUP_S, STRONG_S, HELD_S, LONGSHARE, LONG_S, HELDMAX_S = .22, .2, .43, .64, .5, 1., 1.85`)
+
+- `slowof(bpm)`: the setting K is the smallest of 1, 2, 4 for which an 8th of the setting lasts 0.22 s or more: the song's own time up to 136.4 BPM, half time above (140, 144), quarter time above 272.
+- In a slower setting the rhythm is drawn on a grid K times coarser over K times the bars (his sentence: four bars where house takes two), and a draw is refused unless every syllable lasts 0.2 s, every stressed one 0.43 s, the last word 0.64 s, and half of the singing is on notes of 0.43 s or more. Caps, so that half time does not become held drones: 1.0 s for a note inside the line, 1.85 s for the last word (the first version doubled everything: "tonight" was held 3.3 s and the gate warned of flat held notes).
+- K = 1 runs the code and the random draws of this morning's writer exactly.
+- The line says what it did: `tempo  at 144 BPM the line is written in half time, over four bars: ...`, and the statement carries `# in half time`.
+- `--slow 1|2|4` sets it; `--slower` rewrites an existing line one setting slower. A render prints `slower NAME: ...` with the command when a sung line fails "spoken" or "choppy" as sung (no other seed is tried for those two), and `./nightingale sing` does it by itself for the line it wrote, twice at most.
+- `SUNGV`/`SUNG` went from 3 to 4: every sung line made before is sung again at its next render.
+
+### Proof (17:05; one song at a time, load 20 to 65)
+
+House, 130 BPM: 16 lines (four texts, four voices) written by this morning's writer and by this one are identical, statement for statement; again after the evening's changes.
+
+Three lines on the melodic starter (144 BPM, A minor) and the dubstep starter (140 BPM, F minor), each sung once and read by the gate as sung. All written in half time: his sentence over 4 bars with an answer, "stay with me tonight" over 4 bars, "we came to dance all night and we are never going home" over 8. Share of the voice holding a note (limit 0.40) / drops of 6 dB a second (limit 1.2):
+
+| | azure | tiger | triton | apollo |
+| --- | --- | --- | --- | --- |
+| 144, his sentence | 0.61 / 0.81 | 0.65 / 0.56 | 0.63 / 0.65 | 0.67 / 0.47 |
+| 144, "stay with me tonight" | 0.47 / 0.32 | 0.71 / 0.31 | 0.75 / 0.96 | 0.59 / 0.75 |
+| 144, the 14-syllable line | 0.64 / 0.41 | 0.61 / 0.34 | 0.66 / 0.44 | 0.67 / 0.59 |
+| 140, his sentence | 0.62 / 0.49 | 0.66 / 0.54 | 0.69 / 0.53 | 0.66 / 0.46 |
+| 140, "stay with me tonight" | 0.62 / 0.31 | 0.69 / 0.31 | 0.67 / 0.63 | 0.70 / 0.93 |
+| 140, the 14-syllable line | 0.62 / 0.32 | 0.74 / 0.37 | 0.78 / 0.74 | 0.67 / 0.91 |
+
+24 of 24: no proven check fails, no warning from the gate, no clash of notes (`steer.py check` on the eight songs: 0). One warning from the tool itself: triton's "stay with me tonight" at 144 opens its vowels with a spread of 36 ms (limit 35, unproven). Every line was sung once; none needed the slower remedy.
+
+The remedy, on a line forced to fail (`--slow 1` at 144, azure, "hold me close until the morning light"): 25% holds a note, the render prints `slower hook`, the command rewrites it in half time (71% of the singing on long notes), sings it, no `!`. 170.8 s in all under load, 95 s of it singing. The failing first attempt is still rendered once: wasted seconds.
+
+The remedy also acts at house tempo, which I saw by accident at 17:40: "hold me close until the morning light" with azure on the house starter read 32% (39% with another seed) and was rewritten in half time at 130 BPM by the command, where this morning it would have carried a `!` and not played. House lines as written are unchanged; a house line the gate hears as spoken now gets slower. The writer's house lines sit on the limit (0.41 to 0.47 measured in the morning).
+
+`as=` at 144: his sentence, azure as f1, written for f1's range (B3 to G4), draft heard after 5.9 s, re-recorded on try 1 in 33.3 s, gate passes; in the drop -1.7 dB against the band.
+
+Page: group "B. Your line at 144 BPM" (`try-1-revoice-144`), woman on top, man second, not rated. Whether half time sings or drags is his to say: it is 2.0 syllables a second against 2.9 at house.
+
+### `tune=vowel` is the default (13:50)
+
+Every sung line is sung once at `tune=vowel` (`TUNE` in steer.py: the one setting to flip back to `.2`); the search over tuning amounts (up to three more singings) is gone; `near=N` passes through. The two takes at 144 were made with it.
+
+## 16. Which notes are judged (28 Dec, 17:10 to 18:00)
+
+Asked after the gate's owner found that my off-pitch `!` (stressed or held notes beyond 50 cents) fires on every hook take he rated 4 or 5, and that `steer.py check` puts a `!` on 'let' B4 in the hook rated 5. A rule that fails his 5s is wrong.
+
+What the 5s show (full table in [gate.md](gate.md), "By time"): a floor of 0.3 s does not pass them. 'don't' (0.47 s) reads +74 on one 5 and 'go' (0.70 s written) +107 on the other; both readings come from the short path of `arrives` (the calmest 58 ms: the top of an arch; a small shelf a semitone up while the first 0.4 s sits on the note). In no take rated 4 or 5 is a note beyond 50 cents when the run that was read lasted 0.55 s or more (furthest 37).
+
+- Off-pitch `!`: only a note sung through for 0.55 s or more (`judged(read_s, floor=.55)`, `JUDGE_S`). The gate lifts `judged` from steer.py's text, so there is one rule. Shorter notes are counted in a `pitch` line.
+- Key check: a stressed, held or phrase-end note is held to the strict rules only from 0.3 s of written length (`PITCH_S`; `sour(..., sec)`), and a weak note is read against the bass only from that length. The writer (`settle`) keeps the strict rule: 16 house lines identical.
+- One pitch tracking per file: `gate()` keeps `numbers.arrive` beside its answer (NAME.asked.json) and `off()` takes it; steer.py tracks only when the gate did not read the file. The gate on a new four-bar line: 1.6 to 1.8 s, 0.8 to 1.0 of it the tracker; 0.03 s heard before.
+- In tools/ear.py (with the coordinator's yes): the `strong` flag of `arrive()`, its docstring and the three sentences that said "stressed or held", the two keys under which a reading is kept (so readings with the old flag are made again), and the key_notes row: limit "any long note", unproven.
+
+Proof: both hooks rated 5 (as f1, as m1): 0 lines from `steer.py check`, 3 of 11 notes judged, furthest 11 and 4 cents, no `!`. The four lines he called mismatched: 5, 6, 5, 6 lines from `steer.py check`. `ear.py prove` exits 0 (key: 4 of 4, proven, as before; key_notes: 0 of 2 caught, 0 of 10 of his 4s and 5s flagged, unproven); `uncovered` 0 of 64; `check` and `compare` print what they printed before on two files.
+
+What this costs, plainly: the off-pitch check has now caught nothing on any take on this computer. The woman's light-correction takes that read 4 of 8 strong notes off by the old rule (61 to 73 cents on 'shake' and 'left', 0.46 s notes) are 4 of 18 shorter notes in a `pitch` line now, no `!`. The reading on short notes is not trustworthy enough to judge with (same curve, +22 in the performance and -129 in its re-recording on one 'left'), and his 5s say such readings are not what he hears.
+
+The take remade at 17:10 (group A2, woman as f1): from a `tune=vowel` performance, try 1 with the level ride (34% of its time lifted, 12 dB at most), gate passes; by the old rule 1 of 8 strong notes off ('left' -129, the reading above), was 4 of 8.
+
+## 17. The loaded singer, started by the studio (28 Dec, 17:05 to 17:50)
+
+`nightingale`: `singer(voice, start)` and `STARTER`. A render that has a line to sing looks for a loaded singer; when none is up the line is sung by one call and the singer is started behind it (`tools/neural.py serve 30`, detached, one word sung in the line's voice to load it), for the next line. `./nightingale open` starts it when the current song has a sung line (wired, not run: it opens the page in his browser). One only: a lock file taken with `shlock` (`.cache/singer.starting`); five starters at the same moment gave one singer, two renders of two songs at the same moment gave one. Not started under 35% free memory. The timing line says who sang.
+
+Starting it beside the first singing was wrong: the one call took 12.5 s where it takes 4 to 7, both loading at once. It starts after the singing now.
+
+Measured (house starter, a 10 s two-phrase line, load 6 to 27): by one call 3.7 s of singing (6.7 and 6.9 s when two commands sang at the same moment); by the loaded singer 3.3 to 5.3 s; the whole step with chain and gate 7.0 to 9.9 s, the render 1.4 to 1.6 s.
+
+Unchanged songs: rendered with the singer loaded, after stopping it, and after starting it again: no singing, chain, gate or re-recording (the render alone, 1.4 to 4.6 s); `steer.py lines` asked directly answers in 0.5 s and makes nothing. A second line added to a song leaves the first, sung earlier by the loaded singer, untouched ("1 played from what was already sung"). A line is sung again only when its statement or the song's tempo, swing or groove changes; nothing downstream is keyed by who sang it.
+
+### Commands
+
+    ./nightingale sing "my booty shake from the left to the right" --voice azure --name hook            (144 BPM: half time by itself)
+    ./nightingale sing "hold me close until the morning light" --voice azure --slow 1 --name hook       (forced to fail: the remedy)
+    ./nightingale sing "THE WORDS" --name hook --slower
+    ./nightingale sing "my booty shake from the left to the right" --voice azure --as f1 --name hook
+    .venv/bin/python tools/steer.py check build/gate/song/grid_hook.song
+    .venv/bin/python tools/ear.py prove key_notes
+    printf 'quit\n' | nc 127.0.0.1 $(head -1 .cache/singer)                                             (stop the loaded singer)
+
+### Open
+
+- Half time may drag; his records between 142 and 152 BPM keep house pace. Only his rating of group B decides.
+- 0.22 s puts the change at 136.4 BPM: the techno starter (136) is a hair under it.
+- `PICKUP_S` 0.2 is 6% under the shortest syllable in a take he rated.
+- A failing first attempt is rendered before the slower one is written.
+- The off-pitch check is unproven and has caught nothing.
+- From before: the front `!` in dark tracks, the tool and the renderer 1.3 dB apart at 2-8 kHz, the level ride unheard, the chant not bit-identical.

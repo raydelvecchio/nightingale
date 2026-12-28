@@ -269,6 +269,8 @@ def val(k, v):
     return v if k in ("pitch", "body") or (k, v) == ("tune", "vowel") else float(v)
 
 
+# tools/steer.py and tools/ear.py take `arrives` from this file's TEXT (loading the singer to borrow it costs seconds on every render): keep it free-standing, using nothing but numpy as np
+# and its own arguments, and keep `def arrives(` at the start of a line with no decorator.
 def arrives(p, m, hop):
     """Where a note arrives, in semitones from its written pitch m: the one reading of 'is this note on pitch' (research/voice/notes/fast.md has it in words, for a recorded sound too).
     p: the pitch, in note numbers, frame by frame (hop seconds apart) over the note's sung part: the syllable's vowel and the l, m, n, ng, r, w, y straight after it.

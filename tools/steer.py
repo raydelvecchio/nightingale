@@ -431,7 +431,8 @@ def told(t, what="vowels open"):
 
 def arrives(p, m, hop):
     """Where a note arrives, in semitones from its written pitch m (p: its pitch in note numbers, one value each hop seconds). There is one definition, tools/neural.py's `arrives`, and
-    this is it: taken from that file's own text, because loading the whole singer to borrow twelve lines costs seconds on every render."""
+    this is it: taken from that file's own text, because loading the whole singer to borrow twelve lines costs seconds on every render. A constraint on that file, said beside its
+    `arrives` too: the function must stay free-standing (numpy and its own arguments). tools/ear.py takes it the same way, and takes `judged` from this file."""
     if not getattr(arrives, "f", None):
         import ast, numpy as np
         node = next(q for q in ast.parse(open(f"{ROOT}/tools/neural.py").read()).body if isinstance(q, ast.FunctionDef) and q.name == "arrives"); ns = dict(np=np)
