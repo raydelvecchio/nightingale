@@ -1332,7 +1332,7 @@ def study(path=None, quiet=False):
         if J.get("bpm") and len(J.get("syllables") or []) >= 2: R.append(J)
     if not R: raise ValueError(f"{rel(path)} holds no clip with a tempo and syllables")
     beat4 = np.zeros(4); pos = np.zeros(16); ioi = {}; st4 = dict(strong=np.zeros(4), weak=np.zeros(4)); steps = dict(minor=np.zeros(12), major=np.zeros(12)); leaps = {}; cont = dict(fall=0., rise=0., level=0.); rep = dict(same=0., part=0., new=0.)
-    same_notes = [0., 0.]; psyl = []; pbeats = []; secs = 0.; nT = nB = 0; Z = []
+    same_notes = [0., 0.]; psyl = []; pbeats = []; secs = 0.; nT = nB = 0; Z = []; start16 = np.zeros(16); last16 = np.zeros(16); ioi_s = dict(strong={}, weak={}); fill = []; cnt.update(starts=0)
     for J in R:
         S = J["syllables"]; bpm = float(J["bpm"]); sp = 15 / bpm; t0 = float(J.get("first_bar") or 0); w = 1. if J.get("labels_ok") else .5; T_ = J.get("tempo_sure", "high") == "high"; B_ = T_ and J.get("bar_sure", "high") == "high"; nT += T_; nB += B_
         secs += float(S[-1][1]) - float(S[0][0]); words = [re.sub(r"[^a-z']", "", str(x).lower()) for x in (J.get("words") or [])]; k, md = tonic(J["key"]) if J.get("key") else (None, None)
@@ -1347,6 +1347,7 @@ def study(path=None, quiet=False):
         cuts = [0] + [i for i in range(1, len(S)) if float(S[i][0]) - float(S[i - 1][1]) > 60 / bpm] + [len(S)]; prevw = prevn = None
         for a, b in zip(cuts, cuts[1:]):  # phrases: runs of syllables with less than a beat of silence inside
             if b - a < 3: continue
+            if B_: start16[q[a] % 16] += w; last16[q[b - 1] % 16] += w; cnt["starts"] += 1
             m = [S[i][3] for i in range(a, b) if S[i][3]]; wl = [words[wi[i]] for i in range(a, b) if wi[i] is not None and (i == a or wi[i] != wi[i - 1])]; psyl.append(b - a); pbeats.append((float(S[b - 1][1]) - float(S[a][0])) * bpm / 60)
             if len(m) >= 3: cont["fall" if m[-1] - m[0] <= -2 else "rise" if m[-1] - m[0] >= 2 else "level"] += w
             if prevw and wl:
@@ -1359,7 +1360,10 @@ def study(path=None, quiet=False):
             if T_:
                 beat4[q[i] % 4] += w; cnt["grid"] += 1; z += np.exp(2j * np.pi * (p[i] - q[i]))
                 if stress[i]: st4[stress[i]][q[i] % 4] += w
-                if near_: x = min(8, max(1, q[i] - q[i - 1])); ioi[x] = ioi.get(x, 0) + w
+                if near_:
+                    x = min(8, max(1, q[i] - q[i - 1])); ioi[x] = ioi.get(x, 0) + w
+                    if stress[i - 1]: ioi_s[stress[i - 1]][x] = ioi_s[stress[i - 1]].get(x, 0) + w
+            if near_ and float(s[0]) - float(S[i - 1][0]) > .03: fill.append(min(1., (float(S[i - 1][1]) - float(S[i - 1][0])) / (float(s[0]) - float(S[i - 1][0]))))
             if B_: pos[q[i] % 16] += w; cnt["bar"] += 1
             if s[3] and k is not None: steps[md][int(round(s[3] - k)) % 12] += w; cnt["notes"] += 1
             if near_ and s[3] and S[i - 1][3]: cnt["moves"] += 1; x = int(max(-12, min(12, round(s[3] - S[i - 1][3])))); leaps[x] = leaps.get(x, 0) + w
@@ -1373,15 +1377,18 @@ def study(path=None, quiet=False):
              pos=norm(pos) if pos.sum() else None, ioi=share(ioi) if ioi else {"2": 1.}, stress4={k: norm(v) for k, v in st4.items()} if min(v.sum() for v in st4.values()) >= 50 else None,
              steps={m_: norm(v) if v.sum() else [1 / 12] * 12 for m_, v in steps.items()}, leaps=share(leaps) if leaps else {"0": 1.}, contour={k: round(v / max(1e-9, sum(cont.values())), 3) for k, v in cont.items()},
              repeat=dict({k: round(v / max(1e-9, sum(rep.values())), 3) for k, v in rep.items()}, same_notes=round(same_notes[0] / same_notes[1], 3) if same_notes[1] else 0., counted=len(psyl), pairs=cnt["repeats"]),
-             phrase_syllables=float(np.median(psyl)) if psyl else None, phrase_beats=round(float(np.median(pbeats)), 1) if pbeats else None, feel=feel)
+             start16=norm(start16) if cnt["starts"] >= 100 else None, last16=norm(last16) if cnt["starts"] >= 100 else None, ioi_stress={k: share(v) for k, v in ioi_s.items()} if min(sum(v.values()) for v in ioi_s.values()) >= 100 else None,
+             fill=round(float(np.median(fill)), 2) if fill else None, phrase_syllables=float(np.median(psyl)) if psyl else None, phrase_beats=round(float(np.median(pbeats)), 1) if pbeats else None, feel=feel)
     os.makedirs(os.path.dirname(HABITS), exist_ok=True); json.dump(T, open(HABITS, "w")); u = T["used"]; b4 = T["beat4"]; lp = T["leaps"]; g = lambda *ks: sum(lp.get(str(k), 0) for k in ks); top = lambda v: ", ".join(f"+{i} ({v[i]:.0%})" for i in sorted(range(12), key=lambda i: -v[i])[:5])
     said = [f"studied {u['all']} clips, about {T['minutes']:.0f} minutes of singing: counts only, kept in {rel(HABITS)}",
             f"  rests on  tempo sure in {u['tempo']} of {u['all']} clips ({cnt['grid']:,} syllables: everything on the grid uses only those); bar line sure in {u['bar']} ({cnt['bar']:,} syllables: bar positions use only those); notes against the key use all {u['all']} ({cnt['notes']:,} notes, {cnt['moves']:,} moves); labels that passed the aligner's bar: {u['labels_ok']} clips (the others count half)",
             f"  starts    on the beat {b4[0]:.0%}, on the 8th between {b4[2]:.0%}, on the 16ths {b4[1] + b4[3]:.0%}" + (f"; stressed syllables on the beat {T['stress4']['strong'][0]:.0%}, weak ones {T['stress4']['weak'][0]:.0%}" if T["stress4"] else "") + (f"; beats 1 to 4 of the bar take {', '.join(f'{sum(T['pos'][4 * i:4 * i + 4]):.0%}' for i in range(4))}" if T["pos"] else ""),
-            "  spacing   " + ", ".join(f"{k} 16th{'s' * (k != '1')} {v:.0%}" for k, v in sorted(T["ioi"].items(), key=lambda kv: -kv[1])[:5]),
+            "  spacing   " + ", ".join(f"{k} 16th{'s' * (k != '1')} {v:.0%}" for k, v in sorted(T["ioi"].items(), key=lambda kv: -kv[1])[:5]) + (f"; the next syllable comes a 16th after a stressed one {T['ioi_stress']['strong'].get('1', 0):.0%} of the time, after a weak one {T['ioi_stress']['weak'].get('1', 0):.0%}" if T["ioi_stress"] else "")
+            + (f"; a syllable sounds for {T['fill']:.0%} of the space to the next one in the middle case" if T["fill"] else ""),
             f"  moves     same note {g(0):.0%}, a semitone or a tone {g(-2, -1, 1, 2):.0%}, a third {g(-4, -3, 3, 4):.0%}, wider {1 - g(*range(-4, 5)):.0%}",
             f"  notes     semitones above the key note, most used: minor keys {top(T['steps']['minor'])}; major keys {top(T['steps']['major'])}",
-            f"  phrases   {T['phrase_syllables']:.0f} syllables over {T['phrase_beats']} beats in the middle case; they end lower than they start {T['contour']['fall']:.0%}, higher {T['contour']['rise']:.0%}, level {T['contour']['level']:.0%}" if psyl else "  phrases   none long enough to count",
+            (f"  phrases   {T['phrase_syllables']:.0f} syllables over {T['phrase_beats']} beats in the middle case; they end lower than they start {T['contour']['fall']:.0%}, higher {T['contour']['rise']:.0%}, level {T['contour']['level']:.0%}"
+             + (f"; of {cnt['starts']} with a sure bar line, {T['start16'][0]:.0%} start on beat 1, {sum(T['start16'][4::4]):.0%} on beat 2, 3 or 4, {sum(T['start16'][2::4]):.0%} on an 8th between, {sum(T['start16'][1::2]):.0%} on a 16th (by chance 6, 19, 25, 50%)" if T["start16"] else "")) if psyl else "  phrases   none long enough to count",
             f"  repeats   of {T['repeat']['counted']} phrases: the next one has the same words {T['repeat']['same']:.0%}, half or more of them {T['repeat']['part']:.0%}, new words {T['repeat']['new']:.0%}; a repeated line keeps its notes {T['repeat']['same_notes']:.0%} of the time ({cnt['repeats']} repeated lines" + ("" if cnt["repeats"] >= 30 else ": too few to use") + ")",
             (f"  feel      vowels lean {abs(feel['ms']):.0f} ms {'behind' if feel['ms'] > 0 else 'ahead of'} the 16th grid (between {feel['lo']:+.0f} and {feel['hi']:+.0f} ms, 9 times in 10)" + ("" if feel["sure"] else ": not used. Most labels come from an aligner that did not pass its own test, and an aligner that marks vowels a little late or early looks exactly like this" if feel["hi"] - feel["lo"] < 16 and feel["pull"] >= .05 else f": too loose to use (pull {feel['pull']:.2f} where 1 is all on one spot)")) if feel else "  feel      too few clips with a sure tempo"]
     print(said[0] if quiet else "\n".join(said))

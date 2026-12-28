@@ -19,7 +19,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 C = f"{ROOT}/models/corpus"; PY = f"{C}/.venv/bin/python"
 THREADS = os.environ.get("CORPUS_THREADS", "3")
 for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS", "NUMEXPR_NUM_THREADS"): os.environ[k] = THREADS
-if os.path.exists(PY) and os.path.realpath(sys.prefix) != os.path.realpath(f"{C}/.venv") and sys.argv[1:2] != ["mlxhear"]:
+if os.path.exists(PY) and os.path.realpath(sys.prefix) != os.path.realpath(f"{C}/.venv") and sys.argv[1:2] not in (["mlxhear"], ["mlxserve"]):
     os.execv(PY, [PY, os.path.abspath(__file__), *sys.argv[1:]])
 os.environ.setdefault("HF_HUB_OFFLINE", "1"); os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 warnings.filterwarnings("ignore")
@@ -202,6 +202,13 @@ _W = {}
 STT = os.environ.get("CORPUS_STT", "cpu")    # which speech-to-text hears the words: "cpu" (faster-whisper small, on the processor), "mlx" (Whisper large-v3-turbo
 MLXPY = f"{ROOT}/models/mlx/.venv/bin/python"  # through MLX on the graphics chip, in a helper process), "auto" (mlx when its model and environment are there)
 TURBO = f"{C}/whisper-turbo-mlx"
+SOCK = f"{ROOT}/TEMPORARY/corpus/tmp/hear.sock"   # where the one shared helper answers (started by `corpus.py start`): the model is in memory once, not once per job,
+                                                  # and the jobs' requests are served one after another, so speech-to-text never takes more than one turn on the chip
+
+
+def heard_by():
+    """Which speech-to-text heard the last words (written into each clip)."""
+    return _W.get("by", "nothing yet")
 
 
 def _stt():
@@ -260,13 +267,13 @@ def hear(y, lang=None, stt=None, opts=None, raw=False):
     from scipy.signal import resample_poly
     o = {**HEAR, **(opts or {})}; z = resample_poly(np.asarray(y, "f4"), 160, 441).astype("f4"); z = z / (np.abs(z).max() + 1e-9) * .7; p_top = 1.; segs = None
     if (stt or _stt()) == "mlx" and not _W.get("mlx-broken"):
-        try: segs, lang, p_top = _hear_mlx(z, lang, o)
+        try: segs, lang, p_top = _hear_mlx(z, lang, o); _W["by"] = "Whisper large-v3-turbo"
         except Exception as e:
             if stt: raise
             _W["mlx-broken"] = True; print(f"! speech-to-text on the graphics chip failed ({str(e)[:120]}); this job goes on with the processor's", flush=True)
     if segs is None:
         from faster_whisper import WhisperModel
-        name = os.environ.get("CORPUS_WHISPER", "small")
+        name = os.environ.get("CORPUS_WHISPER", "small"); _W["by"] = f"Whisper {name}"
         if name not in _W: _W[name] = WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=int(THREADS))
         if lang is None:
             lang = "en"
@@ -279,40 +286,85 @@ def hear(y, lang=None, stt=None, opts=None, raw=False):
 
 
 def _hear_mlx(z, lang, o):
-    """Through the helper process (Whisper large-v3-turbo on the graphics chip). Returns (segments, language, its probability)."""
-    import subprocess, soundfile as sf
-    w = _W.get("mlx")
-    if w is None or w.poll() is not None:
-        os.makedirs(f"{ROOT}/TEMPORARY/corpus/tmp", exist_ok=True)
-        w = _W["mlx"] = subprocess.Popen([MLXPY, os.path.abspath(__file__), "mlxhear", TURBO], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(f"{ROOT}/TEMPORARY/corpus/tmp/mlx-hear.log", "a"), text=True)
-    f = f"{ROOT}/TEMPORARY/corpus/tmp/hear-{os.getpid()}.wav"; sf.write(f, z, 16000, subtype="FLOAT"); w.stdin.write(json.dumps(dict(file=f, lang=lang, temps=list(o["temps"]), prompt=o["prompt"])) + "\n"); w.stdin.flush()
-    while True:
-        l = w.stdout.readline()
-        if not l: raise RuntimeError("the MLX speech-to-text helper stopped (see TEMPORARY/corpus/tmp/mlx-hear.log)")
-        if l.startswith("@@"): r = json.loads(l[2:]); break
+    """Through the helper (Whisper large-v3-turbo on the graphics chip): the shared one when it is running, else one of this job's own.
+    Returns (segments, language, its probability)."""
+    import subprocess, socket, soundfile as sf
+    os.makedirs(f"{ROOT}/TEMPORARY/corpus/tmp", exist_ok=True)
+    f = f"{ROOT}/TEMPORARY/corpus/tmp/hear-{os.getpid()}.wav"; sf.write(f, z, 16000, subtype="FLOAT"); req = json.dumps(dict(file=f, lang=lang, temps=list(o["temps"]), prompt=o["prompt"])) + "\n"; r = None
+    if os.path.exists(SOCK) and not _W.get("own-helper"):
+        try:
+            c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); c.settimeout(900); c.connect(SOCK)
+            with c, c.makefile("rw") as io: io.write(req); io.flush(); l = io.readline()
+            r = json.loads(l[2:]) if l.startswith("@@") else None
+        except (OSError, ValueError): r = None
+        if r is None: print("! the shared speech-to-text helper did not answer; this job starts one of its own", flush=True); _W["own-helper"] = time.time()
+    if r is None:
+        if _W.get("own-helper") and time.time() - _W["own-helper"] > 600: _W.pop("own-helper")   # look for the shared one again later
+        w = _W.get("mlx")
+        if w is None or w.poll() is not None:
+            w = _W["mlx"] = subprocess.Popen([MLXPY, os.path.abspath(__file__), "mlxhear", TURBO], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(f"{ROOT}/TEMPORARY/corpus/tmp/mlx-hear.log", "a"), text=True)
+        w.stdin.write(req); w.stdin.flush()
+        while True:
+            l = w.stdout.readline()
+            if not l: raise RuntimeError("the MLX speech-to-text helper stopped (see TEMPORARY/corpus/tmp/mlx-hear.log)")
+            if l.startswith("@@"): r = json.loads(l[2:]); break
     try: os.remove(f)
     except OSError: pass
     if r.get("error"): raise RuntimeError(f"MLX speech-to-text: {r['error']}")
     return r["segs"], r["lang"], float(r["p"])
 
 
-def mlx_hear_worker(model):
-    """The helper's side (runs under models/mlx/.venv): Whisper large-v3-turbo through MLX, one line in and one line out per stretch of singing."""
+def _mlx_answer(q, model):
+    """The helper's side of one request (runs under models/mlx/.venv): Whisper large-v3-turbo through MLX."""
     import mlx.core as mx, mlx_whisper, soundfile as sf
     from mlx_whisper.transcribe import ModelHolder
     from mlx_whisper.audio import N_FRAMES, N_SAMPLES, log_mel_spectrogram, pad_or_trim
-    for l in sys.stdin:
-        try:
-            q = json.loads(l); z, _ = sf.read(q["file"], dtype="float32"); lang = q.get("lang"); p = 1.
-            if lang is None:
-                m = ModelHolder.get_model(model, mx.float16); mel = log_mel_spectrogram(z, n_mels=m.dims.n_mels, padding=N_SAMPLES)
-                _, pr = m.detect_language(pad_or_trim(mel, N_FRAMES, axis=-2).astype(mx.float16)); top = max(pr, key=pr.get); lang, p = _pick(top, float(pr[top]), float(pr.get("en", 0.)))
-            t = tuple(q.get("temps") or (0.,)); r = mlx_whisper.transcribe(z, path_or_hf_repo=model, language=lang, temperature=t if len(t) > 1 else t[0], condition_on_previous_text=False, word_timestamps=True, verbose=None, initial_prompt=q.get("prompt"))
-            S = [dict(no_speech=float(s.get("no_speech_prob", 0.)), comp=float(s.get("compression_ratio", 1.)), logp=float(s.get("avg_logprob", 0.)),
-                      words=[(w["word"].strip(), float(w["start"]), float(w["end"]), float(w["probability"])) for w in s.get("words", []) if w["word"].strip()]) for s in r["segments"]]
-            out = dict(segs=S, lang=lang, p=p)
-        except Exception as e: out = dict(error=f"{type(e).__name__}: {e}")
-        sys.stdout.write("@@" + json.dumps(out) + "\n"); sys.stdout.flush()
+    try:
+        z, _ = sf.read(q["file"], dtype="float32"); lang = q.get("lang"); p = 1.
+        if lang is None:
+            m = ModelHolder.get_model(model, mx.float16); mel = log_mel_spectrogram(z, n_mels=m.dims.n_mels, padding=N_SAMPLES)
+            _, pr = m.detect_language(pad_or_trim(mel, N_FRAMES, axis=-2).astype(mx.float16)); top = max(pr, key=pr.get); lang, p = _pick(top, float(pr[top]), float(pr.get("en", 0.)))
+        t = tuple(q.get("temps") or (0.,)); r = mlx_whisper.transcribe(z, path_or_hf_repo=model, language=lang, temperature=t if len(t) > 1 else t[0], condition_on_previous_text=False, word_timestamps=True, verbose=None, initial_prompt=q.get("prompt"))
+        S = [dict(no_speech=float(s.get("no_speech_prob", 0.)), comp=float(s.get("compression_ratio", 1.)), logp=float(s.get("avg_logprob", 0.)),
+                  words=[(w["word"].strip(), float(w["start"]), float(w["end"]), float(w["probability"])) for w in s.get("words", []) if w["word"].strip()]) for s in r["segments"]]
+        return dict(segs=S, lang=lang, p=p)
+    except Exception as e: return dict(error=f"{type(e).__name__}: {e}")
+
+
+def mlx_hear_worker(model):
+    """A helper of one job's own: one line in and one line out per stretch of singing."""
+    for l in sys.stdin: sys.stdout.write("@@" + json.dumps(_mlx_answer(json.loads(l), model)) + "\n"); sys.stdout.flush()
+
+
+def mlx_hear_server(model):
+    """The shared helper: answers every job at SOCK, one request at a time. Ends when the jobs were told to stop (data-record/STOP-corpus) and nobody
+    has asked for a minute, or when nobody has asked for half an hour."""
+    import socket
+    os.makedirs(os.path.dirname(SOCK), exist_ok=True)
+    if os.path.exists(SOCK):
+        try: c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); c.settimeout(2); c.connect(SOCK); c.close(); print("a shared speech-to-text helper is already running", flush=True); return
+        except OSError: os.remove(SOCK)
+    _mlx_answer(dict(file=None), model)   # nothing to read: only brings the packages in before the door opens
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind(SOCK); s.listen(32); s.settimeout(20); last = time.time(); n = 0; busy = 0.
+    print(f"shared speech-to-text helper ready ({os.path.basename(model)})", flush=True)
+    try:
+        while True:
+            try: c, _ = s.accept()
+            except socket.timeout:
+                idle = time.time() - last
+                if (os.path.exists(f"{ROOT}/data-record/STOP-corpus") and idle > 60) or idle > 1800: break
+                continue
+            t = time.time()
+            try:
+                c.settimeout(600)
+                with c, c.makefile("rw") as io: io.write("@@" + json.dumps(_mlx_answer(json.loads(io.readline()), model)) + "\n"); io.flush()
+            except Exception as e: print(f"! a request failed: {type(e).__name__}: {e}", flush=True)
+            last = time.time(); n += 1; busy += last - t
+            if n % 25 == 0: print(f"{n} stretches heard, {busy / n:.1f} s each", flush=True)
+    finally:
+        try: os.remove(SOCK)
+        except OSError: pass
+    print(f"shared speech-to-text helper ended after {n} stretches", flush=True)
 
 
 # ---------------------------------------------------------------- teaching it
@@ -476,6 +528,7 @@ def main():
     if not a: print(__doc__); return
     opt = lambda k, d=None: a[a.index(k) + 1] if k in a and a.index(k) + 1 < len(a) else d
     if a[0] == "mlxhear": mlx_hear_worker(a[1])
+    elif a[0] == "mlxserve": mlx_hear_server(a[1] if len(a) > 1 else TURBO)
     elif a[0] == "train": train(hold=opt("--hold"), steps=int(opt("--steps", 4000)))
     elif a[0] == "test": test(hold=opt("--hold") if "--hold" in a else None)
     elif a[0] == "adopt": adopt()

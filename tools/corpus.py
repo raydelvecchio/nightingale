@@ -1317,6 +1317,56 @@ def regrade(src="library"):
     return n
 
 
+OLD = f"{REC}/corpus-superseded.jsonl"   # clips that were handed to the own model and have since been replaced by a better version under a new name
+
+
+def _retire(c, why):
+    """A clip the own model already has is replaced: its wav and sidecar leave the own model's folder now and its name goes on the list (OLD), so the
+    analysis files the own model made from it can be dropped when no training is reading them (`corpus.py superseded`)."""
+    o = f"{ROOT}/TEMPORARY/own/data/house/{c['exported']}/{c['id']}"
+    for e in (".wav", ".json"):
+        try: os.remove(o + e)
+        except OSError: pass
+    with open(OLD, "a") as f: f.write(json.dumps(dict(clip=c["id"], singer=c["exported"], when=time.strftime("%Y-%m-%d %H:%M"), why=why)) + "\n")
+
+
+def superseded(delete=False):
+    """corpus.py superseded [--delete]: the own model's analysis files of clips that have been replaced (the clip itself is already gone from its
+    folder). They are the own model's files: listed here, deleted only with --delete, and only when no training is reading them."""
+    F = []; D = f"{ROOT}/TEMPORARY/own/data"
+    try: L = [json.loads(l) for l in open(OLD) if l.strip()]
+    except FileNotFoundError: L = []
+    for q in L:
+        for top in ("feat", "featx", "featw"):
+            F += glob.glob(f"{D}/{top}/{q['singer']}/{q['clip']}.*") + glob.glob(f"{D}/{top}/{q['singer']}~*/{q['clip']}*")
+    log(f"{len(L)} clips have been replaced since they were handed over; {len(F)} analysis files of theirs are still under TEMPORARY/own/data/feat*" + (" (none: nothing to do)" if not F else ""))
+    if F and not delete: log("  to drop them (with the own model's training stopped: a running training reads its clips from disk): python3 tools/corpus.py superseded --delete")
+    if F and delete:
+        import subprocess as sp
+        if sp.run(["pgrep", "-f", "own.py train"], capture_output=True).stdout.strip(): log("! a training of the own model is running: nothing deleted"); return len(F)
+        for f in F: os.remove(f)
+        log(f"  {len(F)} files deleted")
+    return len(F)
+
+
+def again(src="library"):
+    """The listening changed (better words, a new rule): every stretch already listened to is put back in the listeners' queue, to be listened to
+    again from the voice saved on disk. Nothing is separated twice; the old clips of a stretch are replaced when its turn comes, and the copies the
+    own model already has are replaced at the next hand-over. Run it with the jobs stopped."""
+    name = "library" if src == "library" else "corpus-web"; R = records(name); n = 0; miss = 0; fix = []
+    for r in R.values():
+        done = set(r.get("regions_done") or [])
+        if not done or str(r.get("status")).startswith(("skip", "failed")): continue
+        d = f"{H}/{src}/{r['key']}"
+        have = {ri for ri in done if r.get("kind") != "track" or glob.glob(f"{d}/voice-{ri:03d}-*.flac")}
+        if r.get("kind") != "track" and not os.path.exists(r.get("path", "")): have = set()
+        if have != done: miss += 1; continue   # a stretch whose voice is no longer on disk stays as it is
+        r["clip_n"] = max(r.get("clip_n", 0), 1 + max([int(os.path.basename(j)[1:4]) for j in glob.glob(f"{d}/c[0-9]*.json")] or [-1]))
+        r["stems"] = sorted(set(r.get("stems", [])) | have); r["regions_done"] = []; r["status"] = "ranked"; r["rejected"] = {}; r["sung_done"] = 0; r["kept"] = dict(dry=0, wet=0, repeats=0); r["again"] = time.strftime("%Y-%m-%d %H:%M"); fix.append(r); n += 1
+    records_save(name, {}, only=fix)
+    log(f"{n} {src} files will be listened to again from the voices on disk" + (f"; {miss} stay as they are (their voice is no longer on disk)" if miss else "")); return n
+
+
 def _in_hand(src):
     """Tracks a job is working on right now: their staged clips are left alone by everyone else."""
     out = set()
@@ -1403,10 +1453,12 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
         rec["stems"] = sorted(pend | {ri for ri, _ in todo}); rec["chain"] = chain_name if kind == "track" else "acapella"; rec["compute_s"] = round(rec.get("compute_s", 0) + time.time() - t0); rec["separate_s"] = round(rec.get("separate_s", 0) + t_sep)
         rec["took_a"] = {**TT, "separation": round(t_sep, 1)}; return None
     if kind == "track" and ENGINE != "mlx": release()   # the listening that follows needs the memory; the MLX helper keeps its model, it sits outside this process
-    for j in glob.glob(f"{d}/c[0-9]*.json"):  # a stretch that is listened to again (a job was stopped half way, a record was lost) replaces its old clips: never two copies
-        if (jload(j) or {}).get("region") in {ri for ri, _ in todo}:
+    n = max(rec.get("clip_n", 0), 1 + max([int(os.path.basename(j)[1:4]) for j in glob.glob(f"{d}/c[0-9]*.json")] or [-1]))   # a clip's name is never used twice: the own model keeps its analysis by name
+    for j in glob.glob(f"{d}/c[0-9]*.json"):  # a stretch that is listened to again (better words, a job stopped half way) replaces its old clips: never two copies
+        cj = jload(j) or {}
+        if cj.get("region") in {ri for ri, _ in todo}:
+            if cj.get("exported"): _retire(cj, "its stretch was listened to again")
             for f in glob.glob(j[:-5] + ".*"): os.remove(f)
-    n = 1 + max([int(os.path.basename(j)[1:4]) for j in glob.glob(f"{d}/c[0-9]*.json")] or [-1])
     for ri, reg in todo:
         a, b = reg[0], reg[1]; seg = x[int(a * SR):int(b * SR)]; sung += b - a; done_r.add(ri)
         if kind == "track": stem = read(stemf(ri))[:len(seg)]; rest = seg - stem
@@ -1428,7 +1480,7 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
                 if len(on) and on[-1] + int(.15 * SR) < len(y): y = y[:on[-1] + int(.15 * SR)]
             fc = f0[int(ca * FPS):int(ca * FPS) + int(len(y) / SR * FPS) + 1]; m = L.measure(ca, ca + len(y) / SR); wp = float(np.mean([q[3] for q in cw]))
             tier, why = grade(m, False, wp, lang, pr); cid = f"{key}-{n:03d}"; n += 1; used += cb - ca
-            c = dict(id=cid, src=src, origin=origin, track=key, region=ri, echo_on=ECHO_ON, words_by="speech-to-text" + (f", put right from the uploader's lyrics ({ly_ok:.0%} of the words heard confirmed, {ly_n} changed)" if ly and ly_ok >= .4 else ""), at=round(a + ca, 3), seconds=round(len(y) / SR, 3), tier=tier, why=why, chain=chain_name if kind == "track" else "acapella", engine=ENGINE if kind == "track" else None, checks=m, prod=pr,
+            c = dict(id=cid, src=src, origin=origin, track=key, region=ri, echo_on=ECHO_ON, words_by=align.heard_by() + (f", put right from the uploader's lyrics ({ly_ok:.0%} of the words heard confirmed, {ly_n} changed)" if ly and ly_ok >= .4 else ""), at=round(a + ca, 3), seconds=round(len(y) / SR, 3), tier=tier, why=why, chain=chain_name if kind == "track" else "acapella", engine=ENGINE if kind == "track" else None, checks=m, prod=pr,
                      text=" ".join(q[0] for q in cw), heard=cw, words_sure=round(wp, 3), lang=lang, lang_sure=round(lp_, 2), tuning_cents=round(tune * 100), f0=[int(round(q)) for q in fc], labels="none", made=time.strftime("%Y-%m-%d %H:%M"))
             y = y.copy(); k = int(.008 * SR); y[:k] *= np.linspace(0, 1, k); y[-k:] *= np.linspace(1, 0, k); save(f"{d}/c{n - 1:03d}.wav", y)  # kept whatever the tier, so the bars can be moved without separating again
             c["room"], c["sung"] = room_of(c, y, sm[int(ca * SR):int(ca * SR) + len(y)])
@@ -1468,7 +1520,7 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
                rejected={k: round(rec.get("rejected", {}).get(k, 0) + v, 1) for k, v in {**{k: 0 for k in rec.get("rejected", {})}, **rej}.items()},
                leak_median=(lambda v: round(float(np.median(v)), 1) if v else None)([c["checks"]["leak"] for c in allc if c["tier"] and "leak" in c["checks"]]),
                bpm=ctx.get("bpm"), steady=ctx.get("steady"), compute_s=round(rec.get("compute_s", 0) + time.time() - t0), separate_s=round(rec.get("separate_s", 0) + t_sep), engine=ENGINE if kind == "track" else None,
-               took={**TT, "separation": round(t_sep, 1)})
+               took={**TT, "separation": round(t_sep, 1)}, clip_n=n)
     rec.update(out); rec["stems"] = sorted(set(rec.get("stems", [])) - done_r); rec["at"] = round(time.time()); return out
 
 
@@ -1901,6 +1953,13 @@ def start(n=2):
     background with its own log in data-record/. Jobs that are already running are left alone."""
     env = dict(os.environ, CORPUS_ENGINE=os.environ.get("CORPUS_ENGINE", "mlx"), CORPUS_DEVICE=os.environ.get("CORPUS_DEVICE", "mps")); me = os.path.abspath(__file__)
     if os.path.exists(STOP): os.remove(STOP)
+    import align
+    env.setdefault("CORPUS_STT", "mlx")   # words by Whisper large-v3-turbo on the graphics chip (measured against small on 12-28, see notes/data.md); CORPUS_STT=cpu goes back
+    if env["CORPUS_STT"] == "mlx" and os.path.exists(f"{align.TURBO}/weights.safetensors") and os.path.exists(align.MLXPY):
+        subprocess.Popen([align.MLXPY, os.path.abspath(align.__file__), "mlxserve", align.TURBO], stdout=open(f"{REC}/corpus-hear.out", "a"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True, env=dict(env, HF_HUB_OFFLINE="1"), cwd=ROOT)
+        t = time.time()
+        while not os.path.exists(align.SOCK) and time.time() - t < 90: time.sleep(1)
+        log("the shared speech-to-text helper is up (log data-record/corpus-hear.out)" if os.path.exists(align.SOCK) else "! the shared speech-to-text helper did not come up in 90 s (data-record/corpus-hear.out): each listener will start its own")
     for lock, args, out in [("corpus.lock", ["run"], "corpus.out"), ("corpus-rank.lock", ["run", "--rank"], "corpus-rank.out")] + [(f"corpus-listen-{i}.lock", ["run", "--listen", str(i)], f"corpus-listen-{i}.out") for i in range(1, int(n) + 1)]:
         if _alive(lock): log(f"already running: {' '.join(args)}"); continue
         subprocess.Popen([sys.executable, me, *args], stdout=open(f"{REC}/{out}", "a"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True, env=env, cwd=ROOT); log(f"started: corpus.py {' '.join(args)} (log data-record/{out})"); time.sleep(1.5)
@@ -1967,6 +2026,8 @@ def main():
     elif a[0] == "check": check_file(a[1], a[a.index("--mix") + 1] if "--mix" in a else None)
     elif a[0] == "scan": scan()
     elif a[0] == "handover": _hand_over(a[1] if len(a) > 1 else "library", 0, "by hand, everything staged so far")
+    elif a[0] == "again": again(a[1] if len(a) > 1 else "library")
+    elif a[0] == "superseded": superseded("--delete" in a)
     elif a[0] == "start": start(a[1] if len(a) > 1 else 2)
     elif a[0] == "stop": stop()
     elif a[0] == "room": room_fill(next((q for q in a[1:] if not q.startswith("--")), "library"), "--again" in a)
