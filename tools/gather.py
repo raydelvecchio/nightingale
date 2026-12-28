@@ -5,6 +5,7 @@
     python3 tools/gather.py all               every source in priority order (the one background job)
     python3 tools/gather.py ccmixter          one source; safe to run again, skips what the record holds
     python3 tools/gather.py queue             rewrite data-record/queue.jsonl (order for the data agent)
+    python3 tools/gather.py voices            table of voices by sex, language and accent (counts and hours)
     python3 tools/gather.py plan              the order `all` uses
     python3 tools/gather.py setup             make models/gather/.venv (only SoundCloud needs it)
 
@@ -688,7 +689,13 @@ CC_API = 'http://ccmixter.org/api/query'
 CC_FIRST = ['house', 'deep_house', 'dance', 'techno', 'trance', 'club', 'edm', 'electro', 'disco', 'garage',
             'bpm_120_125', 'bpm_125_130', 'electronic', 'electronica', 'pop', 'soul', 'rnb', 'melody']
 CC_LAST = ['rap', 'hip_hop']
-CC_LANG = {'english': 'en', 'french': 'fr', 'francais': 'fr', 'spanish': 'es', 'espanol': 'es', 'german': 'de',
+# Tags that point to a way of singing the person asked for. A tag is a hint, not a statement of the singer's
+# accent: the record keeps `accent` as the source states it and puts the tag in `accent_hint`.
+CC_ACCENT = {'spanish': 'sung in Spanish', 'espanol': 'sung in Spanish', 'latin': 'Latin style', 'reggaeton': 'Latin style',
+             'flamenco': 'Latin style', 'dancehall': 'Caribbean style', 'ragga': 'Caribbean style', 'reggae': 'Caribbean style',
+             'jamaican': 'Caribbean style', 'caribbean': 'Caribbean style', 'grime': 'UK style', 'garage': 'UK style',
+             'british': 'British'}
+CC_LANG = {'english': 'en', 'ingles': 'en', 'french': 'fr', 'francais': 'fr', 'spanish': 'es', 'espanol': 'es', 'german': 'de',
            'deutsch': 'de', 'italian': 'it', 'italiano': 'it', 'portuguese': 'pt', 'japanese': 'ja',
            'russian': 'ru', 'chinese': 'zh', 'korean': 'ko', 'dutch': 'nl', 'swedish': 'sv', 'polish': 'pl',
            'greek': 'el', 'turkish': 'tr', 'arabic': 'ar', 'hindi': 'hi', 'hebrew': 'he', 'latin': 'la'}
@@ -721,6 +728,9 @@ def cc_order():
     every = cc_ids('acappella')
     spoken = set(cc_ids('acappella+spoken_word'))
     rank = {}
+    for tag in CC_ACCENT:
+        for u in cc_ids('acappella+' + tag):
+            rank.setdefault(u, -1)
     for i, tag in enumerate(CC_FIRST):
         for u in cc_ids('acappella+' + tag):
             rank.setdefault(u, i)
@@ -731,11 +741,12 @@ def cc_order():
     sung = [u for u in every if u not in spoken]
 
     def key(u):
-        if u in last and rank.get(u, 99) > 12:
+        if u in last and not -1 < rank.get(u, 99) <= 12 and rank.get(u) != -1:
             return (200, pos[u])
         return (rank.get(u, 100), pos[u])
     sung.sort(key=key)
     return sung, {'all': len(every), 'spoken_word': len(spoken), 'sung': len(sung),
+                  'accent_tags': sum(1 for u in sung if rank.get(u) == -1),
                   'first_tiers': sum(1 for u in sung if u in rank), 'rap_last': sum(1 for u in sung if key(u)[0] == 200)}
 
 
@@ -787,6 +798,7 @@ def cc_meta(up):
     key = re.sub(r'\s+', ' ', m.group(1)).strip() if m else None
     langs = sorted({CC_LANG[t] for t in tags if t in CC_LANG})
     sex = [s for s, t in (('female', 'female_vocals'), ('male', 'male_vocals')) if t in tags]
+    hints = sorted({CC_ACCENT[t] for t in tags if t in CC_ACCENT})
     lines = [l for l in notes.split('\n') if l.strip()]
     lyrics = 'likely' if (re.search(r'lyric|verse|chorus|refrain', notes, re.I) or
                           (len(lines) >= 8 and sum(len(l) for l in lines) / len(lines) < 60)) else 'no'
@@ -797,6 +809,7 @@ def cc_meta(up):
         'licence': up.get('license_name') or 'not stated', 'licence_url': up.get('license_url'),
         'tags': tags, 'bpm': bpm, 'bpm_from': bpm_from, 'bpm_range': bpm_range, 'key': key,
         'language': '+'.join(langs) if langs else None, 'sex': '+'.join(sex) if sex else None,
+        'accent': 'not stated', 'accent_hint': '; '.join(hints) + ' (from the tags)' if hints else None,
         'notes': notes or None, 'lyrics_in_notes': lyrics if notes else 'no',
         'uploaded': up.get('upload_date_format'), 'upload_id': up.get('upload_id'),
     }
@@ -882,7 +895,7 @@ def cc_pick(up, big=False):
 def cc_tasks(args):
     order, counts = cc_order()
     log('ccmixter: %(all)d acapella uploads, %(spoken_word)d spoken word left out, %(sung)d sung; '
-        '%(first_tiers)d in the house/dance/electronic/120-130 BPM tiers, %(rap_last)d rap last' % counts)
+        '%(accent_tags)d with a language or regional style tag go first, %(first_tiers)d in the first tiers in all, %(rap_last)d rap last' % counts)
     PROG.set(candidates=counts)
     details = CcDetails()
     base = os.path.join(TEMP, 'ccmixter')
@@ -979,6 +992,11 @@ def src_ccmixter(args):
 JAM_TABLES = ['https://cdn.jsdelivr.net/gh/MTG/mtg-jamendo-dataset@master/data/', 'https://raw.githubusercontent.com/MTG/mtg-jamendo-dataset/master/data/']
 JAM_FILE = 'https://prod-1.storage.jamendo.com/download/track/%d/mp32/'     # what the site's download button gives: MP3, 192 kbit/s
 JAM_HOUSE = ['house', 'deephouse', 'techhouse', 'electrohouse', 'club', 'edm', 'eurodance', 'disco', 'dance', 'trance']
+JAM_ACCENT = {'latin': 'Latin style', 'reggaeton': 'Latin style', 'salsa': 'Latin style', 'flamenco': 'Latin style',
+              'bossanova': 'Latin style', 'tango': 'Latin style', 'dancehall': 'Caribbean style', 'ragga': 'Caribbean style',
+              'reggae': 'Caribbean style', 'ska': 'Caribbean style', 'dub': 'Caribbean style', 'african': 'African style',
+              'garage': 'UK style', 'grime': 'UK style'}
+JAM_SUNG = ('reggaeton', 'dancehall', 'ragga')      # styles that are nearly always sung, taken even without a voice tag
 JAM_NEAR = ['electropop', 'synthpop', 'pop', 'rnb', 'soul', 'funk', 'electronic', 'triphop', 'lounge', 'chillout',
             'downtempo', 'easylistening', 'popfolk', 'poprock', 'indie', 'alternative', 'jazz', 'reggae', 'latin']
 
@@ -1018,7 +1036,12 @@ def jam_order():
         fam = min([JAM_HOUSE.index(g) for g in genres if g in JAM_HOUSE] or [99])
         near = min([JAM_NEAR.index(g) for g in genres if g in JAM_NEAR] or [99])
         voice = 'voice' in inst
-        if voice and fam < 99:
+        hints = sorted({JAM_ACCENT[g] for g in genres if g in JAM_ACCENT})
+        if voice and hints:
+            tier = -2
+        elif not inst and any(g in JAM_SUNG for g in genres):
+            tier = -1
+        elif voice and fam < 99:
             tier = 0
         elif voice and near < 99:
             tier = 1
@@ -1037,6 +1060,7 @@ def jam_order():
             'id': int(p[0].split('_')[1]), 'seconds_listed': float(p[4]), 'tags': genres + inst + moods,
             'title': m[3], 'artist': m[4], 'album': m[5], 'released': m[6], 'page_url': m[7],
             'has_voice': 'likely' if voice else 'unknown', 'tier': tier,
+            'accent_hint': '; '.join(hints) + ' (from the tags)' if hints else None,
             'voice_note': ('tagged with a voice' if voice else 'no instrument tags' if not inst else 'instrument tags without a voice')}))
     rows.sort(key=lambda x: x[0])
     return [r for _, r in rows]
@@ -1049,9 +1073,10 @@ def jam_tasks(args):
         t = tiers.setdefault(r['tier'], [0, 0.0])
         t[0] += 1
         t[1] += r['seconds_listed']
-    names = ['house family with a voice tag', 'nearby styles with a voice tag', 'other styles with a voice tag',
+    names = ['regional styles with a voice tag', 'reggaeton, dancehall, ragga without instrument tags',
+             'house family with a voice tag', 'nearby styles with a voice tag', 'other styles with a voice tag',
              'house, voice unknown', 'dance, club, disco, trance, voice unknown', 'house family, tagged without a voice']
-    counts = {names[k]: '%d tracks, %.0f hours' % (v[0], v[1] / 3600) for k, v in sorted(tiers.items())}
+    counts = {names[k + 2]: '%d tracks, %.0f hours' % (v[0], v[1] / 3600) for k, v in sorted(tiers.items())}
     log('jamendo:', json.dumps(counts))
     PROG.set(candidates=counts)
     for r in rows:
@@ -1070,6 +1095,7 @@ def jam_fetch(r, url, dest):
     rec = {'key': url, 'file_url': url, 'page_url': r['page_url'] or 'https://www.jamendo.com/track/%d' % r['id'],
            'title': r['title'], 'artist': r['artist'], 'album': r['album'], 'released': r['released'],
            'tags': r['tags'], 'bpm': None, 'key_of_song': None, 'language': None, 'sex': None, 'notes': None,
+           'accent': 'not stated', 'accent_hint': r.get('accent_hint'),
            'has_voice': r['has_voice'], 'voice_note': r['voice_note'], 'kind': 'track', 'role': 'mix',
            'group': 'jamendo:%d' % r['id'], 'tier': r['tier'], 'listing': 'MTG-Jamendo raw_30s.tsv'}
     finish_file(dest, rec)
@@ -1529,7 +1555,9 @@ def build_queue():
             voice_rank = {'yes': 0, 'likely': 1, 'unknown': 2}.get(r.get('has_voice'), 2)
             sure_rank = {'stated': 0, 'named': 1}.get(r.get('voice_only'), 2) if r['kind'] == 'acapella' else 0
             rap = 1 if any(t in ('rap', 'hip_hop') for t in (r.get('tags') or [])) else 0
-            rows.append(((kind_rank, voice_rank if kind_rank == 2 else 0, rap, r.get('tier', 9) if kind_rank == 2 else 0,
+            wide = 0 if (r.get('accent_hint') or r.get('accent', 'not stated') != 'not stated' or r.get('sex') == 'male'
+                         or r.get('language') not in (None, 'not stated', 'en')) else 1
+            rows.append(((kind_rank, wide, voice_rank if kind_rank == 2 else 0, rap, r.get('tier', 9) if kind_rank == 2 else 0,
                           style_rank(r), sure_rank), r))
     rows.sort(key=lambda x: x[0])
     tmp = os.path.join(REC, 'queue.jsonl.tmp')
@@ -1539,7 +1567,9 @@ def build_queue():
                 'n': i + 1, 'path': r['path'], 'kind': r['kind'], 'role': r.get('role'), 'source': r.get('source'),
                 'group': r.get('group'), 'has_voice': r.get('has_voice'), 'voice_only': r.get('voice_only'),
                 'has_mix': r.get('has_mix', False), 'seconds': r.get('seconds'), 'bpm': r.get('bpm'), 'key': r.get('key'),
-                'language': r.get('language'), 'sex': r.get('sex'), 'lyrics_in_notes': r.get('lyrics_in_notes'),
+                'language': r.get('language') or 'not stated', 'sex': r.get('sex') or 'not stated',
+                'accent': r.get('accent') or 'not stated', 'accent_hint': r.get('accent_hint'),
+                'lyrics_in_notes': r.get('lyrics_in_notes'),
                 'style_rank': style_rank(r), 'sha1': r.get('sha1'), 'on_disk': os.path.exists(os.path.join(ROOT, r['path'])),
             }, ensure_ascii=False) + '\n')
     os.replace(tmp, os.path.join(REC, 'queue.jsonl'))
@@ -1615,6 +1645,44 @@ def status():
                 (p.get('bytes_this_run') or 0) / 1e9, p.get('MB_per_s'), len(p.get('doing') or []), p.get('note') or ''))
         except (OSError, ValueError):
             pass
+
+
+def voices():
+    """Voices by sex, language and accent: how many singers or speakers and how many hours. Voice-only
+    files only (full tracks are not counted: nobody knows yet who sings on them). Counts, no names."""
+    table = {}
+
+    def add(where, sex, lang, accent, who, secs):
+        k = (where, sex or 'not stated', lang or 'not stated', accent or 'not stated')
+        t = table.setdefault(k, [set(), 0.0])
+        t[0].add(who)
+        t[1] += secs or 0
+
+    for r in read_jsonl(os.path.join(REC, 'gtsinger.jsonl')):         # the model agent's record, read only
+        singer = r.get('singer') or ''
+        kind = singer.split('-')[1] if singer.count('-') else ''
+        sex = 'female' if kind in ('Soprano', 'Alto') else 'male' if kind in ('Tenor', 'Bass') else None
+        try:
+            secs = float(r.get('seconds') or 0)
+        except (TypeError, ValueError):
+            secs = 0
+        add('GTSinger, fetched by the model', sex, singer.split('-')[0].lower(), None, singer, secs)
+    seen = set()
+    for name in MINE:
+        for r in read_jsonl(os.path.join(REC, name + '.jsonl')):
+            if r.get('key') in seen or not r.get('path') or r.get('role') != 'voice':
+                continue
+            seen.add(r.get('key'))
+            who = r.get('singer') or r.get('speaker') or r.get('uploader') or r.get('artist') or r.get('group')
+            accent = r.get('accent') if r.get('accent', 'not stated') != 'not stated' else (
+                'hint: ' + r['accent_hint'].replace(' (from the tags)', '') if r.get('accent_hint') else None)
+            add({'gtsinger-more': 'GTSinger, fetched here', 'sets': 'NUS-48E', 'packs': 'sample packs',
+                 'stems': 'MUSDB18-HQ voices'}.get(name, name), r.get('sex'), r.get('language'), accent, who, r.get('seconds'))
+    print('| Where | Sex | Language | Accent | Singers or speakers | Hours |')
+    print('| --- | --- | --- | --- | --- | --- |')
+    for k in sorted(table, key=lambda k: (k[0], k[2], k[1], k[3])):
+        people, secs = table[k]
+        print('| %s | %s | %s | %s | %d | %.1f |' % (k[0], k[1], k[2], k[3], len(people), secs / 3600))
 
 
 # ---------------------------------------------------------------- main
@@ -1695,6 +1763,8 @@ def main():
         return status()
     if args.what == 'plan':
         return print(json.dumps(LANES))
+    if args.what == 'voices':
+        return voices()
     if args.what == 'queue':
         return print('queue.jsonl:', build_queue(), 'files')
     if args.what == 'setup':

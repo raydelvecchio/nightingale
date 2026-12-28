@@ -148,6 +148,7 @@ def alter(y, f0, P):
     reg    semitones the sung pitch moves (the whole line is transposed: a higher or lower voice)
     lo, hi semitones the low formants (under 800 Hz) and the high ones (over 2.5 kHz) move: a longer or shorter throat, shaped differently
     form   both at once (lo = hi)            tilt   dB per octave darker (-) or brighter (+)      pres   dB of ring around 3 kHz
+    nasal  dB of dip near 1 kHz with half as much added near 280 Hz (a voice that sits in the nose)
     breath 0..1 of air added to the tone     vib    vibrato depth scale
     The line is first analysed at the new register (every harmonic lands where the moved pitch puts it), then only the smooth outline of the spectrum
     (the throat) is slid to where lo and hi ask, so harmonics and pitch always agree; the vocoder sings the result on the moved pitch. Words, timing and
@@ -167,7 +168,8 @@ def alter(y, f0, P):
         g = np.linspace(0, SR / 2, 4096); st = dl + (dh - dl) * np.clip(np.log2(np.maximum(g, 1) / 800) / np.log2(2500 / 800), 0, 1); src = np.clip(np.interp(fb, g * 2 ** (st / 12), g) / (SR / NFFT), 0, S.shape[0] - 1)
         i0 = np.clip(src.astype(int), 0, S.shape[0] - 2); t = (src - i0)[:, None]; S = S * np.exp(np.clip(E[i0] * (1 - t) + E[i0 + 1] * t - E, -3, 3))
     fr = librosa.mel_frequencies(n_mels=NMEL, fmin=FMIN, fmax=FMAX); mel = np.log(np.clip(_mb @ S, 1e-5, None)).T
-    mel = mel + (P.get("tilt", 0.) * np.log2(np.clip(fr, 150, 9000) / 1000) + P.get("pres", 0.) * np.exp(-.5 * (np.log2(fr / 3000) / .5) ** 2))[None] * math.log(10) / 20; n = len(mel); f0 = np.asarray(f0[:n], "f4")
+    mel = mel + (P.get("tilt", 0.) * np.log2(np.clip(fr, 150, 9000) / 1000) + P.get("pres", 0.) * np.exp(-.5 * (np.log2(fr / 3000) / .5) ** 2)
+                 - P.get("nasal", 0.) * (np.exp(-.5 * (np.log2(fr / 1000) / .35) ** 2) - .5 * np.exp(-.5 * (np.log2(fr / 280) / .4) ** 2)))[None] * math.log(10) / 20; n = len(mel); f0 = np.asarray(f0[:n], "f4")
     v = f0 > 0; st = 12 * np.log2(interp_f0(f0)); sm = box(st, 21); f2 = np.where(v, 2 ** ((sm + P.get("vib", 1.) * (st - sm) + P.get("reg", 0.)) / 12), 0).astype("f4")
     x = vocode(np.maximum(mel, math.log(1e-5)).astype("f4"), f2)[:len(y)]; return x * (np.sqrt(np.mean(y ** 2)) / (np.sqrt(np.mean(x ** 2)) + 1e-9)), f2
 
@@ -1596,6 +1598,61 @@ def people_check(wav, dl=False, singer=None):
         sf.write(f"{out}/own model - invented people round 2 - {i + 2} (altered recording).wav", np.stack([x, x], 1), SR, subtype="PCM_24")
 
 
+def note_name(m): return "C C# D D# E F F# G G# A A# B".split()[int(round(m)) % 12] + str(int(round(m)) // 12 - 1)
+
+
+def cross(sex, card, r):
+    """A whole change of sex, as its own recipe (round 2 showed that a woman moved part of the way down is heard as artificial): the notes go where the
+    other sex sings (the singer's median lands on D3 to A3 for a man, D#4 to A4 for a woman), the formants move 2.5 to 3.5 semitones the same way (high
+    ones a little further, as male and female throats differ), a man gets a darker tilt, more ring, no added air and a narrower vibrato; a woman the reverse."""
+    u = r.uniform; med = 69 + 12 * math.log2(card["median_hz"] / 440); to = "man" if sex == "woman" else "woman"; d = -1. if to == "man" else 1.
+    reg = float(u(49., 56.) if to == "man" else u(63., 69.)) - med; reg = float(np.clip(reg, SPAN[to][0] - card["range"][0], SPAN[to][1] - card["range"][1]))
+    return dict(reg=reg, lo=float(d * u(2.5, 3.2)), hi=float(d * u(2.8, 3.5)), tilt=float(d * u(.3, 1.)), pres=float(-d * u(0., 2.)), breath=float(u(.1, .3)) if d > 0 else 0., vib=float(u(.7, .9) if d < 0 else u(1.05, 1.25)))
+
+
+def far(sex, down, r):
+    """A person of the same sex as different from the source as the quality rule allows: the register 2.5 to 3 semitones away, the formants following as
+    far as the rule lets them, and what else tells real voices apart drawn widely: brightness, ring, nasality, air, vibrato depth."""
+    u = r.uniform; d = -1. if down else 1.; wide = (d < 0) == (sex == "woman")
+    return dict(reg=float(d * u(2.5, 3.)), lo=float(d * (u(1.3, 1.8) if wide else u(.6, 1.))), hi=float(d * (u(1.5, 2.) if wide else u(.5, .8))), tilt=float(r.choice([-1, 1]) * u(.4, .8)), pres=float(r.choice([-1, 1]) * u(1.5, 3.5)),
+                nasal=float(r.choice([0., u(3., 6.)])), breath=float(r.choice([0., u(.15, .35)])), vib=float(r.choice([u(.7, .85), u(1.15, 1.3)])))
+
+
+def round3(dl=False, tries=5):
+    """Six files for the listener: the real tenor line; two invented men from him (lower, higher); a man made from a woman; a woman made from the tenor; a
+    woman made from a woman, as different as the rule allows. Each altered one is the best of `tries` draws by measurement, and every number is printed:
+    words kept, pitch, similarity to the source singer's other recordings, and to the average voices of the real men and the real women."""
+    out = os.path.expanduser("~/Downloads") if dl else f"{OWN}/renders"; os.makedirs(out, exist_ok=True); E = {}
+    for d in glob.glob(f"{FEAT}/*") + glob.glob(f"{FEATX}/*"):
+        fs = sorted(glob.glob(f"{d}/*.emb.npy"))[::5]
+        if "~" not in d and not os.path.basename(d).startswith("T-") and len(fs) > 30: E[os.path.basename(d)] = np.stack([np.load(f) for f in fs])
+    mean = {k: v.mean(0) / np.linalg.norm(v.mean(0)) for k, v in E.items()}; men = [k for k in E if sexof(k) == "man"]; women = [k for k in E if sexof(k) == "woman"]
+    to = lambda e, who: float(np.mean([mean[k] @ e for k in who])); J = {}
+    for j in jobs():
+        if j[2] in ("EN-Tenor-1", "EN-Alto-2") and os.path.exists(j[1]) and "Control" in j[0] and 7 < sf.info(j[0]).duration < 11: J.setdefault(j[2], []).append(j)
+    line = {k: v[len(v) // 3] for k, v in J.items()}; r = np.random.default_rng(3); k = 0
+    plan = [("EN-Tenor-1", "an invented man, lower than him", lambda c: far("man", True, r), "self"), ("EN-Tenor-1", "an invented man, higher than him", lambda c: far("man", False, r), "self"),
+            ("EN-Alto-2", "a man made from a woman", lambda c: cross("woman", c, r), "men"), ("EN-Tenor-1", "a woman made from the tenor", lambda c: cross("man", c, r), "women"),
+            ("EN-Alto-2", "a woman made from a woman, as different as the rule allows", lambda c: far("woman", True, r), "self")]
+    print(f"real men: {', '.join(men)}; real women: {', '.join(women)}")
+    def say(n, lab, x, e, src, w0, extra=""):
+        print(f"{n} {lab}: against {src}'s other recordings {float(np.median(E[src] @ e)):.2f}; against the real men's average voices {to(e, [m for m in men if m != src]):.2f}, the real women's {to(e, [m for m in women if m != src]):.2f}{extra}", flush=True)
+        sf.write(f"{out}/own model - invented people round 3 - {n} ({lab}).wav", np.stack([x, x], 1), SR, subtype="PCM_24")
+    y0 = {}
+    for src in ("EN-Tenor-1", "EN-Alto-2"):
+        y = load_wav(line[src][0]); y = y / max(1e-9, np.abs(y).max()) * .7; mel, f0, en, br, tilt = analyse(y); y0[src] = (y, f0, heard(y), embed(y))
+    y, f0, w0, e0 = y0["EN-Tenor-1"]; say(1, "the real tenor, original", y, e0, "EN-Tenor-1", w0, f"; heard '{w0}'"); y, f0, w0, e0 = y0["EN-Alto-2"]
+    print(f"  (the woman's line, untouched, not sent: against EN-Alto-2's other recordings {float(np.median(E['EN-Alto-2'] @ e0)):.2f}; real men {to(e0, men):.2f}, real women {to(e0, [m for m in women if m != 'EN-Alto-2']):.2f}; heard '{w0}')")
+    for n, (src, lab, make, aim) in enumerate(plan, 2):
+        y, f0, w0, e0 = y0[src]; c = voicecard(src, True); best = None
+        for _ in range(tries):
+            P = make(c); x, f2 = alter(y, f0, P); x = x / max(1e-9, np.abs(x).max()) * .7; e = embed(x); w = match(w0, heard(x))
+            sc = (-float(np.median(E[src] @ e)) if aim == "self" else to(e, men) - to(e, women) if aim == "men" else to(e, women) - to(e, men)) + 2 * min(0, w - .9)  # the most different (or the most like the other sex) that keeps the words
+            if best is None or sc > best[0]: best = (sc, P, x, f2, e, w)
+        sc, P, x, f2, e, w = best; g = pitch(x, len(f0)); v = (g > 0) & (f2 > 0)
+        say(n, lab, x, e, src, w0, f"; words {w:.0%} the same; pitch {np.median(np.abs(1200 * np.log2(g[v] / f2[v]))):.0f} cents from where it was moved to; sung around {note_name(69 + 12 * math.log2(np.median(f2[f2 > 0]) / 440))}; settings: {', '.join(f'{k_} {v_:+.1f}' for k_, v_ in P.items())}")
+
+
 def setup():
     import subprocess
     os.makedirs(f"{OWN}/voc", exist_ok=True)
@@ -1635,6 +1692,7 @@ if __name__ == "__main__":
         elif c == "snap": snap(f"step{a[1]}", opt("--stage", "net"), opt("--downloads", False))
         elif c == "sweep": sweep(a[1], [x for x in a[2:] if not x.startswith("--")] or None)
         elif c == "demo": demo(a[1], a[2], a[3], a[4] if len(a) > 4 and not a[4].startswith("--") else "ana", opt("--out"))
+        elif c == "round3": round3("--downloads" in a, int(opt("--tries", 5)))
         elif c == "people": people_check(a[1], "--downloads" in a)
         elif c == "setup": setup()
         else: raise ValueError(__doc__.split("\n\n")[0])

@@ -580,6 +580,46 @@ def truth_echo(names, only=range(18)):
     return res
 
 
+def truth_rules():
+    """The rules for repeats, fades and filters, tried where the truth is known: the truth test's voices dry (nothing should be found), with a
+    delay of known time added (it should be found, at that time), and the same after a real separation. Also made-up fades and filter sweeps on the dry voices."""
+    from scipy.signal import butter, sosfilt
+    S = jload(f"{T}/set.json", [])[:36]; R = dict(dry=[], wet=[], stem_dry=[], stem_wet=[]); F = dict(plain=[], fade=[], lowpass=[], sweep=[], highpass=[])
+    for it in S:
+        for tag, f in (("", f"{T}/voice/{it['id']}.wav"), ("stem_", f"{T}/stems/bs1296/{it['id']}.flac")):
+            if not os.path.exists(f): continue
+            x = read(f).mean(1); ec = echoes(x, it["bpm"]); m = ec["mask"]; sec = float(m.sum() / FPS); w = it["wet"]
+            right = float((np.abs(ec["lag"][m] - w["delay_s"]) < .008).mean()) if w and m.any() else None
+            dm = read(f"{T}/dry/{it['id']}.wav").mean(1).astype("f8"); act, sil, top = _active(dm, HOPC); n = min(len(m), len(sil)); lx = frame_db(x.astype("f8"), HOPC, 2048)[:n]; g = np.convolve(sil[:n], np.ones(9), "same") >= 9
+            cut = None
+            if g.sum() >= 8 and w: e = 10 ** (lx / 10); cut = round(dB(e[g & ~m[:n]].sum() / (e[g].sum() + 1e-20)), 1)   # what is left between the phrases once the copies are muted, against before
+            real = float((m[:n] & act[:n]).sum() / max(1, act[:n].sum()))  # true singing called a copy
+            R[tag + ("wet" if w else "dry")].append(dict(sec=sec, per_min=sec / (len(x) / SR) * 60, right=right, always=ec["always"], true_lag=w["delay_s"] if w else None, cut=cut, real=real))
+        if it["wet"] or int(it["id"]) >= 18: continue
+        # fades and filters made on purpose on the dry voices: each phrase as the rules see it
+        v = read(f"{T}/dry/{it['id']}.wav").mean(1); f0 = pitch_of(v); vr = [(a / FPS, b / FPS) for a, b in _runs(np.convolve(f0 > 0, np.ones(40), "same") > 0) if b - a > 250]
+        if not vr: continue
+        t = np.arange(len(v)) / SR; made = dict(plain=v)
+        a, b = vr[0]; ramp = np.clip((t - a) / (b - a), 0, 1); made["fade"] = v * 10 ** ((-24 + 24 * ramp) / 20)
+        made["lowpass"] = sosfilt(butter(4, 1200, "low", fs=SR, output="sos"), v); made["highpass"] = sosfilt(butter(4, 900, "high", fs=SR, output="sos"), v)
+        sw = np.zeros_like(v); blk_ = 2048
+        for i in range(0, len(v), blk_): fc = 400 * 2 ** (4.5 * np.clip((t[i] - a) / (b - a), 0, 1)); sw[i:i + blk_] = sosfilt(butter(2, fc, "low", fs=SR, output="sos"), v[max(0, i - 4096):i + blk_])[-len(v[i:i + blk_]):]
+        made["sweep"] = sw
+        for k, y in made.items():
+            P, _ = produced(y.astype("f4"), f0, vr if k in ("plain", "lowpass", "highpass") else vr[:1], it["bpm"]); F[k] += [dict(p, why=[w_ for w_ in grade(dict(voiced=1.), False, 1., "en", p)[1]]) for p in P]
+    log("Repeats (a delay's copies), found by rule:")
+    for k, nm in (("dry", "dry voices"), ("stem_dry", "dry voices after separation"), ("wet", "voices with a delay added"), ("stem_wet", "the same after separation")):
+        r = R[k]
+        if not r: continue
+        line = f"  {nm:32s} {len(r):3d} voices: a copy found in {sum(1 for q in r if q['sec'] >= .3)}, {np.mean([q['per_min'] for q in r]):.1f} s per minute called a copy, true singing called a copy {np.mean([q['real'] for q in r]):.1%}"
+        if "wet" in k: line += f"; at the true delay time {np.mean([q['right'] for q in r if q['right'] is not None] or [0]):.0%} of what was found; sound between phrases after muting {np.median([q['cut'] for q in r if q['cut'] is not None] or [0]):.1f} dB against before; always-on delay named in {sum(1 for q in r if q['always'])}, at the right time in {sum(1 for q in r if q['always'] and abs(q['always'][0] - q['true_lag']) < .008)}"
+        log(line)
+    log("Fades and filters made on purpose on dry voices (share of phrases the rules send to the wet tier, and why):")
+    for k, r in F.items():
+        if r: log(f"  {k:9s} {len(r):3d} phrases: {np.mean([bool(q['why']) for q in r]):.0%} caught   " + "; ".join(sorted({w_ for q in r for w_ in q['why']}))[:200])
+    jsave(f"{T}/rules.json", dict(repeats=R, fades={k: [{kk: vv for kk, vv in q.items()} for q in r] for k, r in F.items()})); return R, F
+
+
 # ---------------------------------------------------------------- the track around the voice: tempo, beats, bars, key
 # Measured on the whole track before the voice is taken out. House and techno keep one tempo from start to end, so the grid is one tempo and
 # one starting point fitted to every kick in the track; it then also holds in the breakdowns, where the kick is silent and most singing happens.
@@ -881,17 +921,115 @@ def same_line(fa, fb, least=.7):
     return best
 
 
+# ---------------------------------------------------------------- who sings: one id per voice, and whether it is a woman or a man
+SPKM = f"{ROOT}/models/cast/spk/campplus.onnx"  # CAM++, the speaker model the own model uses too: 192 numbers that say whose voice a recording is
+_E = {}
+
+
+def voiceprint(y):
+    """Whose voice: the CAM++ embedding (length 1) of mono 44.1 kHz audio, made the way tools/own.py makes it so the two agree. None without the model file."""
+    if not os.path.exists(SPKM) or len(y) < SR // 2: return None
+    from scipy.signal import resample_poly
+    if "s" not in _E:
+        import onnxruntime as ort
+        o = ort.SessionOptions(); o.log_severity_level = 3; o.intra_op_num_threads = 1; _E["s"] = ort.InferenceSession(SPKM, o, providers=["CPUExecutionProvider"])
+        mel = lambda f: 1127 * np.log(1 + f / 700); e = np.linspace(mel(20), mel(8000), 82); f = mel(np.arange(256) * 16000 / 512); W = np.zeros((80, 256))
+        for i in range(80): l, c, r = e[i:i + 3]; W[i] = np.clip(np.minimum((f - l) / (c - l), (r - f) / (r - c)), 0, None)
+        _E["mel"] = W
+    x = resample_poly(np.asarray(y, "f8"), 160, 441); x = x / (np.abs(x).max() + 1e-9) * .5; x = x[:16000 * 20]; k = 1 + (len(x) - 400) // 160
+    F = x[np.arange(400)[None] + 160 * np.arange(k)[:, None]]; F = F - F.mean(1, keepdims=True)
+    F = np.concatenate([F[:, :1] * .03, F[:, 1:] - .97 * F[:, :-1]], 1) * (.5 - .5 * np.cos(2 * np.pi * np.arange(400) / 399)) ** .85
+    M = np.log(np.maximum((np.abs(np.fft.rfft(F, 512, axis=1)[:, :256]) ** 2) @ _E["mel"].T, 1.19e-7)); M = (M - M.mean(0)).astype(np.float32)
+    v = _E["s"].run(None, {"x": M[None]})[0][0]; return (v / (np.linalg.norm(v) + 1e-9)).astype(np.float32)
+
+
+def _known_voices(per=40):
+    """Voices whose sex is known: the local singers (f1.., m1..) and GTSinger's (Alto, Soprano: women; Tenor, Bass: men). {name: (sex, embeddings)}"""
+    out = {}; rng = np.random.default_rng(3)
+    for f in sorted(glob.glob(f"{ROOT}/singers/[fm]*.wav")):
+        nm = os.path.basename(f)[:-4]
+        if nm.endswith("v"): continue
+        y = read(f, mono=True); E = [voiceprint(y[a:a + 10 * SR]) for a in range(0, max(1, len(y) - 5 * SR), 10 * SR)][:per]; E = [e for e in E if e is not None]
+        if E: out["local-" + nm] = (nm[0], np.array(E))
+    for d in sorted(glob.glob(f"{ROOT}/TEMPORARY/own/data/feat*/*-*-[0-9]")):
+        nm = os.path.basename(d); sx = "f" if re.search("Alto|Soprano|Mezzo", nm) else "m" if re.search("Tenor|Bass|Baritone", nm) else None; F = sorted(glob.glob(f"{d}/*.emb.npy"))
+        if not sx or not F: continue
+        E = np.array([np.load(f) for f in rng.choice(F, min(per, len(F)), replace=False)]); E = E[np.abs(E).sum(1) > 0]
+        if len(E): out[nm] = (sx, E)
+    return out
+
+
+def _lda(X, y, shrink=.3):
+    m0, m1 = X[y == 0].mean(0), X[y == 1].mean(0); Xc = np.concatenate([X[y == 0] - m0, X[y == 1] - m1]); C = Xc.T @ Xc / len(Xc); C = (1 - shrink) * C + shrink * np.trace(C) / len(C) * np.eye(len(C))
+    w = np.linalg.solve(C, m1 - m0); b = -w @ (m0 + m1) / 2; return w, b
+
+
+def voices_fit():
+    """Fit and check the two things a voiceprint is used for. (1) woman or man: a line through the voiceprints of voices whose sex is known, checked on each
+    voice in turn without it. (2) is it the same singer: how alike two clips of one voice are against two clips of different voices, which sets the
+    bar for merging. Saved in models/corpus/voices.json."""
+    K = _known_voices(); names = sorted(K); X = np.concatenate([K[n][1] for n in names]); y = np.concatenate([np.full(len(K[n][1]), K[n][0] == "m") for n in names]).astype(int); who = np.concatenate([np.full(len(K[n][1]), i) for i, n in enumerate(names)])
+    log(f"{len(names)} voices of known sex ({sum(1 for n in names if K[n][0] == 'f')} women, {sum(1 for n in names if K[n][0] == 'm')} men), {len(X)} clips")
+    P = np.zeros(len(X))
+    for i in range(len(names)):
+        w, b = _lda(X[who != i], y[who != i]); P[who == i] = 1 / (1 + np.exp(-(X[who == i] @ w + b)))
+    sc = np.std(np.log(P / (1 - P) + 1e-12)) if False else 1.
+    per_voice = np.array([P[who == i].mean() for i in range(len(names))]); truth = np.array([K[n][0] == "m" for n in names]); sure = np.abs(per_voice - .5) >= .35
+    log(f"woman or man, each voice judged without having been seen: {((per_voice > .5) == truth)[sure].mean():.0%} right of the {sure.sum()} it is sure of; unsure (called unknown) on {(~sure).sum()} of {len(names)}; per clip {((P > .5) == y).mean():.0%} right")
+    w, b = _lda(X, y)
+    # same singer or not: likeness (cosine) between clips of one voice and of two voices
+    cen = np.array([K[n][1].mean(0) for n in names]); same = np.concatenate([(K[n][1] @ K[n][1].T)[np.triu_indices(len(K[n][1]), 1)] for n in names]); rng = np.random.default_rng(1); diff = []
+    for _ in range(4000):
+        i, j = rng.choice(len(names), 2, replace=False); diff.append(float(K[names[i]][1][rng.integers(len(K[names[i]][1]))] @ K[names[j]][1][rng.integers(len(K[names[j]][1]))]))
+    diff = np.array(diff); grid_ = np.linspace(.1, .9, 81); err = [(same < t).mean() + (diff >= t).mean() for t in grid_]; t = float(grid_[int(np.argmin(err))])
+    log(f"same singer or not, clip against clip: likeness {np.median(same):.2f} within one voice, {np.median(diff):.2f} between two; at a bar of {t:.2f}, {(same < t).mean():.1%} of same-voice pairs fall under it and {(diff >= t).mean():.1%} of different-voice pairs pass it")
+    jsave(f"{C}/voices.json", dict(w=[round(float(q), 5) for q in w], b=round(float(b), 5), bar=round(t, 2), voices=len(names), made=time.strftime("%Y-%m-%d %H:%M"))); return t
+
+
+def sex_of(E, f0_med=None):
+    """'f', 'm' or 'unknown' for one singer, from the voiceprints of their clips (and the middle of their sung pitch as a cross-check). Never a guess: unknown unless clear."""
+    V = jload(f"{C}/voices.json")
+    if not V or E is None or not len(E): return "unknown", None
+    p = float(np.mean(1 / (1 + np.exp(-(np.asarray(E) @ np.array(V["w"]) + V["b"])))))
+    sx = "m" if p >= .85 else "f" if p <= .15 else "unknown"
+    if f0_med and ((sx == "f" and f0_med < 140) or (sx == "m" and f0_med > 370)): sx = "unknown"   # the pitch says otherwise
+    return sx, round(p, 3)
+
+
+def singers_of(E, bar=None):
+    """Which clips are the same voice: clips are joined, most alike first, while the two groups' average likeness stays over the bar. Returns a group number per clip."""
+    bar = bar or (jload(f"{C}/voices.json") or {}).get("bar", .5); n = len(E); lab = list(range(n)); G = {i: [i] for i in range(n)}; S = np.asarray(E) @ np.asarray(E).T
+    while len(G) > 1:
+        ks = sorted(G); best = (-1, None)
+        for i, a in enumerate(ks):
+            for b in ks[i + 1:]:
+                v = S[np.ix_(G[a], G[b])].mean()
+                if v > best[0]: best = (v, (a, b))
+        if best[0] < bar: break
+        a, b = best[1]; G[a] += G.pop(b)
+    for k, g in enumerate(sorted(G.values(), key=lambda g: -len(g))):
+        for i in g: lab[i] = k
+    return lab
+
+
 # ---------------------------------------------------------------- from a stretch of singing to labelled clips
 # GATE: the bars a clip has to clear. Set on the truth test (corpus.py truth calibrate) and by the listener's ratings of the "acapella check" files.
 GATE = dict(
     dry=dict(leak=-40., sub=-30., low_gap=-45., tail=-22., between=-9.),   # tier "dry": voice only, nothing audible behind it, no room: trains everything
     wet=dict(leak=-24., sub=-18.),                                          # tier "wet": the voice is clearly in front: trains pitch, timing and expression only
-    words=.55, sure_dry=.5, sure_wet=.35, flat=.45, jumps=.8)
+    words=.55, sure_dry=.5, sure_wet=.35, flat=.45, jumps=.8,
+    ramp=12., top=3000., sweep=1.6, thin=-25.)   # a fade over the phrase (dB), the voice's top (Hz), a moving filter (octaves), a missing bottom (dB)
 
 
-def grade(m, al=None, wp=None, lang="en"):
-    """Tier of a clip from its measurements: ("dry" | "wet" | None, [why not dry / why dropped])."""
-    why = []; drop = []; g = GATE
+def grade(m, al=None, wp=None, lang="en", prod=None):
+    """Tier of a clip from its measurements: ("dry" | "wet" | None, [why not dry / why dropped]). al False: sounds not placed yet. prod: what the producer did."""
+    why = []; drop = []; g = GATE; p = prod or {}
+    if p.get("echo_always"): why.append("a delay is on the voice all the time")
+    if p.get("echo_next"): why.append("a delay's repeats run into the next words")
+    if abs(p.get("ramp_db", 0)) >= g["ramp"] and abs(p.get("ramp_fit", 0)) >= .85: why.append("the voice is being faded in or out")
+    if p.get("top_hz") and (p["top_hz"] < g["top"] or (p.get("top_ref") and p["top_hz"] < p["top_ref"] / 2.2)): why.append("the voice is filtered dull (its top is cut)")
+    if p.get("sweep_oct", 0) >= g["sweep"]: why.append("a filter is moving on the voice")
+    if p.get("thin", 0) <= g["thin"]: why.append("the low part of the voice is filtered away")
     if m.get("voiced", 0) < .15: drop.append("hardly any sung pitch")
     if m.get("flat", 0) > g["flat"]: drop.append("pitch held machine-still (vocoder, hard tuning or a synth)")
     if m.get("jumps", 0) > g["jumps"]: drop.append("notes change without any slide (hard tuning or a chopped sample)")
@@ -1011,7 +1149,7 @@ def label_clip(c, y, ctx):
     Needs the aligner (tools/align.py); until that is trained the clip stays `labels: pending` and is graded on its sound alone."""
     import align
     if not os.path.exists(align.CK): c["labels"] = "pending"; return c
-    fc = np.asarray(c["f0"], "f4"); al = align.align(y, [(w, s_, e_) for w, s_, e_, _ in c["heard"]]); c["tier"], c["why"] = grade(c["checks"], al, c["words_sure"], c["lang"]); c["labels"] = "none"
+    fc = np.asarray(c["f0"], "f4"); al = align.align(y, [(w, s_, e_) for w, s_, e_, _ in c["heard"]]); c["tier"], c["why"] = grade(c["checks"], al, c["words_sure"], c["lang"], c.get("prod")); c["labels"] = "none"
     if al is None or c["tier"] is None: return c
     tune = c.get("tuning_cents", 0) / 100; ph, durs, notes, widx, syl = notes_of(al, fc, tune); durs[-1] = round(max(0., durs[-1] + (len(y) / SR - sum(durs))), 4)
     c.update(ph=ph, ph_durs=durs, notes=notes, words=widx, sure=al["sure"], syllables=syl, labels="done")
@@ -1021,6 +1159,19 @@ def label_clip(c, y, ctx):
                  grid=dict(source=ctx.get("grid_from"), steady=ctx.get("steady"), err_ms=ctx.get("err_ms"), beat_sure=ctx.get("beat_sure"), bar_sure=ctx.get("bar_sure")))
         for sy in syl: sy += list(beat_pos(at + sy[0], ctx))  # beat in the bar, ms from the nearest sixteenth
     return c
+
+
+def regrade(src="library"):
+    """The bars were moved (GATE): give every staged clip its tier again from the measurements it already has. Nothing is listened to again."""
+    n = 0; moved = {}
+    for js in sorted(glob.glob(f"{H}/{src}/*/c[0-9]*.json")):
+        c = jload(js)
+        if not c: continue
+        al = dict(sure=c.get("sure", 0), unknown=[]) if c.get("labels") == "done" else False; old = c.get("tier"); c["tier"], c["why"] = grade(c["checks"], al, c["words_sure"], c["lang"], c.get("prod"))
+        if c["tier"] != old: moved[(old, c["tier"])] = moved.get((old, c["tier"]), 0) + c["seconds"]; jsave(js, c)
+        n += 1
+    for (a, b), sec in sorted(moved.items(), key=lambda q: -q[1]): log(f"  {sec / 60:5.1f} min moved from {a or 'dropped'} to {b or 'dropped'}")
+    return n
 
 
 def relabel(src="library"):
@@ -1033,7 +1184,7 @@ def relabel(src="library"):
     return n
 
 
-def take(rec, src="library", kind="track", chain_name=None, origin="library", only=None, most=None):
+def take(rec, src="library", kind="track", chain_name=None, origin="library", only=None, most=None, redo=False):
     """One source file: find the singing, pull the voice out (unless it is an acapella already), check it, hear the words, cut clips, label them.
     Writes TEMPORARY/corpus/SRC/KEY/: ctx.json, the voice of each sung stretch (flac), cNNN.wav + cNNN.json per clip. Returns the summary that goes in the record.
     `most`: seconds of singing to take at most (the stretches where the voice is clearest first), for a quick first look at a track."""
@@ -1045,6 +1196,10 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
     if kind == "track": ctx.update(grid(x)); ctx["key"], ctx["key_sure"] = key_of(x); ctx["grid_from"] = "track"
     else: ctx.update(bpm=rec.get("bpm"), grid_from="tag" if rec.get("bpm") else None)
     jsave(f"{d}/ctx.json", ctx)
+    if redo:  # the stretches already separated are listened to again with today's rules; nothing is separated twice
+        for f in glob.glob(f"{d}/c[0-9]*"): os.remove(f)
+        only = {int(os.path.basename(f)[6:9]) for f in glob.glob(f"{d}/voice-*-{chain_name.replace('&', 'and')}.flac")} if kind == "track" else None; most = None
+        for k_ in ("regions_done", "sung_done", "rejected"): rec.pop(k_, None)
     clips = []; rej = {}; t_sep = 0.; sung = 0.; n = len(glob.glob(f"{d}/c[0-9]*.json")); todo = list(enumerate(rec["regions"])); done_r = set(rec.get("regions_done", []))
     if most:  # clearest first: the stretches where the voice-in-music model was surest
         todo = sorted(todo, key=lambda q: -(q[1][2] if len(q[1]) > 2 else 0)); acc = 0.; pick = []
@@ -1069,24 +1224,47 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
         W, lang, lp_ = align.hear(sm)
         if lang != "en": no(f"language: {lang}", b - a); continue
         if not W: no("no words heard (a wordless voice, a chopped sample or a synth)", b - a); continue
-        tune = tuning(f0); P = phrases(f0 > 0, W, b - a); used = 0.; L = Looker(stem, rest, f0)
-        for ca, cb in P:
+        tune = tuning(f0); P = phrases(f0 > 0, W, b - a); used = 0.; L = Looker(stem, rest, f0); PR, gain = produced(stem, f0, P, ctx.get("bpm")); smc = sm if gain is None else sm * np.pad(gain, (0, max(0, len(sm) - len(gain))), constant_values=1.)[:len(sm)]
+        for (ca, cb), pr in zip(P, PR):
             cw = [(w, round(s_ - ca, 3), round(e_ - ca, 3), round(p_, 3)) for w, s_, e_, p_ in W if ca <= (s_ + e_) / 2 <= cb]
             if not cw: no("no words in the phrase", cb - ca); continue
-            y = sm[int(ca * SR):int(cb * SR)]; fc = f0[int(ca * FPS):int(ca * FPS) + int((cb - ca) * FPS) + 1]; m = L.measure(ca, cb); wp = float(np.mean([q[3] for q in cw]))
-            tier, why = grade(m, False, wp, "en"); cid = f"{key}-{n:03d}"; n += 1; used += cb - ca
-            c = dict(id=cid, src=src, origin=origin, track=key, region=ri, at=round(a + ca, 3), seconds=round(len(y) / SR, 3), tier=tier, why=why, chain=chain_name if kind == "track" else "acapella", checks=m,
-                     text=" ".join(q[0] for q in cw), heard=cw, words_sure=round(wp, 3), lang="en", tuning_cents=round(tune * 100), f0=[int(round(q)) for q in fc], labels="none", made=time.strftime("%Y-%m-%d %H:%M"))
+            y = smc[int(ca * SR):int(cb * SR)]
+            if gain is not None:  # a clip that ends in cut-out repeats ends where the real voice ends
+                on = np.flatnonzero(gain[int(ca * SR):int(cb * SR)] > .5)
+                if len(on) and on[-1] + int(.15 * SR) < len(y): y = y[:on[-1] + int(.15 * SR)]
+            fc = f0[int(ca * FPS):int(ca * FPS) + int(len(y) / SR * FPS) + 1]; m = L.measure(ca, ca + len(y) / SR); wp = float(np.mean([q[3] for q in cw]))
+            tier, why = grade(m, False, wp, "en", pr); cid = f"{key}-{n:03d}"; n += 1; used += cb - ca
+            c = dict(id=cid, src=src, origin=origin, track=key, region=ri, at=round(a + ca, 3), seconds=round(len(y) / SR, 3), tier=tier, why=why, chain=chain_name if kind == "track" else "acapella", checks=m, prod=pr,
+                     text=" ".join(q[0] for q in cw), heard=cw, words_sure=round(wp, 3), lang="en", lang_sure=round(lp_, 2), tuning_cents=round(tune * 100), f0=[int(round(q)) for q in fc], labels="none", made=time.strftime("%Y-%m-%d %H:%M"))
+            y = y.copy(); k = int(.008 * SR); y[:k] *= np.linspace(0, 1, k); y[-k:] *= np.linspace(1, 0, k); save(f"{d}/c{n - 1:03d}.wav", y)  # kept whatever the tier, so the bars can be moved without separating again
             if tier is not None:
-                y = y.copy(); k = int(.008 * SR); y[:k] *= np.linspace(0, 1, k); y[-k:] *= np.linspace(1, 0, k); save(f"{d}/c{n - 1:03d}.wav", y); label_clip(c, y, ctx)
+                label_clip(c, y, ctx); e = voiceprint(y)
+                if e is not None: np.save(f"{d}/c{n - 1:03d}.emb.npy", e)
             if c["tier"] is None: no(c["why"][0] if c["why"] else "dropped", cb - ca)
             jsave(f"{d}/c{n - 1:03d}.json", c); clips.append(c)
         if b - a - used > 1: no("between phrases, or phrases too short or too long to cut", b - a - used)
-    # the same sampled line repeated through a track: keep the two cleanest for training, mark the rest
-    allc = [c for c in (jload(j) for j in sorted(glob.glob(f"{d}/c[0-9]*.json"))) if c]; seen = {}
-    for c in sorted([c for c in allc if c["tier"]], key=lambda c: c["checks"].get("leak", 0)):
-        k = re.sub(r"[^a-z ]", "", c["text"].lower()); seen[k] = seen.get(k, 0) + 1; rp = seen[k] > 2
-        if rp != bool(c.get("repeat")): c["repeat"] = rp; jsave(f"{d}/c{int(c['id'][-3:]):03d}.json", c)
+    allc = [c for c in (jload(j) for j in sorted(glob.glob(f"{d}/c[0-9]*.json"))) if c]; kept = sorted([c for c in allc if c["tier"]], key=lambda c: (c["tier"] != "dry", c["checks"].get("leak", 0)))
+    # the same sung sample looped through a track teaches nothing new and would count one line many times: the two cleanest copies stay, the rest are
+    # marked. The same sample has the same pitch curve (two performances of one melody do not, quite) and nearly the same words
+    lines = []; tok = lambda c: set(re.sub(r"[^a-z ]", "", c["text"].lower()).split())
+    for c in kept:
+        f = np.asarray(c["f0"], "f4"); hit = None
+        for g in lines:
+            q = g[0]; sim = same_line(f, np.asarray(q["f0"], "f4")); tw = len(tok(c) & tok(q)) / max(1, len(tok(c) | tok(q)))
+            if sim >= .93 or (sim >= .8 and tw >= .6): hit = g; break
+        if hit is None: lines.append([c])
+        else: hit.append(c)
+    for li, g in enumerate(lines):
+        for j, c in enumerate(g): c["line"] = li; c["repeat"] = j >= 2
+    # who sings: the clips of one track are grouped by voice, so two singers in a track are two singers and one looped voice is one
+    E = {c["id"]: np.load(f"{d}/c{c['id'][-3:]}.emb.npy") for c in kept if os.path.exists(f"{d}/c{c['id'][-3:]}.emb.npy")}; ids = [c["id"] for c in kept if c["id"] in E]
+    if ids:
+        lab = singers_of(np.array([E[i] for i in ids])); who = dict(zip(ids, lab))
+        for g_ in sorted(set(lab)):
+            mem = [c for c in kept if who.get(c["id"]) == g_]; fm = np.concatenate([np.asarray(c["f0"], "f4") for c in mem]); fm = fm[fm > 0]
+            sx, ps = sex_of(np.array([E[c["id"]] for c in mem]), float(np.median(fm)) if len(fm) else None)
+            for c in mem: c["singer"] = f"H-{key}" + ("" if g_ == 0 else f"-{g_ + 1}"); c["sex"] = sx; c["sex_p"] = ps
+    for c in kept: c.setdefault("singer", f"H-{key}"); c.setdefault("sex", "unknown"); c.setdefault("accent", "unknown"); jsave(f"{d}/c{c['id'][-3:]}.json", c)
     keep = lambda t: round(sum(c["seconds"] for c in allc if c["tier"] == t and not c.get("repeat")), 1); whole = len(done_r) >= len(rec["regions"])
     out = dict(status="done" if whole else "ranked", part=None if whole else f"{len(done_r)} of {len(rec['regions'])} sung stretches", regions_done=sorted(done_r), date=time.strftime("%Y-%m-%d %H:%M"),
                chain=chain_name if kind == "track" else "acapella", sung_done=round(rec.get("sung_done", 0) + sung, 1), clips=[c["id"] for c in allc if c["tier"]],
@@ -1119,11 +1297,11 @@ def export(src="library", confirmed=None):
     for js in sorted(glob.glob(f"{H}/{src}/*/c[0-9]*.json")):
         c = jload(js); wav = js[:-5] + ".wav"
         if not c or not c.get("tier") or c.get("repeat") or "ph" not in c or not os.path.exists(wav): continue
-        sg = f"H-{c['track']}"; o = f"{dst}/{sg}/{c['id']}"
+        sg = c.get("singer") or f"H-{c['track']}"; o = f"{dst}/{sg}/{c['id']}"
         if os.path.exists(o + ".json"): continue
         os.makedirs(os.path.dirname(o), exist_ok=True)
         j = dict(ph=c["ph"], ph_durs=c["ph_durs"], notes=c["notes"], words=c["words"], source="house", origin=c["origin"], tier=c["tier"], lang=c["lang"], clip=c["id"], chain=c["chain"])
-        for k in ("bpm", "beat0", "key", "first_bar"):
+        for k in ("bpm", "beat0", "key", "first_bar", "lang_sure", "sex", "accent"):
             if c.get(k) is not None: j[k] = c[k]
         subprocess.run(["cp", wav, o + ".wav"], check=True); jsave(o + ".json", j); n += 1
     return n
@@ -1279,11 +1457,18 @@ def main():
             truth_run(a[2:], only); truth_report()
         elif a[1:2] == ["remeasure"]: truth_remeasure(); truth_report()
         elif a[1:2] == ["echo"]: truth_echo(a[2:])
+        elif a[1:2] == ["rules"]: truth_rules()
         elif a[1:2] == ["calibrate"]: truth_calibrate(float(a[2]) if len(a) > 2 else -30.)
         else: truth_report()
     elif a[0] == "check": check_file(a[1], a[a.index("--mix") + 1] if "--mix" in a else None)
     elif a[0] == "scan": scan()
     elif a[0] == "run": run(once="--once" in a, limit=int(a[a.index("--limit") + 1]) if "--limit" in a else None, rank_only="--rank" in a)
+    elif a[0] == "voices": voices_fit()
+    elif a[0] == "regrade": log(f"{regrade()} clips graded again")
+    elif a[0] == "redo":
+        R = records("library")
+        for r in [r for r in R.values() if r.get("regions_done")]:
+            o = take(r, kind=r.get("kind") or "track", chain_name=r.get("chain") or CHAIN, redo=True); records_save("library", R); log(f"listened again: {o['sung_done'] / 60:.1f} min of singing -> {o['kept']['dry']:.0f} s voice-only, {o['kept']['wet']:.0f} s for pitch and timing")
     elif a[0] == "pilot": pilot(*(int(q) for q in a[1:4]))
     elif a[0] == "status": status()
     elif a[0] == "samples": samples()
