@@ -1,6 +1,6 @@
 # The studio's own singing model (`tools/own.py`, `models/own/`)
 
-Status file for the "own model" approach. A fresh agent can continue from this file alone. Last update: 2026-12-28 07:27. Every data and training action is also one line in `research/voice/LOG.md` (training itself appends there); where the data came from is in `research/voice/DATA.md` and `data-record/`.
+Status file for the "own model" approach. **The acoustic model's training ended on 12-28 at 07:30 by the listener's decision; read "Closing entry" first.** A fresh agent can continue from this file alone. Last update: 2026-12-28 07:47. Every data and training action is also one line in `research/voice/LOG.md` (training itself appends there); where the data came from is in `research/voice/DATA.md` and `data-record/`.
 
 ## What it is and why
 
@@ -22,24 +22,111 @@ Each take's noise is tied to its phonemes, not to the clock (`anchored`): when a
 
 Stage 1 (`--stage bank`): a voicebank without a network (real phoneme units of one singer, re-timed, joined, vocoded on our pitch). Rough joins; kept as a fallback. It needs the training data, so it stops working after `own.py forget`.
 
-## The morning's plan (rewritten 06:50; the listener may wake from 07:00 and rates the retest set)
+## Closing entry for the acoustic model (12-28, written 07:47)
 
-The retest set is on the listening page (the coordinator copied it at 04:46; what is in it is under "The retest set"). Nothing new goes to `~/Downloads`. Anything new for the listener goes into `sounds/retest/` with a line in `LIST.txt` and a `[listening]` line in the log, and the coordinator decides. The main acoustic run comes first; tests run one at a time through `models/own/src/runq.sh` (it runs the lines of `models/own/logs/queue.txt` in order; append a line to queue a test; `touch models/own/logs/hold` makes the newer lines wait), on the processor where they can, and none starts while free memory is under 30%.
+The listener woke, heard the pinned model and decided: the acoustic model "converges on the same style" and is not getting better with more training; other routes are to be explored. His ear outranks every number in this file. The main run was stopped at 07:30 at its last save. **Nothing was deleted**: every checkpoint, the training data in `TEMPORARY/own/data` (41 GB) and the record in `data-record/` are as they were, and `own.py forget` was not run. Nothing of this model is running: no training, no prep loop, no test queue, no snapshot.
 
-| when | what | state |
-| --- | --- | --- |
-| done 04:22 | The pin moved to `acoustic-30000` + `pitch-30000`, depth 1, guidance 2 | "Which checkpoint a render sings with" |
-| done 04:44, six files corrected 04:53 | The retest set, 26 files in `sounds/retest/` | "The retest set" |
-| done 05:17 | Voices known from speech only at the 35,000 save: none passes | "People known from speech only" |
-| done 06:18 | The main run restarted from its 41,000 save with the teacher's word endings out of the lessons | "Word endings at depth 1" |
-| done 06:37 | Word endings: the measure mended (a frozen reference of people singing), the render key `endlift`, 6 dB of it in the pin's settings, the pair `endings ...` for the listener | "Word endings at depth 1" |
-| done 07:02 | Guidance and tone: no lower guidance meets the rule (measured at 2, 1.5, 1.25 and 1); the pair `sharp ...` for the listener | "Guidance and tone" |
-| done 07:10 to 07:25 | The 44,000 save and the 35,000 and 40,000 saves with the lift: their releases are stronger than the pin's, their closures deeper. Voices known from speech only at 37,000: none passes. The `closure` key: measured, kept, off by default | "Word endings at depth 1", "People known from speech only" |
-| 07:15 | The coordinator reset the word-endings bar to the release (four lines and a guard on the closure) | "Word endings at depth 1", last paragraph |
-| running, one piece at a time | **The full pin test of the 45,000 save** with the performance save at 30,000, depth 1, guidance 2, `endlift` fitted: the release bar (`endings3-45k.log`), three seeds on the three known singers (`pin-45k-p30.log`; words within 6 points of the old pair's 93%), the tremor band and the slow swell (`shake-45k.log`, `swell-45k.log`), the cast and the sixteenths from the 45,000 snapshot line. If it passes: `own.py use acoustic=acoustic-45000 pitch=pitch-30000 depth=1 sharp=2 endlift=N`, a `[pin]` line with the way back (`own.py use acoustic=acoustic-30000 pitch=pitch-30000 depth=1 sharp=2 endlift=6`), and two pairs for his ear (`retest.py newer`: `newer ES-Soprano-1 hook at ...`, `newer NUS-SAMF hook at ...`). If it fails, the line it failed on is logged and the next candidate is 50,000. Then the amount of `even` (`swell-4.log`) | `models/own/logs/queue.txt` |
-| at every 5,000 save | The run's own snapshot sings at the pin's settings and logs the grid, the sixteenths and the cast (ten voices). The pin moves when a save beats the pinned one on both the cast and the sixteenths, confirmed on three seeds, **and passes the word-endings bar** (the release bar of 07:15), with a `[pin]` line and the time | the pinned 30,000 save: grid words 79%, sixteenths 67% dense and 59% light, cast words 93%, 6 of 10 taken for their own singer. The 35,000 and 40,000 saves beat it on the cast and the sixteenths (40,000: 9 of 10 taken, sixteenths 68% and 75%); they were held back by the first, count-based bar. 45,000 is being tested against the reset one |
-| done 07:16 | The performance run resumed from 38,000 for 5,000 steps with the house and library clips (the library shelf held to 20%); `models/own/src/resume_pitch.sh` logged it | command under "Known problems" |
-| whenever the main run is next stopped | `python3 tools/corpus.py superseded --delete` before it restarts (clips labelled again under new names must not stay in the lessons twice); `models/own/src/restart_at.sh` does it (it did at 06:18: 4,275 analysis files of 657 replaced clips removed) | |
+| | |
+| --- | --- |
+| acoustic model | stopped at step **46,000** (`acoustic.pt`, copy `acoustic-46000.pt`), 17.25 million weights. Loss at 46,000: 0.248 (smooth picture), 0.241 (flow); at 40,000: 0.250, 0.238 |
+| performance model | ended at step **43,000** as asked (`pitch.pt`, copy `pitch-43000.pt`), 3.0 million weights; measured under "The performance model at 43,000" |
+| what a render sings with (the pin) | unchanged: `acoustic-30000` + `pitch-30000`, depth 1, guidance 2, `endlift=6` (`models/own/ckpt/use.json`) |
+| checkpoints, `models/own/ckpt/` (5.2 GB) | acoustic: 5000, 10000, 15000, 20000, 25000, 28000, **30000**, 35000, 37000, 40000, 44000, 45000, 46000; `before-grow-17000` (version 2's last: the pair in use until 04:22, with `pitch-20000`), `before-grow-26000`, `before-grow-27000`, `main-23000`, `v1`. Performance: 5000 to 40000 in steps of 5,000, 43000, `before-grow-20000`, `v1`. `room.pt`, `room-23000.pt`: the room proof |
+| the last training set | 60.2 hours of recordings and 10.3 hours of invented-person copies, 26,102 clips, 596 voices. A batch: English studio singers 24%, studio singers of other languages 39%, sung vowels 12%, the teacher voice 15%, speech 10%, house 1% |
+
+**Commands** (from the repository root; the model re-runs itself inside `models/own/.venv`):
+
+    python3 tools/own.py write scores/NAME.txt --out SET                      # render with the pin -> sounds/SET/*.wav
+    python3 tools/own.py use                                                  # show the pin
+    python3 tools/own.py use acoustic=acoustic-30000 pitch=pitch-30000 depth=1 sharp=2 endlift=6      # set the pin (this line is the pin as it stands)
+    OWN_ACOUSTIC=acoustic-40000 OWN_PITCH=pitch-30000 OWN_PINSET=1 python3 tools/own.py write scores/NAME.txt --out SET --set endlift=0
+                                                                              # render from any save at the pin's settings (without OWN_PINSET=1 a named save sings at depth 0.3, no guidance);
+                                                                              # the saves from 40,000 on want endlift=0, their releases need no lift
+    python3 tools/own.py perform scores/NAME.txt --out SET [--guide]          # the performance as data, and a guide take: see "The performance as data"
+    MallocLargeCache=0 OWN_NOPREP=1 OWN_ROOMS=.12 OWN_FLOWT=.2 nohup caffeinate -i -s models/own/.venv/bin/python tools/own.py train acoustic --steps N --batch 24 >> models/own/logs/run-acoustic.out 2>&1 &
+                                                                              # resume the acoustic model from acoustic.pt (46,000) for N more steps; add --from acoustic-30000 --as NAME to train a copy from another save
+    MallocLargeCache=0 OWN_NOPREP=1 nohup caffeinate -i -s models/own/.venv/bin/python tools/own.py train pitch --steps N --share lib=.2 >> models/own/logs/run-pitch.out 2>&1 &
+                                                                              # resume the performance model from pitch.pt (43,000)
+    nohup models/own/src/loop.sh 2 300 > /dev/null 2>&1 &                     # the prep loop (analyses new clips every five minutes); only needed while training
+
+Training needs the data in `TEMPORARY/own/data`; rendering needs only `models/own/` (checkpoints, vocoder, environment).
+
+**The last measurements** (depth 1, guidance 2, performance save 30,000; three seeds on the grid's five sounds unless said; the frozen reference of people singing):
+
+| acoustic save | words | likeness; taken for its singer | the release of final stops against the vowel's highs, no lift | the closure's | the whole stop (sd) | the run's snapshot: cast words; taken for own singer of 10; sixteenths dense, light |
+| --- | --- | --- | --- | --- | --- | --- |
+| **30,000 (the pin)** | 87% | 0.759; 15 of 15 | -2.2 dB (-0.5 with the pin's lift) | -32.4 dB | -1.32 | 93%; 6; 67%, 59% |
+| 35,000 | 89% | 0.741; 14 of 15 | -1.8 | -36.8 | -1.64 | 94%; 6; 67%, 65% |
+| 40,000 | 87% | 0.743; 15 of 15 | -0.4 | -36.4 | -1.60 | 91%; 9; 68%, 75% |
+| 44,000 | 88% | 0.740; 14 of 15 | +1.0 | -35.9 | -1.45 | not taken |
+| 45,000 (the last one measured, 07:28) | 88% | 0.736; 15 of 15 | -0.5 | -36.8 | -1.60 | cancelled |
+
+What moved with training after 30,000: who is singing (6 to 9 of 10 cast takes taken for their own singer), fast lines (light sixteenths 59% to 75%), the release of word endings. What did not: words (86 to 89% at every save), the loss (0.250 to 0.248 over the last 6,000 steps), the tone (vowel contrast +1.6 to +2.1 standard deviations over the real singers), likeness (0.74 to 0.76), and the people known from speech only (none passes at 35,000 or 37,000). The 45,000 save was in the middle of its pin test when the run was stopped; that test and the pairs for the page were cancelled, so 45,000 has not been held against the three singers, the cast or the steadiness numbers.
+
+**What "the same style" most likely is: the delivery, and most of it is in the design, not the weights.** The speaker model answers "who", and by it the voices are distinct (15 of 16 retest files are taken for their own singer). What a listener hears first is "how", and that is one thing here for every voice:
+
+1. **Timing is the grid's, for everyone.** Every vowel starts exactly where the score puts it; every consonant's length comes from one fitted table for all singers; every phrase-final stop is 1.6 times its length. No singer and no style has a timing of its own: nothing is pushed, laid back or stretched. The timeline is identical whatever the voice, the style or the performance save (checked: the phoneme times of the grid are equal across saves and styles).
+2. **One performance model, and what it knows of a singer is small against chance.** On the same seed two singers' pitch curves differ by 18 to 31 cents on average; two takes of one singer differ by 68. Across six cast singers the movement inside held notes spans 11 to 22 cents in the vibrato band, a slide between notes takes 46 to 58 ms for all of them, and every settled note sits 6 to 7 cents from the written pitch, 97 to 100% within 50 cents. On top of what it draws, two rules written for an earlier complaint trim every take the same way: each note is pulled to its written pitch (`tune`), and the scoop into a phrase is held to what 9 of 10 real first notes do (`ATTACK`). The tenth, the one with character, is cut by construction.
+3. **Until 07:40 on 12-28 four built-in voices did not even have their own performer.** `leo` (the man of every grid and snapshot), `nox`, `tenor` and `bright` name several singers in order of preference; the performance model did not read such a list and fell back to the first singer of its table, the first alto. So those voices were the tenor's or the bass's timbre with the first alto's pitch movement. Fixed in `tools/own.py`; the retest set's cast was named singer by singer and was not affected.
+4. **Expression sits at each singer's average.** The loudness, breath and tension inputs are "standard deviations from what this singer usually does on this sound", 0 is natural, and the performance model moves them little (the loudness curve moves 0.13 sd inside a held note). Unless a score writes accents, every word is sung at that singer's usual level: no phrase is shaped toward a word.
+5. **The spectrum moves less than a singer's, and is sharpened the same way for all.** Against the real recordings of the same singer the renders' frame-to-frame movement reads -0.3 to -1.7 standard deviations, and at depth 1 with guidance 2 the vowel contrast reads +1.6 to +2.1 above them over the grid (about +3 on the first alto): steadier and more etched than a person. The start noise is turned down to 0.6 (`temp`) because full chance was heard as shake. One sound stage (one vocoder, one polish) finishes every take.
+6. **The lessons are one way of singing.** Three quarters of every batch is trained singers in a booth singing exercises and set pieces, dry and centred; 15% is one synthetic teacher; house singing is 1% (wet clips cannot teach words, and the dry ones are few), so the `style` input has learned nothing but studio in the acoustic model. More steps of the same lessons teach the same delivery more exactly, which is what he heard.
+
+More training changed "who" and did not touch 1 to 5, so his reading of the curve is right. What the measurements say would change the delivery: timing that is learned from records and not written by rule; a performance learned from the singing he likes (the first sign is in the 43,000 performance save, where `style=house` now scoops deeper, slides slower and moves more than the studio style); and a different last stage, which is his own idea: this model as the guide, another model on top for the voice. `own.py perform` is the handover for that.
+
+## The performance model at 43,000 (measured 12-28 07:35 to 07:45)
+
+The run went on to 43,000 with the house and library clips in its lessons (the library shelf held to 20%) and stopped. Measured as the 30,000 save was, with the pinned acoustic save.
+
+The curves alone, no sound (`models/own/src/perf_test.py`: the hook, the second line and four held notes at 128 BPM, five seeds; logs `perf-pitch-30000.log`, `perf-pitch-43000.log`, `perf-cast-43000.log`), first alto:
+
+| | 30,000, studio | 43,000, studio | 30,000, house | 43,000, house |
+| --- | --- | --- | --- | --- |
+| settled notes from the written pitch | 7.2 cents, 99% within 50 | 7.0, 99% | 7.9, 99% | 6.0, 100% |
+| inside held notes: slow, vibrato band (3 to 10 Hz), flutter (cents) | 10.0, 14.6, 5.9 | 11.2, 14.4, 5.5 | 9.0, 14.1, 4.7 | 11.7, 18.6, 6.0 |
+| first note of a phrase: at the vowel's start, after 150 ms (cents) | -78, -11 | -62, -14 | +14, -3 | -127, -9 |
+| a slide between two notes | 46 ms | 58 ms | 23 ms | 64 ms |
+| the loudness curve inside held notes: slow, vibrato band (sd) | 0.13, 0.04 | 0.13, 0.05 | 0.12, 0.05 | 0.16, 0.06 |
+
+The tenor at 43,000: studio 14.8, 15.5, 7.2 cents inside held notes and a scoop of -65; house 29.9, 29.1, 11.9 and -171.
+
+Rendered with the pinned acoustic save (depth 1, guidance 2, `endlift=6`; `shake-p43.log`, `swell-p43.log`, `pin-30k-p43.log`):
+
+| | real altos | performance save 30,000 | 43,000 |
+| --- | --- | --- | --- |
+| held vowels, loudness: slow, tremor, flutter (dB) | 0.25, 0.41, 0.24 | 0.48, 0.49, 0.26 | 0.50, 0.49, 0.25 |
+| held vowels, pitch: slow, tremor, flutter (cents) | 6.5, 13.3, 5.8 | 7.2, 11.2, 4.8 | 5.8, 8.9, 4.5 |
+| slow swell by vowel length, 0.5 to 0.9 s and 0.9 to 1.4 s (arch) | 0.17 (+0.19), 0.42 (+0.67) | 0.30 (+0.53), 0.63 (+0.74) | 0.26 (+0.53), 0.64 (+0.84) |
+| three singers, three seeds: words (alto 1, alto 2, tenor); likeness | | 92% (100, 94, 83); 0.75 | 90% (100, 100, 69); 0.75 |
+| the grid, one take: words in the studio style, in the house style | | | 79%, 87% |
+
+1. **In the studio style nothing measured is better at 43,000**: pitch, swell, likeness and words are the same within the tenor's noise, and the vibrato band in rendered held vowels is lower (8.9 cents against 11.2; real altos 13.3). **It should not replace `pitch-30000` in the pin.**
+2. **The house style is where it differs, and only at 43,000**: deeper scoops into a phrase (-127 cents against -62 for the alto, -171 for the tenor), slower slides (64 ms), more movement inside held notes (the vibrato band 18.6 cents against 14.4; twice as much on the tenor), more loudness movement. At 30,000 `style=house` was the studio performance with the scoop taken out. That is the library's way of moving between and inside notes, and it is what the listener's new route wants from this model: for that route use `OWN_PITCH=pitch-43000` with `--set style=house`. Two cautions: the library's vocals are separated from mixes and reverberant, so part of the extra movement may be pitch-tracking noise that was learned as movement; and no one has heard it. A guide take in each style is in `sounds/perf-p43-studio/` and `sounds/perf-p43-house/` (the grid; data files beside the takes) for whoever judges it by ear.
+3. **Timing does not change and cannot show the library's phrasing.** The performance model draws pitch and expression inside the notes it is given. Where a syllable starts is the score's, and how long a consonant lasts is one table; the phoneme times are equal at both saves and in both styles (checked). The steering agent's counts (where in the beat and bar the records start their syllables, the spacing, how long a syllable sounds) are properties of the written line and belong to its line writer (`tools/steer.py`); there is no learned timing output here to hold against them. If placement off the grid is wanted, it has to be added as an output of the performance model or done by the route on top.
+
+## The performance as data, and a guide take (for anything built on this singer)
+
+    python3 tools/own.py perform scores/NAME.txt --out SET [--voice V] [--set key=value,...]            # the performance alone, as data; no sound; seconds
+    python3 tools/own.py perform scores/NAME.txt --out SET --guide [--voice V] [--set key=value,...]    # the same, plus the plain rendered take sung from exactly those curves
+
+For each `sound` of the score (its first take) this writes `sounds/SET/SOUND.perf.npz` and `sounds/SET/SOUND.perf.json` with the same content, and with `--guide` also `sounds/SET/SOUND-v1-1.wav` and the truth files `words.json`, `notes.json`, `phones.json` exactly as `own.py write` does. Without `--guide` no sound is made and existing files of the set are left alone. The take alone, without data, is `own.py write`.
+
+Everything is on the score's clock: frame `i` is `i / fps` seconds after beat 0 of the score (`fps` = 86.13, 11.6 ms a frame), and the rendered file starts at the same moment. Start a score's first line at beat 1 or later: consonants before the first vowel are sung ahead of the beat and would fall before the file.
+
+| per frame | what |
+| --- | --- |
+| `f0` | the pitch curve the voice is driven with, in Hz (0 outside sung sounds): slides, scoops, vibrato and drift as the performance model drew them for this take |
+| `note` | the written note, midi number (0 = none) |
+| `sung` | 1 inside a sung sound, 0 in rests and breaths |
+| `energy`, `breath`, `tension` | what the voice is asked for, in that singer's standard deviations (0 = as they usually sing that sound): the performance model's movement plus the voice's settings and the score's accents |
+| `loud_db`, `breath_db`, `tilt_db` | with `--guide` only (zeros otherwise): measured on the rendered take: loudness, noise against harmonics, highs against lows, in dB |
+
+| per phoneme | what |
+| --- | --- |
+| `phones` in the JSON; `phone`, `phone_start`, `phone_end`, `phone_syllable`, `phone_stats` in the npz | start and end in seconds, the phoneme (ARPABET; `SP` a rest, `AP` a breath), the number of its syllable in its line, then its median pitch in Hz and its mean energy, breath and tension |
+| `notes` | start, length, midi of every written note; `words` the text; `meta` (npz) or the top-level keys (JSON): score, sound, bpm, key, singer, seed, the settings that shape the performance, `fps`, and what every field is |
+
+Which models: the pin by default. `OWN_ACOUSTIC=acoustic-30000 OWN_PITCH=pitch-43000 OWN_PINSET=1` in front picks saves and keeps the pin's settings; `--set style=house` asks for the house performance (see above); `--set life=1.3,vibrato=.7,tune=.5` scale the movement, the vibrato and how exactly notes are centred; another `seed` on the score's `take` line gives another performance of the same line. From Python: `K = {}; own.perform(syl, own.voice("ana"), seed, keep=K, dry=True)` fills `K` with the timeline, `hz`, `note` and the expression curves `C` without making sound. An example of both forms is in `sounds/perf-demo/` (one line with a guide take).
 
 ## The retest set (`sounds/retest/`, sent 04:44, six files corrected 04:53; 30 files since 06:42)
 
@@ -585,6 +672,7 @@ Proof once house data is in: the same hook neutral and house (`style=house`, `ho
     python tools/own.py verify [VOICE] [NOTE]      # does each control do what it says
     python tools/own.py sweep scores/grid.txt [SETTINGS...]   # sing the score with each setting, one line of measures each (models/own/logs/sweep.log)
     python tools/own.py demo KEY LOW HIGH [VOICE] [--out FILE]   # one file that proves a control: the same line and seed at LOW, then at HIGH, with what changed
+    python tools/own.py perform scores/NAME.txt --out SET [--guide]   # the performance as data (pitch, expression, timing per frame and per phoneme), with --guide also the take sung from it
     python tools/own.py snap TAG [--downloads LABEL] | try "words" VOICE NOTE | voices | people WAV [--downloads] | round3 [--downloads]
     python tools/own.py use [acoustic=NAME pitch=NAME KEY=VALUE ... | newest]   # which checkpoints a render sings with when none is named, and with which settings (depth=1 sharp=2 endlift=6 now)
     OWN_ACOUSTIC=acoustic OWN_PITCH=pitch python tools/own.py cast [--seeds N] [--downloads]   # the same two lines in every cast voice the newest save has learned, measured
@@ -597,6 +685,7 @@ Proof once house data is in: the same hook neutral and house (`style=house`, `ho
     python models/own/src/fast_check.py [N] [--hear N]   # how real singers shorten syllables against the fast lines; --hear: can the fast lines be understood
     python models/own/src/range_test.py VOICE "k=v,..." ...   # words and brightness per setting
     python models/own/src/nus.py [--read]          # NUS-48E -> clips in the data contract (the prep loop runs it)
+    OWN_PITCH=pitch-43000 python models/own/src/perf_test.py [VOICE,...] [STYLE,...]   # the performance model alone: pitch and loudness movement inside notes, scoops, slides
     python models/own/src/endings3_test.py "name:ACOUSTIC,PITCH:settings" ...   # word endings over three seeds (the bar for a pin move); realend_test.py, relstat_test.py: the same on the real clips
     python models/own/src/sharp_tone_test.py depth=1,sharp=2 depth=1,sharp=1.5   # tone, words, likeness and the top band per setting
     python models/own/src/retest.py pick | sing | old | one | sharp | speech ...   # the retest set: choose the cast, sing it, one file again, a pair with one setting changed, people known from speech only
@@ -623,6 +712,7 @@ Every key can be set for a whole render without touching the score: `python tool
 | `tune` | 0..1 (.7) | how exactly notes are centred on the written pitch |
 | `clarity` | -2..2 (0) | consonant firmness. On version 2 anything above 0 costs words (it fills in the silence of stops). On version 3 it acts on the release only, and at the pin it still does not help: `clarity=1` lowers the release (-4.0 against -2.2 dB against the vowel's highs) and costs words (81% against 87%). Leave it at 0; for word endings use `endlift` |
 | `ending` | -1..1 (0) | version 3: 0 releases every final stop before a rest, -1 leaves endings as people often leave them, 1 also releases the ones people swallow |
+| `pitch` | a singer's name ('' = the voice's own) | who performs the line (pitch movement, vibrato, scoops), when that should be someone other than the singer whose timbre is used. A voice that names several singers in order of preference (written with a bar between the names) is performed by the first one the performance save knows (it was the first alto for every such voice until 12-28 07:40) |
 | `closure` | 0..1 (0) | guidance by sound: that share of the guidance (`sharp`) is taken off the closure of every word-final stop (the silence before its release), which guidance otherwise draws 4 to 5 dB deeper than the same save draws it unguided. At 1 the closure comes 2.6 to 3 dB up, toward what sung recordings have; words and likeness unchanged. Off by default |
 | `endlift` | 0..9 dB (6 with the pinned pair; 0 for a checkpoint named outright; fitted per save: the saves from 44,000 on need about 0) | a producer's consonant lift: the release of every word-final t, d, k, g, p, b the model released is raised that much between about 2 and 5 kHz, where the model's releases are 7 dB thinner than studio singers'. 6 brings the release level with a real one (see "Word endings at depth 1"); 0 = as sung. Does nothing to s sounds, closures or stops the model swallowed |
 | `even` | 0..1 (0) | takes that share of the slow wander of loudness out of each held vowel of 0.3 s and more, keeping the note's own line and arch (see "At the pin, and the slow swell"); amount not settled |
@@ -718,9 +808,9 @@ Its ruler (576 vowel starts): no overall lean (+3 ms at 128 BPM, 0 at 140; mean 
 - Evaluation agent: `judge.py progress` reads the newest save, renders by default read the pinned pair: when a version 3 save beats the pinned pair on your three-seed numbers, say so and the pin moves. Sweep `temp` (1, 0.6, 0.4) beside `depth` at the next checkpoint: I measured loudness shake, words and endings, not your mud figure.
 - Coordinator: for the listener's A/B on shakiness, `--set temp=1` against `--set temp=0.6` on the same line and seed isolates the decoder (the measured cause); your B take (`life=0.3,vibrato=0.4`) isolates the performance model.
 
-## Known problems and next steps (in order)
+## Known problems as they stood when training ended (in order)
 
-1. **Tonight**: follow the plan at the top of this file. Running: the main acoustic run (restarted 06:18 from 41,000 with the teacher's word endings out of the lessons, to 167,000; it resumes with `MallocLargeCache=0 OWN_NOPREP=1 OWN_ROOMS=.12 OWN_FLOWT=.2 nohup caffeinate -i -s models/own/.venv/bin/python tools/own.py train acoustic --steps N --batch 24 >> models/own/logs/run-acoustic.out 2>&1 &`, no `--grow`; `models/own/src/restart_at.sh STEP N ENV...` does a restart right after a save and logs it); the prep loop. **Paused: the performance run, at 38,000** (to free the chip; `OWN_NOPREP=1 nohup caffeinate -i -s models/own/.venv/bin/python tools/own.py train pitch --steps 5000 --share lib=.2 >> models/own/logs/run-pitch.out 2>&1 &` resumes it). The performance saves after 20,000 did not measure better on words (20,000: 90 to 93%; 30,000: 85 to 92%; 35,000: 87%, see the pin table), so it is not urgent. The tone shelf is off (`OWN_TONE`).
+1. **Nothing is running and nothing is planned for the acoustic model** (see "Closing entry" for the state and the commands). The items below are the open problems as they stood when training ended, for whoever takes it up again; the first thing to read is what "the same style" most likely is, because more steps do not answer it.
 2. **Word endings** are the open fault the listener named first. The release now measures like a real one (by `endlift=6` at the pinned save, by itself from 44,000 on). Watched, not barred: the closures are deeper than a singer's (-32 dB at 30,000, -36 dB after; studio singers -25, sung NUS-48E -30) and the whole stop's mean loudness fell after 30,000 (-1.26 sd to -1.58) and is coming back since the teacher's endings left the lessons at 41,000 (-1.41 at 44,000). Hold every 5,000 save against the release bar (`endings3_test.py`, three seeds). If the closures have not come back toward -32 dB by 55,000, the next suspects are the release weight of 6 in the loss (it rewards a sharp rise from a deep closure) and the house and run teacher lines still drawn ahead. If his ear says the lifted ending still is not finished, the next render-side step is `closure=1` beside it, then the length of the final stop.
 3. **At every 5,000 steps** (the snapshot logs itself): `python tools/judge.py progress` (three seeds), `OWN_ACOUSTIC=acoustic OWN_PITCH=pitch python tools/own.py cast`, `ending_test.py`, `shake3_test.py`. Move the pin (`own.py use newest`, or a numbered pair) when version 3 beats the pinned pair on words, word endings and mud. Watch words as the shares move (rule under "What each batch is made of"); next step up for `world` is 50%.
 4. **The retest** (called by the coordinator after the house material is trained in): the cast on the same lines (`own.py cast --downloads`), the hook neutral against `style=house`, the temp A/B, round 3 of the invented people. Nothing goes to `~/Downloads` before that.

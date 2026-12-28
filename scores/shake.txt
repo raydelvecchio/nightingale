@@ -1,0 +1,6 @@
+# the listener's test sentence as a two-bar house hook: "shake" and "right" land on downbeats (beats count from 0, the file starts one bar before)
+bpm 128
+key A minor
+sound shake
+take body=ana
+@2.5 my:A4:0.5 boo/ty:A4/G4:0.5/0.5 shake:A4:1 from:G4:0.5 the:E4:0.5 left:G4:1 to:E4:0.5 the:G4:0.5 right:A4:2
