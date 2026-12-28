@@ -227,6 +227,7 @@ A whole line can also be written for a song instead of by hand: `python tools/st
 | 13 | Auditions page | `./nightingale audition` | in daily use |
 | 14 | House vocals as training data, and an aligner | `tools/corpus.py`, `tools/align.py`, `tools/gather.py` | truth test built (36 mixes with known voices); separators being compared; the web collector is fetching |
 | 15 | Steering and matching a track | `tools/steer.py` | working on our own model: a score is re-fitted to a track's tempo, key and swing, gets harmony and a double, and is locked to the beat. Lead vowels land within 6 to 7 ms of the beat on average, measured with a timing ruler that is itself right to 6.5 ms on real singers. Reading a track's key and bar line was right on 2 of 3 songs. Two takes sent, not rated |
+| 16 | Spoken and chanted hooks from a described voice, on the grid, with a dial from speech toward song | `tools/chant.py` | first takes in front of the listener, not rated. A described voice (the speech model of `tools/cast.py`) says the line several ways; the reading that needs the least handling is put on the 16ths by cutting or opening pauses and stretching vowels at most 1.3 times; a dial moves each syllable's pitch toward a written note. Notes: `notes/chant.md` |
 
 ## How a test is judged
 

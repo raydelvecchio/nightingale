@@ -129,7 +129,9 @@ def ctx(a, b, w):
 
 def cands(B, t, side, D, rng):
     """Pieces that can give one half of a syllable: (cost, piece, how many of its own consonants on that side are used)."""
-    U = B["U"]; want = t["on"] if side == "H" else t["co"]; near = lambda ids: any(abs(U[i]["st"] - t["m"]) <= D["reach"] for i in ids); pool = []
+    U = B["U"]; want = t["on"] if side == "H" else t["co"]; pool = []
+    edge = (side == "H" and t["pv"] == "SP" and t["on"][:1] == ("HH",))  # a phrase that starts on an h needs one that started a phrase: an h after a vowel is that vowel, whispered
+    near = lambda ids: any(abs(U[i]["st"] - t["m"]) <= D["reach"] and (not edge or U[i]["pv"] in ("SP", "AP")) for i in ids)
     levels = [(want, len(want), 0.)] + ([(want[-1:] if side == "H" else want[:1], 1, 2.5)] if len(want) > 1 else []) + [(None, 0, 3.5)]
     for cons, n_own, pen in levels:  # the whole half as the singer sang it; else (only when no such piece lies within reach) its nearest consonant; else the vowel alone, its consonants borrowed
         ids = B["vow"].get(t["v"], []) if cons is None else B["head"].get((cons, t["v"]), []) if side == "H" else B["tail"].get((t["v"], cons), [])
@@ -257,6 +259,7 @@ def layout(B, T, plan, D, lead, fixed=None):
         same = lambda a, b: a["c"] == b["c"] and abs(a["P"][-1] + 1 - b["P"][0]) < .01
         s["xl"] = 0 if p and same(p, s) else 4 if p and p["w"] == "v" and s["w"] == "v" else 2 if p else 3; s["xr"] = 0 if q and same(s, q) else 4 if q and q["w"] == "v" and s["w"] == "v" else 2 if q else 6
         if not p and u["pv"] == "SP" and s["P"][0] <= (u["ons"][0][0] if u["ons"] else u["va"]): s["lo"] = max(0, s["lo"] - 4)
+        if not p and u["pv"] not in ("SP", "AP"): s["fade"] = len(s["P"]) if s["ph"] == "HH" else min(len(s["P"]), max(3, len(s["P"]) // 2) if s["w"] == "on" else 3)  # a phrase begins on a piece that did not begin one: its first frames still carry the end of the sound before it, so it fades in
         if not q and u["nx"] in ("SP", "AP") and s["P"][-1] >= (u["cos"][-1][1] if u["cos"] else u["ve"]) - 1: s["hi"] = min(u["n"] - 1, s["hi"] + 6)
         s["g"] = DB * (D["level"] * float(np.clip(B["lev0"] - u["lev"], -9, 9)) + 2. * T[s["k"]]["vel"])
     run = []  # syllable k runs on into k+1 as it did in the recording, over the same interval: the singer's real move between the two notes can be kept
@@ -284,6 +287,7 @@ def lay(B, segs, n, D):
         if i1 <= i0: continue
         lo = np.floor(ext).astype(int); hi = np.minimum(lo + 1, len(C["mel"]) - 1); fr = (ext - lo)[:, None].astype("f4"); m = np.asarray(C["mel"][lo], "f4") * (1 - fr) + np.asarray(C["mel"][hi], "f4") * fr + s["g"]
         if s.get("tone") is not None: m[xl:xl + len(P)] += s["tone"][1][:, None] * s["tone"][0][None]
+        if s.get("fade"): m[:xl + s["fade"]] += DB * np.linspace(-40 if s["ph"] == "HH" else -30, 0, xl + s["fade"], endpoint=False)[:, None]
         pf = ext if s["w"] != "v" or D["rate"] == 1 else np.clip(P[0] + (ext - P[0]) * D["rate"], s["lo"], s["hi"]); f = np.interp(pf, np.arange(len(C["fast"])), C["fast"])
         q = np.stack([np.interp(ext, np.arange(len(C["slow"])), C["slow"]), f, np.full(len(ext), s["shift"]), np.full(len(ext), s["pw"])]) * w[None]
         mel[i0:i1] += (m * w[:, None])[o:o + i1 - i0]; ws[i0:i1] += w[o:o + i1 - i0]; P4[:, i0:i1] += q[:, o:o + i1 - i0]

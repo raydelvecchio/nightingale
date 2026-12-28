@@ -23,10 +23,10 @@ Nothing here is a singing model. The voice is speech from a described speaker; t
 import glob, json, math, os, re, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); TOOLS = f"{ROOT}/tools"; HOME = f"{ROOT}/cast/_chant"
-CASTPY = f"{ROOT}/models/cast/.venv/bin/python"; OWNPY = f"{ROOT}/models/own/.venv/bin/python"; PY = f"{ROOT}/.venv/bin/python"
+CASTPY = f"{ROOT}/models/cast/.venv/bin/python"; OWNPY = f"{ROOT}/models/own/.venv/bin/python"; CORPUSPY = f"{ROOT}/models/corpus/.venv/bin/python"; PY = f"{ROOT}/.venv/bin/python"
 for _k in ("OMP_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"): os.environ.setdefault(_k, "4")
 os.environ["MallocLargeCache"] = "0"
-_want = {"read": CASTPY, "_voc": OWNPY}.get(sys.argv[1] if len(sys.argv) > 1 else "", PY)
+_want = {"read": CASTPY, "_voc": OWNPY, "_acc": CORPUSPY}.get(sys.argv[1] if len(sys.argv) > 1 else "", PY)
 if __name__ == "__main__" and os.path.exists(_want) and os.path.realpath(sys.prefix) != os.path.realpath(os.path.dirname(os.path.dirname(_want))):
     os.execv(_want, [_want, os.path.abspath(__file__), *sys.argv[1:]])  # each step runs where its model lives: speech in models/cast, the sound generator in models/own
 try: os.nice(10) if __name__ == "__main__" else None
@@ -291,12 +291,15 @@ def edit(x, segs, new, add):
     return e, at
 
 
-def dial_curve(times, hz, spans, notes, d):
-    """The dial on a pitch curve. times, hz: voiced points. spans: (start, end) of each syllable in the same clock. notes: Hz per syllable.
+def dial_curve(times, hz, spans, notes, d, vowels=None):
+    """The dial on a pitch curve. times, hz: voiced points. spans: (start, end) of each syllable in the same clock. notes: Hz per syllable. vowels: (start, end) of each
+    syllable's vowel: its middle pitch is the syllable's centre (a long l or r before the vowel often sits far under it and would drag the centre down).
     lf' = lf + c * (note - centre) - (1 - m) * (lf - centre): c goes 0 to 1 over the first half of the dial, m (how much of the syllable's own movement stays) 1 to 0.1 over the second."""
     lf = np.log2(np.asarray(hz, float)); t = np.asarray(times, float); c = min(1., 2 * d); m = 1. if d <= .5 else 1 - 1.8 * (d - .5); cen = []
-    for a, b in spans:
-        k = (t >= a) & (t < b); cen.append(float(np.median(lf[k])) if k.sum() >= 2 else None)
+    for i, (a, b) in enumerate(spans):
+        k = (t >= vowels[i][0]) & (t < vowels[i][1]) if vowels else np.zeros(len(t), bool)
+        if k.sum() < 2: k = (t >= a) & (t < b)
+        cen.append(float(np.median(lf[k])) if k.sum() >= 2 else None)
     known = [x for x in cen if x is not None]; base = float(np.median(known)) if known else 0.
     cen = [x if x is not None else base for x in cen]; off = [math.log2(n) - x for n, x in zip(notes, cen)]; mid = [(a + b) / 2 for a, b in spans]; g = .03
     xs = []; oc = []; cc = []   # level inside each syllable, a short glide (2 * g seconds) across each boundary
@@ -311,7 +314,7 @@ def psola(e, vow, spans, notes, d, lo, hi):
     if d > 0 and notes:
         pt = call(mn, "Extract pitch tier"); n = int(call(pt, "Get number of points"))
         if n > 4:
-            tt = [call(pt, "Get time from index", i) for i in range(1, n + 1)]; hz = [call(pt, "Get value at index", i) for i in range(1, n + 1)]; nh, cen, off = dial_curve(tt, hz, spans, notes, d)
+            tt = [call(pt, "Get time from index", i) for i in range(1, n + 1)]; hz = [call(pt, "Get value at index", i) for i in range(1, n + 1)]; nh, cen, off = dial_curve(tt, hz, spans, notes, d, [(a, b) for a, b, _ in vow])
             call(pt, "Remove points between", 0, len(e) / SR + 1)
             for a, b in zip(tt, nh): call(pt, "Add point", a, float(b))
             call([pt, mn], "Replace pitch tier"); info = dict(centres=cen, moved_st=[12 * o * min(1., 2 * d) for o in off])
@@ -530,7 +533,7 @@ def _voc(job):
     lp = int(np.ceil(1.5 / lo * SR)); rp = HOP * ((len(e) - 1) // HOP + 1) - len(e) + lp + 1
     f = parselmouth.Sound(np.pad(e.astype("f8"), (lp, rp)), SR).to_pitch_ac(time_step=HOP / SR, pitch_floor=lo, pitch_ceiling=hi).selected_array["frequency"]; f = np.pad(f, (0, max(0, n - len(f))))[:n]; t = np.arange(n) * HOP / SR; v = f > 0; info = {}
     if j["d"] > 0 and j["notes"] and v.sum() > 4:
-        nh, cen, off = dial_curve(t[v], f[v], j["spans"], j["notes"], j["d"]); f = f.copy(); f[v] = nh; info = dict(centres=cen, moved_st=[12 * o * min(1., 2 * j["d"]) for o in off])
+        nh, cen, off = dial_curve(t[v], f[v], j["spans"], j["notes"], j["d"], [(a, b) for a, b, _ in j["vow"]]); f = f.copy(); f[v] = nh; info = dict(centres=cen, moved_st=[12 * o * min(1., 2 * j["d"]) for o in off])
     k = np.ones(n)   # how much longer each frame's stretch of sound becomes
     for a, b, q in j["vow"]: k[(t >= a) & (t < b)] = q
     to = np.concatenate([[0.], np.cumsum(k)]) * HOP / SR; m = int(to[-1] * SR / HOP); src = np.interp(np.arange(m) * HOP / SR, to[:-1], np.arange(n)); i0 = np.clip(np.floor(src).astype(int), 0, n - 1); i1 = np.clip(i0 + 1, 0, n - 1); w = (src - i0)[:, None]
@@ -587,6 +590,58 @@ def take(name, path, words=None, who="a recording of a real person"):
     json.dump(rows + [r], open(f"{d}/readings.json", "w"), indent=1); say(f"  real-0  {r['seconds']} s, {r['syl_per_s']} syl/s, speaks around {r['median']}; words: {words}"); return r
 
 
+# ---------------------------------------------------------------- does a description steer the accent? cues a speech recogniser can hear (runs in models/corpus)
+PROBE = "i can't park the car over there this water is very hot it is better than last night"
+PROBE_TEXT = "I can't park the car over there. This water is very hot, it is better than last night."
+# cue: (what it means, [(word number in PROBE, the dictionary's sound, which one of that sound in the word)], the sound heard instead when the cue is present; None = how clearly the dictionary's own sound is there)
+CUES = dict(
+    r_kept=("the r after a vowel is said (park, car, there): American yes, London and Nigerian no", [(2, "R", 0), (4, "R", 0), (6, "R", 0)], None),
+    er_kept=("the last sound of over, water, better is r-coloured: American yes, London no", [(5, "ER", 0), (8, "ER", 0), (14, "ER", 0)], "AH"),
+    broad_a=("can't and last with the long a of London (ah), against the American a", [(1, "AE", 0), (16, "AE", 0)], "AA"),
+    th_as_d=("the, there, this, than begin with d: London street speech, Nigerian, Spanish accent", [(3, "DH", 0), (6, "DH", 0), (7, "DH", 0), (15, "DH", 0)], "D"),
+    i_as_ee=("this, is, it with the vowel of 'see': Spanish accent", [(7, "IH", 0), (9, "IH", 0), (12, "IH", 0), (13, "IH", 0)], "IY"),
+    z_as_s=("is ends in s, not z: Spanish accent", [(9, "Z", 0), (13, "Z", 0)], "S"),
+    v_as_b=("very and over with b for v: Spanish accent", [(10, "V", 0), (5, "V", 0)], "B"),
+    round_o=("hot with the rounded o of England, against the American ah", [(11, "AA", 0)], "AO"))
+
+
+def _acc(job):
+    import align
+    J = json.load(open(job)); out = []
+    for wav in J["wavs"]:
+        y, sr = sf.read(wav, dtype="float32", always_2d=True); y = y.mean(1); lp = align.posteriors(y, mix=0.); W = PROBE.split(); r = align.align(y, [(w, None, None) for w in W], lp=lp, flex=False); row = dict(wav=wav, sure=r["sure"] if r else 0.)
+        if r:
+            seg = {}
+            for ph, a, b, w in zip(r["ph"], r["starts"], r["ends"], r["word"]): seg.setdefault((w, ph), []).append((int(a * align.FPS), max(int(a * align.FPS) + 1, int(b * align.FPS))))
+            for cue, (_, where, alt) in CUES.items():
+                v = []
+                for w, ph, k in where:
+                    if (w, ph) not in seg or k >= len(seg[(w, ph)]): continue
+                    a, b = seg[(w, ph)][k]; own_ = lp[a:b, align.PID[ph]].mean(); v.append(float(own_ if alt is None else lp[a:b, align.PID[alt]].mean() - own_))
+                row[cue] = float(np.mean(v)) if v else None
+        out.append(row)
+    json.dump(out, open(J["out"], "w"))
+
+
+def accent(names):
+    """Each voice's readings of the test sentence (chant.py read NAME "who" probe), scored on cues a speech recogniser can hear. The numbers are log-odds: over 0 the cue is
+    heard, under 0 the dictionary's (American) sound is; r_kept is how clearly an r is there (near 0: clear; very negative: none). A measure of whether the description moved
+    the pronunciation, not of whether a person would call it that accent."""
+    import tempfile
+    R = {n: [r for r in readings(n) if clean_words(r["words"]) == PROBE and r["lost"] <= .2] for n in names}
+    with tempfile.TemporaryDirectory() as td:
+        json.dump(dict(wavs=[f"{HOME}/{n}/{r['id']}.wav" for n in names for r in R[n]], out=f"{td}/out.json"), open(f"{td}/job.json", "w")); room()
+        q = subprocess.run([CORPUSPY, os.path.abspath(__file__), "_acc", f"{td}/job.json"], capture_output=True, text=True, env={**os.environ, "CORPUS_THREADS": "4"})
+        if not os.path.exists(f"{td}/out.json"): raise SystemExit("the accent listener did not answer:\n" + q.stdout[-500:] + q.stderr[-1500:])
+        rows = {r["wav"]: r for r in json.load(open(f"{td}/out.json"))}
+    say(f"{'voice':10s} {'takes':>5s} " + " ".join(f"{c:>9s}" for c in CUES) + f" {'pitch':>6s} {'syl/s':>6s}   who"); res = {}
+    for n in names:
+        rr = [rows[f"{HOME}/{n}/{r['id']}.wav"] for r in R[n]]; m = {c: [x[c] for x in rr if x.get(c) is not None] for c in CUES}; res[n] = {c: (float(np.mean(v)), float(np.std(v))) if v else None for c, v in m.items()}
+        say(f"{n:10s} {len(rr):5d} " + " ".join((f"{np.mean(v):+5.1f}±{np.std(v):3.1f}" if v else "        -") for v in m.values()) + f" {np.median([r['hz'] or 0 for r in R[n]]):6.0f} {np.median([r['syl_per_s'] for r in R[n]]):6.1f}   {R[n][0]['who'][:70] if R[n] else ''}")
+    for c, (what, _, _) in CUES.items(): say(f"  {c}: {what}")
+    json.dump(res, open(f"{HOME}/accent.json", "w"), indent=1); return res
+
+
 def opts(a):
     pos = []; o = {}; i = 0
     while i < len(a):
@@ -602,6 +657,8 @@ def main(a):
     if not a: print(__doc__); return
     c = a[0]; pos, o = opts(a[1:])
     if c == "_voc": _voc(pos[0])
+    elif c == "_acc": _acc(pos[0])
+    elif c == "accent" and pos: accent(pos)
     elif c == "read" and len(pos) >= 3: read(pos[0], pos[1], pos[2], tuple((o.get("styles") or "hype,cool,chant").split(",")), int(o.get("n", 3)), int(o.get("seed", 0)), float(o.get("heat", .9)), o.get("text"))
     elif c == "readings" and pos:
         for r in readings(pos[0]): say(f"  {r['id']:16s} {r['seconds']:4.1f} s  {r['syl_per_s']:4.1f} syl/s  pitch {r['median']} ({r['low']}-{r['high']})  words lost {r['lost']:.0%}  heard: {r['heard']}")
