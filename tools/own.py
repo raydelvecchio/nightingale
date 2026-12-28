@@ -1285,7 +1285,7 @@ def timeline(syl, durs, lead=.45, tail=.4):
 
 
 # ---------------------------------------------------------------- voices
-VKEYS = dict(mix="", pitch="", breath=0., tension=0., energy=0., vibrato=1., tech="", oct=0., steps=24., depth=.3, life=1., clarity=0., sharp=1., tune=.7, style="", like="", ref="", size=0., ending=0., accent="", temp=.6, room=0., apart=0., likeness=1., lang="")
+VKEYS = dict(mix="", pitch="", breath=0., tension=0., energy=0., vibrato=1., tech="", oct=0., steps=24., depth=.3, life=1., clarity=0., sharp=1., tune=.7, style="", like="", ref="", size=0., ending=0., accent="", temp=.6, room=0., apart=0., likeness=1., lang="", even=0.)
 # Settings are the ones measured to keep the words (models/own/src/range_test.py, 12-28): belt was tension 1.5, energy 1.5, tech mix, which an accented word
 # pushed past where words survive (0 to 10% heard); wisp was breath 1.5, tension -1 (78%; now 96% at the same darkness of tone).
 BUILTIN = dict(  # the names vocal.py scores already use, sung by learned singers; replaced by better ones as more singers are trained
@@ -1567,7 +1567,19 @@ def perform(syl, V, seed=1, lead=.45, stage="net", f0=None):
     lang_ = torch.tensor([LANGS.index(V["lang"])], device=DEV) if V.get("lang") and net.cfg.get("dom") else None
     ph_, pos_ = sounds(tl, V, ck)
     mel = net.sing(T(ph_), T(hz), e, T(tech), T(controls(tl, V, live, ph_ if ck.get("rel") else None)), T(pos_), lang_, _style(V, net), torch.tensor([V["size"] / 12], device=DEV) if net.cfg.get("shift") else None, None, _accent(V, net), _room(V, net), steps=int(V["steps"]), start=1 - float(os.environ.get("OWN_DEPTH", V["depth"])), gen=g, aux_only=float(os.environ.get("OWN_DEPTH", V["depth"])) <= 0, g=float(os.environ.get("OWN_SHARP", V["sharp"])), gv=float(V["likeness"]))[0].cpu().numpy()
+    if V.get("even"): mel = evened(mel, tl, float(V["even"]))
     return vocode(mel, hz), tl["lead"]
+
+
+def evened(mel, tl, k):
+    """Held vowels with their slow swell reduced: inside every vowel of 0.3 s and more, the loudness movement under 3 Hz that is left after a straight line
+    (a note may still grow or fade) is turned down by k (0 = as sung, 1 = none left). A gain per frame, the same for every band: no sound is reshaped."""
+    mel = mel.copy(); e = .5 * np.log(np.mean(np.exp(2 * mel.astype("f8")), 1) + 1e-12); g = np.zeros(len(mel)); b = np.flatnonzero(np.diff(tl["idx"][:len(mel)], prepend=-1, append=-1)); isv = ISV[tl["ph"][:len(mel)]]
+    for a, z in zip(b[:-1], b[1:]):
+        if not isv[a] or z - a < 26: continue
+        s_ = box(e[a:z], min(29, (z - a) // 2 * 2 - 1)); t = np.arange(z - a); r = s_ - np.polyval(np.polyfit(t, s_, 1), t); w = np.minimum(1., np.minimum(t + 1, z - a - t) / 6.)  # eased in and out over the vowel's first and last frames
+        g[a:z] = -k * r * w
+    return (mel + np.clip(g, -.5, .5)[:, None]).astype(mel.dtype)
 
 
 # ---------------------------------------------------------------- stage 1: the voicebank (no network): real units of one singer, re-timed and re-pitched
@@ -1859,7 +1871,7 @@ def snap(tag, stage="net", dl=False):
         except Exception as e: six = f" Lines of sixteenths: not measured ({e})."
         try:
             pin = ", ".join(f"{k}={v:g}" for k, v in _use().get("set", {}).items()) or "the plain defaults"; R = cast(seeds=1, only=SNAPCAST)
-            six += f" All of it sung at the pin's settings ({pin}). The cast ({len(R)} voices, one seed, both hook lines): words {np.mean([r['words'] for r in R.values()]):.0%}, {np.mean([r['own'] for r in R.values()]):.2f} like their own singer, {sum(r['best'] == k for k, r in R.items())} of {len(R)} taken for their own singer."
+            six += f" All of it sung at the pin's settings ({pin}). The cast ({len(R)} voices, one seed, both hook lines): words {np.mean([r['words'] for r in R.values()]):.0%}, {np.nanmean([r['own'] for r in R.values()]):.2f} like their own singer, {sum(r['best'] == k for k, r in R.items())} of {len(R)} taken for their own singer."
             open(f"{OWN}/logs/renders.log", "a").write(f"{tag} cast words {np.mean([r['words'] for r in R.values()]):.0%} own {np.mean([r['own'] for r in R.values()]):.2f}\n")
         except Exception as e: six += f" The cast: not measured ({e})."
         m = lambda k: float(np.mean([v[k] for v in NUM.values() if k in v])); ps = (_models().get("pitch") or {}).get("step", 0)
@@ -1981,8 +1993,8 @@ def cast(seeds=2, dl=False, bpm=128, only=None, sets=""):
     apart the real singers are. One line in the research log. Files: models/own/renders/cast-STEP/ (or ~/Downloads with --downloads, for a retest)."""
     M = _models(); ck = M["acoustic"]; step = ck["step"]; out = os.path.expanduser("~/Downloads") if dl else f"{OWN}/renders/cast-{step}"; os.makedirs(out, exist_ok=True); E = {}
     for d in glob.glob(f"{FEAT}/*") + glob.glob(f"{FEATX}/*"):
-        fs = sorted(glob.glob(f"{d}/*.emb.npy"))[::5]
-        if "~" not in d and not os.path.basename(d).startswith("T-") and len(fs) > 20: v = np.stack([np.load(f) for f in fs]).mean(0); E[os.path.basename(d)] = v / np.linalg.norm(v)
+        fs = sorted(glob.glob(f"{d}/*.emb.npy"))[::3]  # every analysed real singer with eight clips or more of these (it was 20 of every fifth: the NUS singers, 80 clips each, were left out and could not be "taken for their own singer")
+        if "~" not in d and not os.path.basename(d).startswith(("T-", "H-", "WET-", "SP-")) and len(fs) >= 8: v = np.stack([np.load(f) for f in fs]).mean(0); E[os.path.basename(d)] = v / np.linalg.norm(v)
     who = [(s_, what) for s_, what in CAST if s_ in ck["spk"] and (not only or any(s_.startswith(o) for o in only))]; skip = [s_ for s_, _ in CAST if s_ not in ck["spk"]]; R = {}; tot = []
     print(f"cast at acoustic step {step}: {len(who)} of {len(CAST)} voices learned" + (f" (not yet: {', '.join(skip)})" if skip else ""), flush=True)
     for s_, what in who:

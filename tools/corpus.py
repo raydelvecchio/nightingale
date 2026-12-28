@@ -166,13 +166,13 @@ def _guard(name, start, floor, room):
         if k % 6 == 0: log(f"{name}: waiting, {free_memory():.0f}% of memory is free ({start:.0f}% is wanted), this job's processes hold {total():.1f} GB of {BUDGET:.0f}" + (", the first look is still needed (fewer than 40 tracks wait)" if _alive("corpus-rank.lock") else ""))
         k += 1; time.sleep(20); aside()
     def watch():
-        over = 0
+        since = None   # when the total first went over the budget (by the clock: measuring every process takes seconds, so counting rounds let a minute become two)
         while True:
             time.sleep(10)
             if free_memory() < floor: log(f"! {name} ended itself: only {free_memory():.0f}% of memory is free (under {floor:.0f}%). Run it again when there is room."); back(); os._exit(3)
-            over = over + 1 if total() > BUDGET else 0
-            if over: aside()
-            if over >= 6: log(f"! {name} ended itself: this job's processes held more than {BUDGET:.0f} GB for a minute ({total():.1f}). Run it again when there is room."); back(); os._exit(3)
+            tot = total(); since = (since or time.time()) if tot > BUDGET else None
+            if since: aside()
+            if since and time.time() - since >= 60: log(f"! {name} ended itself: this job's processes held more than {BUDGET:.0f} GB for a minute ({tot:.1f}). Run it again when there is room."); back(); os._exit(3)
     threading.Thread(target=watch, daemon=True).start(); guard.lock = f
 
 
