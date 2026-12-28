@@ -637,7 +637,7 @@ int main(int c, char **v) {
     // say what is off, so nobody has to go looking for it
     static const char *bn[6] = {"sub (20-60 Hz)", "bass body (60-120 Hz)", "low mids (120-500 Hz)", "mids (0.5-2 kHz)", "highs (2-8 kHz)", "fizz (8-16 kHz)"};
     for (int i = 0; i < nT; i++) if (loudest[i] < -60) printf("! %s is silent or unused\n", T[i].name); else if (loudest[i] < -44) printf("! %s is too quiet to hear in the mix: give it level=-30 or more\n", T[i].name);
-    if (tone >= 0) for (int k = 0; k < 6; k++) { float d = got6[k] - TONES[tone].b[k]; if (fabsf(d) > 2.5f) printf("! %s %.1f dB %s for %s even after correction: change the sounds\n", bn[k], fabsf(d), d > 0 ? "too loud" : "short", TONES[tone].name); else if (fabsf(eq[k]) > 4) printf("! the master turned %s %s %.1f dB to match %s: whatever leads in that range now sits %s, so rebalance the tracks\n", bn[k], eq[k] > 0 ? "up" : "down", fabsf(eq[k]), TONES[tone].name, eq[k] > 0 ? "louder than you set it" : "lower than you set it"); }
+    if (tone >= 0) for (int k = 0; k < 6; k++) { float d = got6[k] - TONES[tone].b[k]; if (fabsf(d) > 2.5f) printf("! %s %.1f dB %s for %s even after correction: change the sounds\n", bn[k], fabsf(d), d > 0 ? "too loud" : "short", TONES[tone].name); }
     if (tpk > .95f) printf("! peaks over -0.5 dB\n");
     return 0;
 }

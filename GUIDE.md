@@ -66,7 +66,7 @@ One statement per line. `#` starts a comment. A step is a 16th note; 16 steps ar
 **level**: on any track, sets how loud its loud moments are, in dB, after every filter, drive and effect. Use it instead of `gain`: it always does what it says. Kick, snare and bass sit around -9 to -14, chords and voices -14 to -18, hats and air -24 to -30.
 
 **track kinds**: kick, hat, clap, snare, perc, shaker, ride, crash, riser, down, impact, synth, vox, kit, keys.
-Any track: `level` dB (or `gain`), `pan`, `hp`, `lp`, `drive`, `duck` 0-1 (dips under the kick) with `rel` seconds, `rev` with `size`, `dly` with `dtime` steps and `dfb`, `crush` (old sampler rate, Hz), `wow` (tape wobble, ms).
+Any track: `level` dB (or `gain`), `lead=1` (this track is in front, usually the voice: the master leaves it out when it measures the balance, so it is not turned down to fit), `pan`, `hp`, `lp`, `drive`, `duck` 0-1 (dips under the kick) with `rel` seconds, `rev` with `size`, `dly` with `dtime` steps and `dfb`, `crush` (old sampler rate, Hz), `wow` (tape wobble, ms).
 Feel, on any track: `loose` (random timing, ms), `push` (always late by ms, minus is early), `vary` 0-1 (each hit a little different), `hum` (loudness differences), `drift` (slow wandering, octaves).
 kit: `set=NAME` plays recordings from `sounds/NAME`, a new take each hit. `pitch`, `decay`, `back=1` reverse, `loop=1` fills held notes, `trigger=1` makes it duck the others as a kick does, `art=NAME` is the sound `x` plays.
 keys: `set=piano`, `set=sax` or `set=vibes` plays a recorded instrument by note, like a synth track. `r` is the ring after the finger lifts, `strum` the ms between fingers.

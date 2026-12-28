@@ -6,6 +6,10 @@ Best to worst: **their own voice**, **real singers** through `./nightingale sing
 
 What made earlier voices sound fake, so nobody repeats it: text-to-speech of any kind, tuning onto exact notes, moving a hook around in pitch, echo throws on every word, stretching a line to fit a bar, and flat sentences read by someone who was not performing.
 
+## A voice in front of a track
+
+Give the track that carries the lead vocal `lead=1`. The master measures the balance of the band without it, so a voice in front is not turned down to make the whole mix match the `tone` target (a sparse beat with a loud voice lost 5.7 dB of the voice's range before this existed). Set how loud it is with `level`, around -11 to -14 for a lead.
+
 ## Auditions
 
 You cannot hear, and a voice can pass every measurement and still sound like a machine. So the person judges voices, not you.
