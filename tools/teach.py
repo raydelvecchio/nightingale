@@ -415,12 +415,14 @@ def free():
     except Exception: return 100
 
 
-def make(total, voices, plans=None, kind="general"):
+def make(total, voices, plans=None, kind="general", limit=0, quiet=False, resume=None):
     """Write every clip that is not there yet: clips 0 to total-1 as plan() decides them, or the plans given (the lines of data-record/teacher.jsonl, to make a deleted set again)."""
     try: os.nice(max(0, 10 - os.nice(0)))  # never in the way of whoever is listening or training
     except OSError: pass
-    plan.voices = voices; os.makedirs(LOG, exist_ok=True); os.makedirs(os.path.dirname(RECORD), exist_ok=True); t0 = time.time(); cur = None; new = 0; by = {}; ws = []; bad = 0; kd = {}; wk = []; record = not plans; extra = {}
-    if kind == "house": plans, extra = houses(total, voices); print(f"house lines: {extra['lines_read']} read, {len(plans)} clips to sing, left out: {extra['left_out']}", flush=True)
+    plan.voices = voices; os.makedirs(LOG, exist_ok=True); os.makedirs(os.path.dirname(RECORD), exist_ok=True); t0 = time.time(); cur = None; new = 0; by = {}; ws = []; bad = 0; kd = {}; wk = []; record = not plans; extra = {}; asked = total
+    if kind == "house":
+        plans, extra = houses(total, voices); print(f"house lines: {extra['lines_read']} read, {len(plans)} clips to sing, left out: {extra['left_out']}", flush=True)
+        if not plans: return 0
     for d in sorted(os.listdir(OUT)) if os.path.isdir(OUT) else []:  # what is already there
         for f in os.listdir(f"{OUT}/{d}") if d.startswith("T-") else []:
             if f.endswith(".json"):
@@ -433,9 +435,11 @@ def make(total, voices, plans=None, kind="general"):
         json.dump(dict(making=kind, target=total, of_this_kind=kd.get(kind, [0, 0.])[0], words_understood_this_kind=round(float(np.mean(w2)), 3) if w2 else None, kinds={k: dict(clips=c[0], hours=round(c[1] / 3600, 3)) for k, c in kd.items()},
                        **extra, written=n_, hours=round(sum(c[1] for c in by.values()) / 3600, 3), voices={k: dict(clips=c[0], hours=round(c[1] / 3600, 3)) for k, c in by.items()}, words_understood=round(float(np.mean(w)), 3) if w else None,
                        new_this_run=new, failed_this_run=bad, clips_per_hour=round(new / max(1e-6, time.time() - t0) * 3600), updated=time.strftime("%Y-%m-%d %H:%M:%S"), last=last, running=last != "done",
-                       resume="nohup nice -n 10 .venv/bin/python tools/teach.py make TARGET >> LOGFOLDER/make.log 2>&1 &".replace("TARGET", str(total) + ("" if kind == "general" else f" --kind {kind}")).replace("LOGFOLDER", os.path.relpath(LOG, ROOT))), open(f"{LOG}/progress.json.tmp", "w"), indent=1)
+                       resume=(resume or "nohup nice -n 10 .venv/bin/python tools/teach.py make TARGET >> LOGFOLDER/make.log 2>&1 &").replace("TARGET", str(asked if record else total) + ("" if kind == "general" else f" --kind {kind}")).replace("LOGFOLDER", os.path.relpath(LOG, ROOT))), open(f"{LOG}/progress.json.tmp", "w"), indent=1)
         os.replace(f"{LOG}/progress.json.tmp", f"{LOG}/progress.json")
+    stop = False
     for n in range(total):
+        if stop: break
         P = plans[n] if plans else KINDS[kind](n); f = path(P)
         if os.path.exists(f + ".json") and os.path.exists(f + ".wav"): continue
         while free() < 30: note("paused: under 30% of memory free"); time.sleep(60)
@@ -453,11 +457,31 @@ def make(total, voices, plans=None, kind="general"):
         new += 1; c = by.setdefault(f"T-{P['voice']}", [0, 0.]); c[0] += 1; c[1] += len(x) / SR; ws.append(side["teacher"]["words_heard"]); c = kd.setdefault(kind, [0, 0.]); c[0] += 1; c[1] += len(x) / SR; wk.append(side["teacher"]["words_heard"]); note(ident(P))
         if kind != "general" and c[0] == 100 and record and not os.environ.get("TEACH_OUT"):  # whoever trains on them is told when the first hundred are there
             with open(f"{ROOT}/research/voice/LOG.md", "a") as r: r.write(f"- {time.strftime('%m-%d %H:%M')} [data] teacher clips, kind `{kind}`: the first 100 are written ({c[1] / 60:.0f} minutes, files {ident(P)[0]}NNNNN in the T- folders of the own model's extra data; speech-to-text understood {np.mean([x for x in wk if x is not None]):.0%} of their words). More are being made.\n")
+        if limit and new >= limit: stop = True
         print(f"{ident(P)} {P['spec']} {P['bpm']:.0f} bpm {P['kind']} {len(x) / SR:.1f} s, words {side['teacher']['words_heard']:.0%} | {new} new in {(time.time() - t0) / 60:.1f} min", flush=True)
-    note("done"); print(f"{new} new clips"); count()
-    w = [x for x in ws if x is not None]
+    note("done" if not stop else f"{limit} made, the next kind takes its turn")
+    if quiet: return new
+    print(f"{new} new clips"); count(); w = [x for x in ws if x is not None]
     if new and not os.environ.get("TEACH_OUT"):  # the studio's log of everything done to training data: one line, added, never rewritten
         with open(f"{ROOT}/research/voice/LOG.md", "a") as r: r.write(f"- {time.strftime('%m-%d %H:%M')} [data] teacher clips: a run of `tools/teach.py make {total}{'' if kind == 'general' else ' --kind ' + kind}` ended with {new} new clips ({bad} failed; {', '.join(f'{k} {c[0]}' for k, c in sorted(kd.items()))}); the set is now {sum(c[0] for c in by.values())} clips, {sum(c[1] for c in by.values()) / 3600:.2f} hours ({', '.join(f'{k} {c[0]}' for k, c in sorted(by.items()))}), words understood by speech-to-text {np.mean(w):.0%}. Each clip is recorded in `data-record/teacher.jsonl`.\n")
+    return new
+
+
+def mix(turns):
+    """One job for every kind, so only one teacher ever runs: each kind in turn writes up to its step of new clips toward its target, round after round, until none has anything left to write.
+    turns: [(kind, target, step)]. A kind later in the list with step 0 waits until those before it are finished. House lines are read again every round, so lines labelled meanwhile get sung."""
+    made = {k: 0 for k, _, _ in turns}; t0 = time.time()
+    while True:
+        did = 0; busy = False
+        for kind, target, step in turns:
+            if not step and busy: continue
+            try: n = make(target, VOICES, kind=kind, limit=step or 40, quiet=True, resume="nohup nice -n 10 .venv/bin/python tools/teach.py mix " + " ".join(f"{k}:{t}:{s_}" for k, t, s_ in turns) + " >> LOGFOLDER/make.log 2>&1 &")
+            except ValueError as e: print(f"  {kind}: {e}", flush=True); n = 0
+            made[kind] += n; did += n; busy = busy or n > 0
+        if not did: break
+    print(f"nothing left to write: {made} in {(time.time() - t0) / 3600:.1f} hours"); count()
+    if sum(made.values()) and not os.environ.get("TEACH_OUT"):
+        with open(f"{ROOT}/research/voice/LOG.md", "a") as r: r.write(f"- {time.strftime('%m-%d %H:%M')} [data] teacher clips: the job taking turns between kinds ended, nothing left to write; new clips this run: {', '.join(f'{k} {v}' for k, v in made.items())}. Each clip is recorded in `data-record/teacher.jsonl`.\n")
 
 
 def count():
@@ -496,7 +520,8 @@ if __name__ == "__main__":
         for l in open(a[1] if len(a) > 1 else RECORD): P = json.loads(l); seen[ident(P)] = P
         print(f"{sum('line' not in P for P in seen.values())} house lines are not in the record with their words: `make N --kind house` sings them again from the clips' labels")
         make(0, vs, [seen[k] for k in sorted(seen) if "line" in seen[k]])
+    elif c == "mix": mix([(k, int(t), int(st)) for k, t, st in (x.split(":") for x in a[1:])])  # mix runs:600:30 house:100000:30 general:3000:0
     elif c == "check": check(int(a[1]) if len(a) > 1 else 12, kind)
     elif c == "count": count()
     elif c == "plan": plan.voices = vs; print(json.dumps(KINDS[kind](int(a[1])), indent=1))
-    else: sys.exit("teach.py make [N] [--kind general|runs] [--voices a,b] | again [RECORD.jsonl] | check [K] [--kind K] | count | plan N [--kind K]")
+    else: sys.exit("teach.py make [N] [--kind general|runs|house] [--voices a,b] | mix KIND:TARGET:STEP ... | again [RECORD.jsonl] | check [K] [--kind K] | count | plan N [--kind K]")

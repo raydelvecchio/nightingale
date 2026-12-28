@@ -771,42 +771,50 @@ def temb(t, d):
     return torch.cat([a.sin(), a.cos()], -1)
 
 
+FLOWT = .7
 class Flow(nn.Module):
     """Rectified flow over a frame sequence: learns the straight path from noise to data, given conditioning."""
-    def __init__(s, dim, cd, w, layers, k=31):
+    def __init__(s, dim, cd, w, layers, k=31, vd=0):
         super().__init__(); s.w = w; s.i = nn.Linear(dim, w); s.c = nn.Linear(cd, w); s.t = nn.Sequential(nn.Linear(w, w), nn.GELU(), nn.Linear(w, w))
         s.b = nn.ModuleList([Block(w, k, 1, 2, w) for _ in range(layers)]); s.n = nn.LayerNorm(w); s.o = nn.Linear(w, dim)
+        s.v = nn.ModuleList([nn.Linear(vd, 2 * w) for _ in range(layers)]) if vd else None  # who is singing, told to every block: a scale and a shift that start at "no change"
+        for l in s.v or []: nn.init.zeros_(l.weight); nn.init.zeros_(l.bias)
 
-    def forward(s, x, t, c):
+    def forward(s, x, t, c, v=None):
         c = s.c(c) + s.t(temb(t, s.w))[:, None]; h = s.i(x)
-        for b in s.b: h = b(h, c)
+        for i, b in enumerate(s.b):
+            h = b(h, c)
+            if s.v is not None and v is not None: q = s.v[i](v)[:, None]; h = h * (1 + q[..., :s.w]) + q[..., s.w:]
         return s.o(s.n(h))
 
-    def loss(s, x1, c, w, shallow=False, drop=0.):
+    def loss(s, x1, c, w, shallow=False, drop=0., v=None):
         t = torch.rand(len(x1), device=x1.device)
-        if drop: c = c * (torch.rand(len(x1), 1, 1, device=x1.device) > drop)  # sometimes sing with no instructions at all: this is what lets `sharp` push the sound away from the average later
-        if shallow: t = torch.where(torch.rand_like(t) < .7, .5 + .5 * t, t)  # most of the practice goes to the half that is used when singing: refining a rough mel
+        if drop:  # sometimes sing with no instructions at all: this is what lets `sharp` push the sound away from the average later
+            m = torch.rand(len(x1), 1, 1, device=x1.device) > drop; c = c * m; v = v if v is None else v * m[:, 0]
+        if shallow: t = torch.where(torch.rand_like(t) < (shallow if shallow is not True else .7), .5 + .5 * t, t)  # most of the practice goes to the half that is used when singing: refining a rough mel
         x0 = torch.randn_like(x1); xt = t[:, None, None] * x1 + (1 - t[:, None, None]) * x0
-        e = (s(xt, t, c) - (x1 - x0)) ** 2; return ((e * w).sum() if w.dim() == 3 else (e.mean(-1) * w).sum()) / w.sum().clamp_min(1.)  # w per frame, or per frame and band
+        e = (s(xt, t, c, v) - (x1 - x0)) ** 2; return ((e * w).sum() if w.dim() == 3 else (e.mean(-1) * w).sum()) / w.sum().clamp_min(1.)  # w per frame, or per frame and band
 
     @torch.no_grad()
-    def sample(s, c, dim, steps=24, x1=None, start=0., gen=None, g=1.):
+    def sample(s, c, dim, steps=24, x1=None, start=0., gen=None, g=1., v=None, c0=None, gv=1.):
         if isinstance(gen, np.ndarray): x = torch.as_tensor(gen[:c.shape[1]], device=c.device)[None].expand(c.shape[0], -1, -1).clone()  # noise made by `anchored`
         elif isinstance(gen, int): x = torch.as_tensor(np.random.default_rng(gen).standard_normal((c.shape[1], dim), dtype="f4"), device=c.device)[None].expand(c.shape[0], -1, -1).clone()  # frame by frame, in order
         else: x = torch.randn(c.shape[0], c.shape[1], dim, device=c.device, generator=gen)
         if x1 is not None and start > 0: x = start * x1 + (1 - start) * x
         ts = torch.linspace(start, 1, steps + 1, device=c.device)
-        def vel(x, t):
-            v = s(x, t.expand(len(x)), c)
-            return v if g == 1 else (lambda u: u + g * (v - u))(s(x, t.expand(len(x)), torch.zeros_like(c)))
+        def vel(x, t):  # g: away from "no instructions at all" (sharp); gv: away from the same line with no voice named (likeness; c0 is that line's conditioning)
+            tt = t.expand(len(x)); o = s(x, tt, c, v)
+            if g != 1: u = s(x, tt, torch.zeros_like(c), None if v is None else torch.zeros_like(v)); o = u + g * (o - u)
+            if gv != 1 and c0 is not None: u = s(x, tt, c0, None if v is None else torch.zeros_like(v)); o = u + gv * (o - u)
+            return o
         for a, b in zip(ts[:-1], ts[1:]):  # midpoint rule: half as many errors as plain Euler for the same cost x2
             xm = x + (b - a) / 2 * vel(x, a); x = x + (b - a) * vel(xm, (a + b) / 2)
         return x
 
 
 class Acoustic(nn.Module):
-    def __init__(s, d=256, w=384, layers=6, nctrl=3, dom=False, drop=0., nspk=NSPK, nph=NPH0, emb=0, shift=False, speed=False, nsrc=3, nacc=0, room=0):
-        super().__init__(); s.cfg = dict(d=d, w=w, layers=layers, nctrl=nctrl, dom=dom, drop=drop, nspk=nspk, nph=nph, emb=emb, shift=shift, speed=speed, nsrc=nsrc, nacc=nacc, room=room); s.ph = nn.Embedding(nph, d); s.spk = nn.Embedding(nspk, d); s.f0 = nn.Linear(1, d)
+    def __init__(s, d=256, w=384, layers=6, nctrl=3, dom=False, drop=0., nspk=NSPK, nph=NPH0, emb=0, shift=False, speed=False, nsrc=3, nacc=0, room=0, film=False, vdrop=0.):
+        super().__init__(); s.cfg = dict(d=d, w=w, layers=layers, nctrl=nctrl, dom=dom, drop=drop, nspk=nspk, nph=nph, emb=emb, shift=shift, speed=speed, nsrc=nsrc, nacc=nacc, room=room, film=film, vdrop=vdrop); s._voice = None; s.ph = nn.Embedding(nph, d); s.spk = nn.Embedding(nspk, d); s.f0 = nn.Linear(1, d)
         # new inputs start silent (zero), so a model grown from an older one sings exactly as before on its first step
         if emb: s.se = nn.Sequential(nn.Linear(emb, d), nn.GELU(), nn.Linear(d, d)); nn.init.zeros_(s.se[2].weight); nn.init.zeros_(s.se[2].bias)  # a voice from its speaker embedding: any recording can be a singer
         if shift: s.sh = nn.Linear(1, d, bias=False); nn.init.zeros_(s.sh.weight)  # how far the whole spectrum was moved (octaves): a bigger or smaller body
@@ -815,7 +823,7 @@ class Acoustic(nn.Module):
         if room: s.rm = nn.Linear(room, d, bias=False); nn.init.zeros_(s.rm.weight)  # the room the clip was recorded in: [known, tail, echo, band]; a studio is [1, 0, 0, 0]
         s.tech = nn.Linear(len(TECH), d, bias=False); s.ctrl = nn.Linear(nctrl, d, bias=False); s.pos = nn.Linear(2, d)
         if dom: s.lang = nn.Embedding(len(LANGS), d); s.src = nn.Embedding(nsrc, d); nn.init.zeros_(s.lang.weight); nn.init.zeros_(s.src.weight)
-        s.enc = nn.ModuleList([Block(d, 9, dl, 2) for dl in (1, 2, 4, 1, 2, 4)]); s.aux = nn.Linear(d, NMEL); s.flow = Flow(NMEL, d + NMEL, w, layers)
+        s.enc = nn.ModuleList([Block(d, 9, dl, 2) for dl in (1, 2, 4, 1, 2, 4)]); s.aux = nn.Linear(d, NMEL); s.flow = Flow(NMEL, d + NMEL, w, layers, vd=d if film else 0)
 
     def who(s, ids, emb=None, keep=None):
         """The voice vector: the learned table entry of a known singer (unless dropped) plus what the speaker embedding says."""
@@ -825,7 +833,7 @@ class Acoustic(nn.Module):
     def cond(s, ph, f0, spk, tech, ctrl, pos, lang=None, src=None, shift=None, speed=None, acc=None, room=None):
         """spk: ids [B] or ready vectors [B,D] (a mix of singers, or `who`). lang, src: ids [B] (None = English, a real singer). shift [B]: octaves the
         spectrum is moved. speed [B]: log2 of how much faster than sung."""
-        e = s.spk(spk) if spk.dtype == torch.long else spk
+        e = s.spk(spk) if spk.dtype == torch.long else spk; s._voice = e  # the voice alone, as the flow's blocks are told it
         if s.cfg.get("shift") and shift is not None: e = e + s.sh(shift[:, None])
         if s.cfg.get("speed") and speed is not None: e = e + s.sp(speed[:, None])
         if s.cfg.get("nacc") and acc is not None: e = e + (s.acc(acc) if acc.dtype == torch.long else acc)
@@ -837,13 +845,15 @@ class Acoustic(nn.Module):
 
     def loss(s, mel, w, *a):
         c, aux = s.cond(*a); x = (mel - MMU) / MSD
-        return (((aux - x).abs() * w).sum() if w.dim() == 3 else ((aux - x).abs().mean(-1) * w).sum()) / w.sum().clamp_min(1.), s.flow.loss(x, c, w, True, s.cfg["drop"])
+        return (((aux - x).abs() * w).sum() if w.dim() == 3 else ((aux - x).abs().mean(-1) * w).sum()) / w.sum().clamp_min(1.), s.flow.loss(x, c, w, FLOWT, s.cfg["drop"], s._voice if s.cfg.get("film") else None)
 
     @torch.no_grad()
-    def sing(s, *a, steps=24, start=.5, gen=None, aux_only=False, g=1.):
-        c, aux = s.cond(*a)
+    def sing(s, *a, steps=24, start=.5, gen=None, aux_only=False, g=1., gv=1.):
+        c, aux = s.cond(*a); v = s._voice if s.cfg.get("film") else None; c0 = None
+        if gv != 1 and s.cfg.get("vdrop"):  # likeness: the same line with no voice named is the answer to push away from, in the smooth picture and in the flow
+            a0 = list(a); a0[2] = torch.zeros_like(s._voice); c0, aux0 = s.cond(*a0); aux = aux0 + gv * (aux - aux0)
         if aux_only: return aux * MSD + MMU
-        return s.flow.sample(c, NMEL, steps, aux, start, gen, g if s.cfg["drop"] else 1.) * MSD + MMU
+        return s.flow.sample(c, NMEL, steps, aux, start, gen, g if s.cfg["drop"] else 1., v, c0, gv) * MSD + MMU
 
 
 PSC = 2.  # pitch is trained as semitones away from the written note, / PSC
@@ -974,7 +984,8 @@ def load_ck(name):
 # What a batch is made of. category: (share of every batch once there is enough of it, hours that count as enough). Below "enough" the share shrinks in
 # proportion, so a few minutes of house are not repeated until they are memorised. Studio singers get what is left: they keep words and notes right.
 # lib = vocals from the listener's own house records, house = other house vocals, song = other sung music, teach = teacher clips (acoustic only).
-SHARE = dict(ac=dict(tone=(.12, .3), lib=(.35, 1.), house=(.2, 2.), song=(.1, 3.), teach=(.15, 1.5), world=(.4, 4.), vow=(.12, 1.), spoken=(.1, 2.)), pi=dict(lib=(.5, .5), house=(.3, 1.), song=(.05, 3.), world=(.35, 4.)))
+TONE = float(os.environ.get("OWN_TONE", 0))  # share of a batch for tone-only lines (house clips teaching only their singer's slot). Off unless asked: a second pass with a changing number of lines made the chip's memory grow from 3.9 to 6.4 GB and steps slower, and its worth is unproven
+SHARE = dict(ac=dict(tone=(TONE, .3), lib=(.35, 1.), house=(.2, 2.), song=(.1, 3.), teach=(.15, 1.5), world=(.4, 4.), vow=(.12, 1.), spoken=(.1, 2.)), pi=dict(lib=(.5, .5), house=(.3, 1.), song=(.05, 3.), world=(.35, 4.)))
 FLOOR = (.15, .1)  # the English studio singers keep words and notes right: never less than this share of a batch (acoustic, performance), however much else arrives
 STRONG = sum(1 << TECH.index(t) for t in ("vibrato", "glissando", "fry", "trill"))  # techniques that move the voice: a clip sung with one always says so
 INVENT = .35  # of the lines drawn from a category, this share comes from its invented people
@@ -1087,7 +1098,8 @@ def grow(old, M):
 
 
 # what a new model is built as (a checkpoint keeps its own shape unless it is trained on with --grow)
-NEW = dict(d=256, w=512, layers=9, nctrl=4, dom=True, drop=.1, nspk=1024, nph=NPH, emb=192, shift=True, speed=True, nsrc=len(SRCS), nacc=NACC, room=NROOM)
+NEW = dict(d=256, w=512, layers=9, nctrl=4, dom=True, drop=.1, nspk=1024, nph=NPH, emb=192, shift=True, speed=True, nsrc=len(SRCS), nacc=NACC, room=NROOM, film=True, vdrop=.12)
+FLOWT = float(os.environ.get("OWN_FLOWT", .7))  # the share of the flow's practice that goes to the last half of its path (the half a render at depth .5 or less uses); the rest is spread over the whole path
 PNEW = dict(dom=True, nspk=1024, nph=NPH, emb=192, nsrc=len(SRCS))
 def train(which="acoustic", steps=20000, B=16, T=256, lr=4e-4, only=None, name=None, frm=None, grow_=False, force=None):
     os.makedirs(CK, exist_ok=True); os.makedirs(f"{OWN}/logs", exist_ok=True); os.makedirs(f"{OWN}/renders", exist_ok=True)
@@ -1130,6 +1142,7 @@ def train(which="acoustic", steps=20000, B=16, T=256, lr=4e-4, only=None, name=N
             X = batch_ac(D, B, T, rng); tm = X.pop("tone"); tone = bool(tm.any()) and not bool(tm.all())
             def L(ix=None):
                 Z = X if ix is None else {k: v[ix] for k, v in X.items()}; e = M.who(Z["spk"], Z["emb"], Z["keep"]) if cfg.get("emb") else Z["spk"]
+                if cfg.get("vdrop") and cfg.get("emb") and ix is not tm: e = e * (torch.rand(len(e), 1, device=e.device) > cfg["vdrop"])  # the voice alone left out now and then: what `likeness` pushes away from
                 return M.loss(Z["mel"], Z["w"], Z["ph"], Z["f0"], e, Z["tech"], Z["ctrl"], Z["pos"], Z["lang"], Z["src"], Z["shift"], Z["speed"], Z["acc"], Z["room"] if D.room else None)
             la, lf = L(~tm if tone else None); loss = la + lf; run.append((la.item(), lf.item()))
         else:
@@ -1264,7 +1277,7 @@ def timeline(syl, durs, lead=.45, tail=.4):
 
 
 # ---------------------------------------------------------------- voices
-VKEYS = dict(mix="", pitch="", breath=0., tension=0., energy=0., vibrato=1., tech="", oct=0., steps=24., depth=.3, life=1., clarity=0., sharp=1., tune=.7, style="", like="", ref="", size=0., ending=0., accent="", temp=.6, room=0., apart=0.)
+VKEYS = dict(mix="", pitch="", breath=0., tension=0., energy=0., vibrato=1., tech="", oct=0., steps=24., depth=.3, life=1., clarity=0., sharp=1., tune=.7, style="", like="", ref="", size=0., ending=0., accent="", temp=.6, room=0., apart=0., likeness=1.)
 # Settings are the ones measured to keep the words (models/own/src/range_test.py, 12-28): belt was tension 1.5, energy 1.5, tech mix, which an accented word
 # pushed past where words survive (0 to 10% heard); wisp was breath 1.5, tension -1 (78%; now 96% at the same darkness of tone).
 BUILTIN = dict(  # the names vocal.py scores already use, sung by learned singers; replaced by better ones as more singers are trained
@@ -1316,7 +1329,7 @@ def _models():
     return _M
 
 
-VOWID = {PID[p] for p in VOWS}
+VOWID = {PID[p] for p in VOWS}; VOWL = sorted(VOWID)
 STOPS = set("P B T D K G".split()); FINLEN = 1.6
 def _rel(): return (_models().get("acoustic") or {}).get("rel") or {}
 def sounds(tl, V, ck):
@@ -1410,8 +1423,9 @@ def sing_pitch(tl, V, seed, own=None):
             y[a:z] = np.clip(y[a:z], lo, .6 + np.maximum(t - ATTACK[0][-1], 0) * 5)
     for a, z in zip(b[:-1], b[1:]):
         if z - a >= 6 and note[a] > 0:
-            m = np.median(y[a + (z - a) // 3:z]); ex = V["tune"] * m; r = m - ex; ex += r - np.clip(r, -.2, .2)
-            if ex: y[a:z] -= ex * np.minimum((np.arange(z - a) + 1) / min(5, max(1, (z - a) // 4)), 1)
+            vw = np.flatnonzero(np.isin(tl["ph"][a:z], VOWL)); short = z - a < 18 and len(vw) >= 2  # a note under a fifth of a second: its pitch is what its vowel says, and it has no time to settle
+            m = np.median(y[a:z][vw]) if short else np.median(y[a + (z - a) // 3:z]); ex = (max(V["tune"], .9) if short and V["tune"] > 0 else V["tune"]) * m; r = m - ex; ex += r - np.clip(r, -.2, .2)
+            if ex: y[a:z] -= ex * (1. if short else np.minimum((np.arange(z - a) + 1) / min(5, max(1, (z - a) // 4)), 1))
     return nf + y, C
 
 
@@ -1478,7 +1492,7 @@ def perform(syl, V, seed=1, lead=.45, stage="net", f0=None):
     e, _ = spkvec(net, ck, V["mix"], V["ref"]); g = anchored(tl, int(seed) + 7919, NMEL) * V["temp"]; T = lambda a: torch.as_tensor(a, device=DEV)[None]
     if V.get("apart"): e = e + float(V["apart"]) * (e - avgvoice(net, ck))  # further from the average voice: what makes this singer this singer, more of it
     ph_, pos_ = sounds(tl, V, ck)
-    mel = net.sing(T(ph_), T(hz), e, T(tech), T(controls(tl, V, live, ph_ if ck.get("rel") else None)), T(pos_), None, _style(V, net), torch.tensor([V["size"] / 12], device=DEV) if net.cfg.get("shift") else None, None, _accent(V, net), _room(V, net), steps=int(V["steps"]), start=1 - float(os.environ.get("OWN_DEPTH", V["depth"])), gen=g, aux_only=float(os.environ.get("OWN_DEPTH", V["depth"])) <= 0, g=float(os.environ.get("OWN_SHARP", V["sharp"])))[0].cpu().numpy()
+    mel = net.sing(T(ph_), T(hz), e, T(tech), T(controls(tl, V, live, ph_ if ck.get("rel") else None)), T(pos_), None, _style(V, net), torch.tensor([V["size"] / 12], device=DEV) if net.cfg.get("shift") else None, None, _accent(V, net), _room(V, net), steps=int(V["steps"]), start=1 - float(os.environ.get("OWN_DEPTH", V["depth"])), gen=g, aux_only=float(os.environ.get("OWN_DEPTH", V["depth"])) <= 0, g=float(os.environ.get("OWN_SHARP", V["sharp"])), gv=float(V["likeness"]))[0].cpu().numpy()
     return vocode(mel, hz), tl["lead"]
 
 

@@ -75,6 +75,84 @@ def wait_for_memory(least=30):
     while free_memory() < least: log(f"  waiting: only {free_memory()}% of memory is free"); time.sleep(30)
 
 
+BUDGET = 11.   # GB for everything this job runs (the coordinator's limit, 12-28 03:05): the library's first pass first, experiments one at a time
+
+
+def mine():
+    """Every process of this job: (pid, what it is). The jobs of corpus.py and align.py, their MLX helpers, and test scripts named t_*.py in the scratch folder."""
+    out = []
+    for l in subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout.splitlines():
+        pid, _, cmd = l.strip().partition(" ")
+        m = re.search(r"tools/(corpus|align)\.py( [a-z]+)?( --?[a-z]+ ?[0-9a-zA-Z-]*)?|scratchpad/(t_[a-z0-9]+\.py)", cmd)
+        if m and "ps -axo" not in cmd and int(pid) != os.getpid() and not re.search(r"corpus\.py (mem|status)", cmd): out.append((int(pid), (m.group(0).replace("tools/", "").replace("scratchpad/", "test ")).strip()))
+    return out
+
+
+def held(pid):
+    """GB a process really holds (macOS `footprint`: counts the graphics chip's memory, which `ps` does not)."""
+    try:
+        m = re.search(r"phys_footprint: ([0-9.]+) (KB|MB|GB)", subprocess.run(["footprint", "-p", str(pid)], capture_output=True, text=True, timeout=20).stdout)
+        return float(m.group(1)) * dict(KB=1e-6, MB=1e-3, GB=1.)[m.group(2)] if m else 0.
+    except Exception: return 0.
+
+
+def mem(quiet=False):
+    """corpus.py mem: what every process of this job holds, and the total against the budget."""
+    P = [(held(pid), pid, what) for pid, what in mine()]; tot = sum(q[0] for q in P)
+    if not quiet:
+        for g, pid, what in sorted(P, reverse=True): log(f"  {g:5.2f} GB  {what} ({pid})")
+    log(f"{'! ' if tot > BUDGET else ''}Memory held by this job's {len(P)} processes: {tot:.1f} GB of a budget of {BUDGET:.0f} GB; free on the machine {free_memory():.0f}%.")
+    return tot
+
+
+SHARE = dict(main=1.5, rank=1.3, listen=2.0)   # GB each kind of job may hold before it starts itself afresh. With the two helpers (about 2 GB each) and two listeners: 10.8
+BORN = time.time(); _slim_n = [0]
+
+
+def slim(kind, lock):
+    """Python does not give memory back, and a job that has read a few hundred tracks holds two or three times what it needs (a listener was found
+    at 3.5 GB, 12-28). So a job past its share ends and starts itself again in place; the file in hand was already given back. Not in a job's
+    first five minutes, so that one too large for its share cannot spin."""
+    _slim_n[0] += 1
+    if time.time() - BORN < 300 or _slim_n[0] % 3: return
+    g = held(os.getpid())
+    if g <= SHARE[kind]: return
+    log(f"this job holds {g:.1f} GB (its share is {SHARE[kind]:.1f}): starting itself afresh")
+    try: os.remove(f"{REC}/{lock}")
+    except OSError: pass
+    sys.stdout.flush(); os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)] + sys.argv[1:])
+
+
+def guard(name="experiment", start=35., floor=30., room=1.8):
+    _guard(name, start, floor, room)
+
+
+def _guard(name, start, floor, room):
+    """For experiments (tests, comparisons, training the aligner): one at a time, started only while 35% of memory is free, and ended by itself when
+    less than 30% is free. The library run does not use this: it comes first."""
+    import fcntl, threading
+    f = open(f"{REC}/corpus-experiment.lock", "w")
+    try: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError: log(f"{name}: another experiment is running; waiting for it to end"); fcntl.flock(f, fcntl.LOCK_EX)
+    # the second listener makes room for the experiment and comes back when it ends (the library needs one listener; the second works on web files)
+    import atexit
+    if _alive("corpus-listen-2.lock"):
+        open(f"{REC}/STOP-listen-2", "w").close(); t = time.time(); log(f"{name}: the second listener is asked to step aside while this runs")
+        while _alive("corpus-listen-2.lock") and time.time() - t < 240: time.sleep(3)
+        def back():
+            try: os.remove(f"{REC}/STOP-listen-2")
+            except OSError: pass
+            if _alive("corpus.lock") and not os.path.exists(STOP): start_one(f"corpus-listen-2.lock", ["run", "--listen", "2"], "corpus-listen-2.out")
+        atexit.register(back)
+    while free_memory() < start or sum(held(pid) for pid, _ in mine()) + room > BUDGET:
+        log(f"{name}: waiting, {free_memory():.0f}% of memory is free ({start:.0f}% is wanted) and this job's processes hold {sum(held(pid) for pid, _ in mine()):.1f} GB of {BUDGET:.0f}"); time.sleep(30)
+    def watch():
+        while True:
+            time.sleep(10)
+            if free_memory() < floor: log(f"! {name} ended itself: only {free_memory():.0f}% of memory is free (under {floor:.0f}%). Run it again when there is room."); os._exit(3)
+    threading.Thread(target=watch, daemon=True).start(); guard.lock = f
+
+
 def train_pace():
     """Seconds per step of the own model's training right now (median of its last lines), or None."""
     try:
@@ -1724,6 +1802,7 @@ def look_ahead():
     if _locked("corpus-rank.lock"): log("! a first-look job is already running (data-record/corpus-rank.lock)"); return
     n = 0; sec = 0.; t0 = time.time()
     while not os.path.exists(STOP):
+        slim("rank", "corpus-rank.lock")
         new = sorted([r for r in records("library").values() if r["status"] == "new"], key=lambda r: r["key"], reverse=True)
         if not new: break
         r = claim("library", new[0]["key"])
@@ -1741,10 +1820,10 @@ def listen(n):
     """corpus.py run --listen N: a listener. It does the processor's part (pitch, words, checks, clips, labels) for tracks whose voice the main job
     has already pulled out: the library's first, then the web's; and when none waits it takes the web's voice-only files, which need no
     separation. Any number may run beside the main job; each file is held by one job at a time."""
-    lock = f"corpus-listen-{n}.lock"; idle = 0
+    lock = f"corpus-listen-{n}.lock"; idle = 0; mine_stop = f"{REC}/STOP-listen-{n}"
     if _locked(lock): log("! this listener is already running"); return
-    while not os.path.exists(STOP):
-        got = None
+    while not os.path.exists(STOP) and not os.path.exists(mine_stop):
+        slim("listen", lock); got = None
         for r0 in sorted([r for r in records("library").values() if r["status"] == "ranked" and _pend(r)], key=_want)[:6]:
             got = claim("library", r0["key"])
             if got and _pend(got): break
@@ -1772,6 +1851,7 @@ def run(once=False, limit=None):
     if os.path.exists(STOP): os.remove(STOP)
     done_now = 0; last = time.time(); n_last = None; mode = "first pass"; stop = lambda: os.path.exists(STOP) or (limit is not None and done_now >= limit); lastw = time.time(); nw_last = None
     while not stop():
+        slim("main", "corpus.lock")
         nw = sum(1 for r in records("corpus-web").values() if r.get("regions_done")); nw_last = nw if nw_last is None else nw_last   # what the listeners took from the web is handed over as well
         if nw - nw_last >= BATCH or (nw > nw_last and time.time() - lastw > 900): _hand_over("web", lastw, "web"); lastw = time.time(); nw_last = nw
         R = scan(quiet=True); new = sorted([r for r in R.values() if r["status"] == "new"], key=lambda r: (kind_of(r.get("name_key", "")) != "acapella", r["key"]))
@@ -1977,9 +2057,16 @@ def start(n=2):
         t = time.time()
         while not os.path.exists(align.SOCK) and time.time() - t < 90: time.sleep(1)
         log("the shared speech-to-text helper is up (log data-record/corpus-hear.out)" if os.path.exists(align.SOCK) else "! the shared speech-to-text helper did not come up in 90 s (data-record/corpus-hear.out): each listener will start its own")
+    for f in glob.glob(f"{REC}/STOP-listen-*"): os.remove(f)
     for lock, args, out in [("corpus.lock", ["run"], "corpus.out"), ("corpus-rank.lock", ["run", "--rank"], "corpus-rank.out")] + [(f"corpus-listen-{i}.lock", ["run", "--listen", str(i)], f"corpus-listen-{i}.out") for i in range(1, int(n) + 1)]:
-        if _alive(lock): log(f"already running: {' '.join(args)}"); continue
-        subprocess.Popen([sys.executable, me, *args], stdout=open(f"{REC}/{out}", "a"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True, env=env, cwd=ROOT); log(f"started: corpus.py {' '.join(args)} (log data-record/{out})"); time.sleep(1.5)
+        start_one(lock, args, out, env); time.sleep(1.5)
+    mem(quiet=True)
+
+
+def start_one(lock, args, out, env=None):
+    env = env or dict(os.environ, CORPUS_ENGINE=os.environ.get("CORPUS_ENGINE", "mlx"), CORPUS_DEVICE=os.environ.get("CORPUS_DEVICE", "mps"), CORPUS_STT=os.environ.get("CORPUS_STT", "mlx"))
+    if _alive(lock): log(f"already running: {' '.join(args)}"); return
+    subprocess.Popen([sys.executable, os.path.abspath(__file__), *args], stdout=open(f"{REC}/{out}", "a"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True, env=env, cwd=ROOT); log(f"started: corpus.py {' '.join(args)} (log data-record/{out})")
 
 
 def stop(wait=240):
@@ -2045,6 +2132,7 @@ def main():
     elif a[0] == "check": check_file(a[1], a[a.index("--mix") + 1] if "--mix" in a else None)
     elif a[0] == "scan": scan()
     elif a[0] == "handover": _hand_over(a[1] if len(a) > 1 else "library", 0, "by hand, everything staged so far")
+    elif a[0] == "mem": mem()
     elif a[0] == "again": again(a[1] if len(a) > 1 else "library")
     elif a[0] == "superseded": superseded("--delete" in a)
     elif a[0] == "start": start(a[1] if len(a) > 1 else 2)

@@ -588,8 +588,11 @@ def main():
     opt = lambda k, d=None: a[a.index(k) + 1] if k in a and a.index(k) + 1 < len(a) else d
     if a[0] == "mlxhear": mlx_hear_worker(a[1])
     elif a[0] == "mlxserve": mlx_hear_server(a[1] if len(a) > 1 else TURBO)
-    elif a[0] == "train": train(hold=opt("--hold"), steps=int(opt("--steps", 4000)))
-    elif a[0] == "test": test(hold=opt("--hold") if "--hold" in a else None)
+    elif a[0] in ("train", "test"):
+        import corpus
+        corpus.guard(f"aligner {a[0]}")   # experiments run one at a time, in the second listener's place, and end themselves when memory is short
+        if a[0] == "train": train(hold=opt("--hold"), steps=int(opt("--steps", 4000)))
+        else: test(hold=opt("--hold") if "--hold" in a else None)
     elif a[0] == "adopt": adopt()
     else:
         import soundfile as sf
