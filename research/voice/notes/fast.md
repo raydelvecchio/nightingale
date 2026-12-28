@@ -82,3 +82,47 @@ Timings after stage 1, the hook (9.9 s of file), all with the Python singer:
 | `draft=1`, one call | 3.7 to 5.1 singing | 12 |
 
 `./nightingale doctor`: all good (10:08).
+
+## Stage 2: the singer in C (`engine/sing.c`, built into `bin/sing`)
+
+One C file in the style of `engine/tt.c`, about 1,140 lines. It reads the same score, plans each phrase with the same arithmetic, runs the same model files through the C interface of ONNX Runtime 1.32 (`models/ort/`, fetched by `setup.sh`: headers, the library and its licence files, 36 MB), and writes the same files as `tools/neural.py write`. Python is not started at all when it is called directly.
+
+Build (in `setup.sh`, and `tools/neural.py` does it by itself when `engine/sing.c` is newer than `bin/sing`):
+
+    cc -O3 -ffast-math -mcpu=native -pthread -ffp-contract=off engine/sing.c -o bin/sing -lm -Imodels/ort/include models/ort/lib/libonnxruntime.1.32.0.dylib -Wl,-rpath,@executable_path/../models/ort/lib
+
+`-ffp-contract=off` is not optional: without it the compiler joins a multiply and an add into one step wherever it likes, the last digit of the planning arithmetic changes, and the files stop being the same as Python's.
+
+Run: `bin/sing write SCORE.txt [--again] [key=value ...]` (the same arguments as `neural.py write`), `bin/sing serve [MINUTES]` (stays loaded; `neural.py write` finds it through `.cache/singer`). It ends with 0 when it sang, 1 for a mistake in the score (the same `!` message as Python), 3 for "this needs tools/neural.py".
+
+How `tools/neural.py write` uses it: it asks a loaded singer first, then `bin/sing`; on 0 or 1 it is done, on anything else Python sings as before. The line it prints says who sang (`sung by bin/sing`, `the loaded singer (bin/sing)`, or neither when Python did). `NEURAL_C=0` keeps everything in Python. A build that fails leaves `bin/sing.failed`, and Python sings until the source changes.
+
+What still goes to Python (exit 3): `tight` above 0 (a phrase sung three times), `--align`, the reference-clip voices (SoulX), a voice whose flat settings file is missing or older than its own files (Python sings once and writes it again), a voice that is not installed (Python fetches it), a word of more than 48 sounds or 24 syllables.
+
+What the C program reads: `models/svs/voices/NAME/sing.txt` (the voice's settings, sound tables and model paths as plain lines) and `models/svs/words.txt` (the dictionary), both written by `neural.py flat` (run by `setup.sh`, after a fetch, and after any Python `write` that finds one stale). So it needs no YAML or JSON reader.
+
+How the same numbers were reached, part by part:
+- The models: the same files, the same runtime version, the same number of threads. A model that draws random numbers gets the phrase's seed written into its file in memory before it is loaded (Python: `set_seed` before a new session), so every phrase is repeatable in both programs. apollo's length model draws random numbers too, which made apollo differ from run to run before; now it does not.
+- numpy and scipy steps rewritten to give the same last digit: sums in numpy's pairwise order, `interp`, `percentile`, `median`, the smoothing filter (`gaussian_filter1d` of scipy 1.18.1, including the order in which it adds its pairs), the biquad filters, the random generator (numpy's default: seed scrambler, PCG64, ziggurat normals), single-precision steps where numpy works in single precision, and the 24-bit rounding of the sound-file library.
+- The word-to-sounds dictionary and syllable splitter.
+
+Proof (all at equal thread counts, C against Python with `NEURAL_C=0`):
+- 21 planning steps, 80 random rounds each: identical to numpy, scipy and `neural.alive`.
+- 124,926 dictionary words: the same sounds, syllables and stresses.
+- 43 of 43 random scores (all nine voices, colours, blends, takes, harmonies, most controls): every file byte for byte the same.
+- The hook and a two-singer score: byte for byte the files the rated path wrote at 09:33, before any of this work, from C and from today's Python.
+- 13 scores with mistakes in them: the same message. Kept copies: an unchanged score costs 0.0 s and touches no file; a deleted file is rebuilt; one changed line is the only one sung; a level or pan change is remixed from kept phrases; all equal to Python.
+- Not identical, and known: a different number of threads can change the last step of a 24-bit file (the two-singer score at 4 threads against 2: 121 dB under the voice; the hook: identical). The graphics-chip sound stage of the loaded singer: 60.6 dB under the voice, as in stage 1.
+
+Fetching voices: `neural.py fetch NAME` (and `write`, when a known voice is missing) downloads the voice from its public source with one plain line saying what and how big, checks size and SHA-256, unpacks it, writes its measured range and its flat file. All ten addresses answered without an account on 12-28; apollo (Google Drive) and the shared vocoder (GitHub) were downloaded whole, and all nine voices were unpacked from their archives in a scratch folder with every file matching the installed one.
+
+Timings so far, the four-bar hook (9.9 s of file), busy machine (load 13 to 30 on 12 cores from other jobs), 4 threads:
+
+| | seconds | load |
+| --- | --- | --- |
+| loaded C singer | 3.5 to 3.7 at best, 4.3 to 7.0 at load peaks | 13 to 30 |
+| one call of `bin/sing`, nothing loaded | 5.7 | 15 |
+| `neural.py write` handing over to `bin/sing` | 6.2 to 8.7 | 15 to 25 |
+| Python alone (`NEURAL_C=0`) | 6.3 to 13.5 | 15 to 25 |
+| one changed two-bar line through the loaded singer | 2.2 | 13 |
+| nothing changed | 0.00 (`bin/sing`), 0.02 to 0.03 (through `neural.py`), 0.10 (through steer.py's start-up wrapper) | |

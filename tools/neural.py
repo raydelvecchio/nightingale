@@ -391,7 +391,7 @@ def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
             if abs(off) * 100 > C["near"]: base[s:s + d] = off; moved[j] = moved.get(j, 0.) + off * 100
         if not base.any(): break
         pit = pit - gaussian_filter1d(base, .03 / hop)
-    perform.moved = [(float(nmidi[j]), c) for j, c in sorted(moved.items())]  # (note, cents it sat off) for every note that was moved
+    perform.moved = [(float(nmidi[j]), c, j) for j, c in sorted(moved.items())]  # (note, cents it sat off, which note of the phrase) for every note that was moved
     f0 = 440 * 2 ** ((pit - 69) / 12)
     if sketch: perform.last = dict(names=names, dur=dur, hop=hop, pitch=pit, notes=list(zip(nmidi, nd, nrest)), vowel=isv); return pit, hop, sung  # only the pitch was wanted
     # ---- breath, effort and tone, frame by frame

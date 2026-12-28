@@ -176,3 +176,103 @@ So the render is now the largest part of every wait. Profile of the renderer on 
     .venv/bin/python tools/steer.py say "WORDS" --bpm 128 --key "A minor" --sing     (the neural singer is now the default; --engine own for our model)
 
 The measuring scripts (valley depth between harmonics, holes, bursts, consonant level, rest noise above 70 Hz, likeness, bit comparison of two files, vowel timing of a line inside a rendered song) were scratch files and are not in the repository; the measures they made are described above.
+
+## 8. Round 3 (28 Dec, 11:00): "the key is horribly mismatched", "much lower quality than the background track", "cracking"
+
+His ratings: the two yardsticks 5 and 5 again; the first four lines made with the one command, in the house drop, 2 each.
+
+### The key
+
+Two causes, both found by measuring the rated-2 lines, and both now rules of `tools/steer.py`.
+
+1. **The written notes clashed with the track.** The writer chose notes from the key's scale without looking at what the song plays at that bar. The woman's line held 'shake' on F4 over a bass A and 'the' on F4 over a bass E (a semitone above it); the man's held B3 and F3 the same way. `steer.py check` on those lines finds 5 and 7 faults.
+2. **Vowels were sung off their notes.** 5 of 20 and 4 of 20 stressed vowels sat more than 50 cents from the written note.
+
+The rules (functions `chords`, `under`, `implied`, `stressof`, `laid`, `sour`, `agree`, `settle`, `clashes`, `keycheck`): the tool reads the bass and chord notes the song plays at every beat of the bars where the line is placed; a stressed or held syllable takes a note of the chord the bass implies; every note is one of the key's five main notes or a note sounding there; no note sits a semitone or a tritone from a sounding bass or chord note. The same rules run as a check on every line at every render that changes a line or the patterns under it, and as a command others call: `.venv/bin/python tools/steer.py check songs/NAME.song [--line NAME] [--fix]` (one `!` for each fault, exit 1 when any, reads only text). A line the tool wrote is rewritten by itself; a hand-edited line gets the `!` and the note that would agree.
+
+He said nothing more about the key after this, so these rules are kept exactly as they are.
+
+### The voice against the band
+
+Measured on 24 released mixes that come with their true stems: the lead voice sits -1.6 dB against the band while it sings (range -6.7 to +0.1), -2.1 dB at 2-8 kHz (-5.4 to +3.2) and -1.6 dB above 8 kHz (-10.8 to +4.3). The neural singer's own top is -31 dB of its level above 8 kHz; released leads measure -17 to -19.
+
+| Take in the house drop | whole | 2-8 kHz | above 8 kHz |
+| --- | --- | --- | --- |
+| woman, rated 2 | +0.8 | +7.0 | -10.3 |
+| man, rated 2 | +2.0 | +5.2 | -10.4 |
+| the chanted hook he rated 4 | +0.9 | -0.6 | -12.2 |
+| woman after the fix | +1.4 | +3.1 | -9.8 |
+| man after the fix | +1.2 | +2.8 | -10.7 |
+
+So the rated-2 voices poked out by 5 to 7 dB where the ear is most sensitive and had no top. What changed: every sung line goes through the booth's `lead` chain with 8 dB of air above 10 kHz and a presence fit (`CHAIN`, `PRES` in steer.py; air 6, 8, 10, 12 measured -26.5, -25, -24.2, -23.1 dB of the voice above 8 kHz), kept per line in `build/chained/`, and the file the song plays is stereo. The renderer prints a `front` line on every render with a voice in front and a `!` beyond four limits (`LEADLOW -4`, `LEADPRES -5.5`, `LEADHARSH 4.5`, `LEADTOP -13.5` in `engine/tt.c`, with the rated takes that set them in a comment). His next ratings said nothing about the mix; they did not say it was fixed either.
+
+### "Cracking"
+
+The man's line re-recorded as m1: no octave jumps, but a tenth of its vowel frames had turned to noise between the harmonics (0.0 dB of valley depth against -5 to -8 elsewhere). The line ran a tone above the top note m1 sings in his clip (C3 to C4). Rule (`asrange`, `asfits`): `as=` is refused when the line goes more than a semitone outside the singer's clip range, the line plays in the singer's own voice and a `!` says so. The ranges are kept in `build/revoiced/ranges.json`, which the gate reads too.
+
+## 9. Round 4 (28 Dec, 12:30): "wtf super robotic", "sounds autotuned", "super super autotuned"
+
+His ratings of the four "in key" takes: 2, 3, 2, 3. Nothing about the key. The cause was two things I had added in round 3 to pull the vowels onto their notes: a default of `expr=0.3` (the singer's own pitch style mostly removed), and lines that sat on one repeated note.
+
+Pitch movement, measured from the sound (standard deviation of pitch inside held notes in cents / share of a note's time within 10 cents of its centre / distance from tempered pitch in cents / middle slide time in ms):
+
+| Take | SD | within 10 cents | off pitch | slide |
+| --- | --- | --- | --- | --- |
+| autotuned woman (2) | 18.4 | 70% | 0.8 | 10 |
+| autotuned woman as f1 (2) | 15.7 | 61% | 7.6 | 8 |
+| autotuned man (3) | 12.8 | 79% | 0.7 | 5 |
+| the hook as f1 (5) | 31.1 | 35% | 12.3 | 38 |
+| the hook as m1 (5) | 42.8 | 24% | 8.4 | 35 |
+| triton, his line (4) | 40.7 | 47% | 8.8 | 30 |
+| apollo (4) | 39.4 | 31% | 9.5 | 5 |
+| azure hook (4) | 39.7 | 54% | 11.2 | 20 |
+| tiger hook (4) | 32.3 | 33% | 18.8 | 20 |
+| real singer f1 | 40.8 | 33% | 14.7 | 15 |
+| real singer m1 | 19.2 | 42% | 20.6 | 45 |
+| new woman's line | 43.8 | 36% | 4.1 | 18 |
+| new man's line | 27.7 | 30% | 7.4 | 28 |
+
+The share of a note held within 10 cents separates them (61 to 79% for the three he called autotuned, 24 to 54% for everything rated 4 or 5 and for real singers); the SD alone does not (real m1 is 19.2). These numbers went to the gate's owner.
+
+What changed:
+
+1. **The singer's own pitch style is the default again** (expr 1). The flat one is an effect with a name, `feel=robot` / `--feel robot`, never a default.
+2. **A hook's contour** (`contour`, `hook` in steer.py): at least three of the key's five main notes, no note more than twice in a row, at most 40% repeated moves, a span of at least 5 semitones, no leap wider than 7, a rise or a fall onto a stressed word, and an answering phrase that ends on another note. The moves are drawn with the shares his own records show (of 20,409 moves between sung notes: 27% repeat, 49% step, 16% third, 9% wider). `feel=chant` says one note is meant.
+3. **The vowels, without flattening anything.** The neural singer's `tune` control at 1 centres each written note including the unvoiced end of the syllable, which throws the vowel 2 to 3 semitones sharp in places. On the new woman's line, the singer's own curve per vowel: at tune 1, 8 of 20 vowels beyond 50 cents (worst +289); at 0, 4 beyond 50 (worst -81); at 0.5, 4 beyond 50; at 0.2, all 20 within 30. The hook he rated 5 was sung at tune 1 and has 2 of 11 vowels beyond 50 cents. So the default is `TUNE = 0.2`; after singing, each stressed and held vowel is measured from the sound (the middle of the vowel: 10 to 60% of the syllable's span), and when one is more than 50 cents off the line is sung with none and with all of the tuning, an amount is chosen from the two, and the best of the versions is kept; what stays off is printed with `!`. Singing again with another seed does not cure an off vowel (four performances: the same vowel 194 to 276 cents sharp), so that was removed.
+
+A mistake on the way: my first vowel ruler read 25 to 90% of the syllable's span, which takes in the next syllable's opening consonant and read vowels 120 to 370 cents flat. It produced false warnings and a wrong tuning search until it was moved to 10 to 60%, which matches the singer's own vowel medians within about 30 cents.
+
+The two new takes (woman, man; unrated when this was written): every strong vowel within 35 and 34 cents; `front` +1.2 / +3.1 / -9.6 and +1.2 / +3.3 / -10.2. The woman's line re-recorded as f1 came out choppy by the gate's measure (level drops of 17 dB inside a word, 1.7 a second against 1.15 at most on his 4s and 5s), and the tool fell back to her own voice by itself: there is no f1 take of the new line.
+
+## 10. The gate, and what the tool does with it
+
+`tools/ear.py gate` (another agent's) is called after the singing, after a re-recording and after the vocal chain (`gate`, `passes`, `again`, `new` in steer.py). A failed check that is proven on his rated takes gets a remedy, twice at most: another performance (a new seed), the singer's own voice in place of a re-recording that fails a check its source passed, the chain without its room. A warning is printed and blocks nothing; "who sings" is printed and never retried; a key clash is printed once (mine, not the gate's copy). A line that still fails prints `held NAME`, and `./nightingale sing` then prints `! not played` and does not start playback.
+
+Timing is not in the gate. The singer's own measure (where each vowel opens against the beat) is read after every singing and a `!` is printed beyond 30 ms on average or 35 ms of spread (`LATE_MS`, `SPREAD_MS`). Lines sung so far: -18 to 0 ms and 11 to 21 ms. He has not called a sung line off the beat, so it is a warning, not a proven limit.
+
+`./nightingale audition line GROUP "Title" [NAME]` cuts a line of the current song from the last render, names the voice and the `as=` singer in the take's line, and copies the voice alone and the song as it was into `build/gate/` with a line in `build/gate/evidence.json`, so a rating of a take inside a track can teach the checks. Each line's `NAME.how` (beside its sound) records the voice, the singer, the dry file and the chain used.
+
+## 11. The chanted line (`chant`)
+
+The one spoken recipe he rated 4 ("very well timed, cool voice"), bound as a second kind of line: `chant NAME [who="description"] [repeat=4] [seed=3] [dry=1] [chain=NAME] | the words`, written by `./nightingale sing "WORDS" --spoken`. steer.py calls `research/voice/tools/chant.py` (and its speech model under `models/cast`) and says so in one line when they are missing: `read NAME WHO WORDS styles=bored n=3 rep=3 seed=3`, then `make NAME WORDS --song SONG --notes "A E" --dial 0.9 --repeat 4`. The two notes are the key's first note and fifth unless one sits a semitone or a tritone from the bass under the line; then the next of the key's five main notes that agrees. Readings are kept under `cast/_chant/` by the words and the description, so the speech model reads new words once.
+
+First run on the house starter: made in 13.0 s from kept readings (17.4 s of sound, four statements of two bars), chain `lead` 0.7 s, `front` +1.4 / -0.2 / -12.0 (the rated take: +0.9 / -0.6 / -12.2), 19 s in all, 3.0 s for a render with nothing changed. Against the kept file of the rated take: the same reading, the same length, correlation 0.998, difference -44.5 dB: not identical to the bit, cause not found. The gate, on the very recipe he rated 4, notes "static 9.5 dB" and "skipping 1.2 holes a second" (both unproven, so they print and block nothing).
+
+Any other description, seed or number of repeats is unrated and prints a `!`.
+
+## 12. What failed or is still open after round 4
+
+- The two natural-pitch takes are not rated. Every measure above is a measure.
+- A baritone line in the melodic starter at 144 BPM (apollo): the tuning search left one vowel 83 cents flat, and the gate failed the take as "spoken, not sung" (32% of the voice holds a note; 40% at least on his 4s and 5s) on three performances. The tool held the line and did not play it; it took 45 s to say so. A man's line (tiger) with the same words in the house starter at 130 BPM passed every check in 15.8 s.
+- The tuning search costs two more singings when it runs. The singer's `tune` control should centre the vowel, not the whole note; when it does, 0.2 and the search go.
+- The re-recording as a real singer worked on the hook (5, 5) and failed on both new lines for different reasons (range; choppy). It is not something to rely on for a new line.
+
+## 13. Commands of rounds 3 and 4
+
+    ./nightingale sing "my booty shake from the left to the right" --who "a woman" --name hook
+    ./nightingale sing "WORDS" --who "a man" --feel robot            the flat effect, on request
+    ./nightingale sing "WORDS" --spoken --name hook                  the chanted line
+    .venv/bin/python tools/steer.py check songs/NAME.song [--line NAME] [--fix]
+    .venv/bin/python tools/ear.py gate build/SONG/vox/NAME.sung.wav --song songs/SONG.song --line NAME --json
+    ./nightingale audition line GROUP "Title" [NAME] --line "what changed"
+    ffmpeg -ss 57.231 -t 16.6 -i build/SONG/mix.wav -af afade=...   (how the takes of rounds 3 and 4 were cut: bars 33 to 40)

@@ -2004,7 +2004,7 @@ def sung(song_path, outdir, draft=False):
     def passes(ln, wav, what, quiet=False):  # the gate on one file: prints each failed check once per line (a clash of notes is printed once for the whole song, below) and returns the rows
         rows = gate(wav, song_path, ln["name"], ln["kind"]) or []
         for r in rows:
-            k = (ln["name"], r["check"], r["says"])
+            k = (ln["name"], r["check"], r["says"] if r["proven"] else "")  # a warning is said once for a line, whatever its number is after the next step
             if not quiet and r["check"] != "key" and k not in told: told[k] = 1; print(f"! {ln['name']} ({what}): {r['says'] or r['check']}" + ("" if r["proven"] else " (a warning: this check is not proven on rated takes yet)"))
         return rows
     again = lambda rows: [r for r in rows if r["proven"] and r["check"] not in ("key", "robotic")]  # what another performance could cure: not the notes, and not who sings
