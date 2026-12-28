@@ -17,7 +17,7 @@ keeps only where it came from and how it was sung, never its words or notes: tho
 import gc, hashlib, json, os, re, subprocess, sys, time
 os.environ.setdefault("HF_HUB_OFFLINE", "1")  # the listener is already on this computer
 import numpy as np, soundfile as sf
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.abspath(os.path.join(__file__, "../../../../tools"))]  # this file is in research/voice/tools; the studio's tools (neural, phones) are four steps up, in tools/
 import neural
 from neural import ROOT, SR, VOW
 from phones import say, syllables
@@ -473,7 +473,7 @@ def make(total, voices, plans=None, kind="general", limit=0, quiet=False, resume
         json.dump(dict(making=kind, target=total, of_this_kind=kd.get(kind, [0, 0.])[0], words_understood_this_kind=round(float(np.mean(w2)), 3) if w2 else None, kinds={k: dict(clips=c[0], hours=round(c[1] / 3600, 3)) for k, c in kd.items()},
                        **extra, written=n_, hours=round(sum(c[1] for c in by.values()) / 3600, 3), voices={k: dict(clips=c[0], hours=round(c[1] / 3600, 3)) for k, c in by.items()}, words_understood=round(float(np.mean(w)), 3) if w else None,
                        new_this_run=new, failed_this_run=bad, clips_per_hour=round(new / max(1e-6, time.time() - t0) * 3600), updated=time.strftime("%Y-%m-%d %H:%M:%S"), last=last, running=last != "done",
-                       resume=(resume or "nohup nice -n 10 .venv/bin/python tools/teach.py make TARGET >> LOGFOLDER/make.log 2>&1 &").replace("TARGET", str(asked if record else total) + ("" if kind == "general" else f" --kind {kind}")).replace("LOGFOLDER", os.path.relpath(LOG, ROOT))), open(f"{LOG}/progress.json.tmp", "w"), indent=1)
+                       resume=(resume or "nohup nice -n 10 .venv/bin/python research/voice/tools/teach.py make TARGET >> LOGFOLDER/make.log 2>&1 &").replace("TARGET", str(asked if record else total) + ("" if kind == "general" else f" --kind {kind}")).replace("LOGFOLDER", os.path.relpath(LOG, ROOT))), open(f"{LOG}/progress.json.tmp", "w"), indent=1)
         os.replace(f"{LOG}/progress.json.tmp", f"{LOG}/progress.json")
     stop = False; lof = f"{LOG}/left-out.jsonl"; out = {}
     for l in open(lof) if os.path.exists(lof) else []:
@@ -499,9 +499,9 @@ def make(total, voices, plans=None, kind="general", limit=0, quiet=False, resume
         os.makedirs(os.path.dirname(f), exist_ok=True); sf.write(f + ".wav", x, SR, subtype="PCM_16"); json.dump(side, open(f + ".json.tmp", "w")); os.replace(f + ".json.tmp", f + ".json")
         if record and kind == "house":  # what a record says is kept only with the training data and deleted with it: the lasting record says where the lesson came from, never what was sung
             with open(LINES, "a") as r: r.write(json.dumps(P) + "\n")
-            with open(RECORD, "a") as r: r.write(json.dumps(dict(lesson(P), singer=f"T-{P['voice']}", clip=ident(P), seconds=round(len(x) / SR, 2), words_heard=side["teacher"]["words_heard"], made=time.strftime("%Y-%m-%d %H:%M"), by="tools/teach.py, DiffSinger through tools/neural.py")) + "\n")
+            with open(RECORD, "a") as r: r.write(json.dumps(dict(lesson(P), singer=f"T-{P['voice']}", clip=ident(P), seconds=round(len(x) / SR, 2), words_heard=side["teacher"]["words_heard"], made=time.strftime("%Y-%m-%d %H:%M"), by="research/voice/tools/teach.py, DiffSinger through tools/neural.py")) + "\n")
         elif record:  # the record that outlives the clips: enough to sing each one again
-            with open(RECORD, "a") as r: r.write(json.dumps(dict(P, singer=f"T-{P['voice']}", clip=ident(P), seed=seed(P), seconds=round(len(x) / SR, 2), words_heard=side["teacher"]["words_heard"], made=time.strftime("%Y-%m-%d %H:%M"), by="tools/teach.py, DiffSinger through tools/neural.py")) + "\n")
+            with open(RECORD, "a") as r: r.write(json.dumps(dict(P, singer=f"T-{P['voice']}", clip=ident(P), seed=seed(P), seconds=round(len(x) / SR, 2), words_heard=side["teacher"]["words_heard"], made=time.strftime("%Y-%m-%d %H:%M"), by="research/voice/tools/teach.py, DiffSinger through tools/neural.py")) + "\n")
         new += 1; c = by.setdefault(f"T-{P['voice']}", [0, 0.]); c[0] += 1; c[1] += len(x) / SR; ws.append(side["teacher"]["words_heard"]); c = kd.setdefault(kind, [0, 0.]); c[0] += 1; c[1] += len(x) / SR; wk.append(side["teacher"]["words_heard"]); note(ident(P))
         if kind != "general" and c[0] == 100 and record and not os.environ.get("TEACH_OUT"):  # whoever trains on them is told when the first hundred are there
             with open(f"{ROOT}/research/voice/LOG.md", "a") as r: r.write(f"- {time.strftime('%m-%d %H:%M')} [data] teacher clips, kind `{kind}`: the first 100 are written ({c[1] / 60:.0f} minutes, files starting with `{ident(P)[0]}` in the T- folders of the own model's extra data; speech-to-text understood {np.mean([x for x in wk if x is not None]):.0%} of their words). More are being made.{' House lines sung again are lessons only: never a score, never a listening file.' if kind == 'house' else ''}\n")
@@ -511,7 +511,7 @@ def make(total, voices, plans=None, kind="general", limit=0, quiet=False, resume
     if quiet: return new
     print(f"{new} new clips"); count(); w = [x for x in ws if x is not None]
     if new and not os.environ.get("TEACH_OUT"):  # the studio's log of everything done to training data: one line, added, never rewritten
-        with open(f"{ROOT}/research/voice/LOG.md", "a") as r: r.write(f"- {time.strftime('%m-%d %H:%M')} [data] teacher clips: a run of `tools/teach.py make {total}{'' if kind == 'general' else ' --kind ' + kind}` ended with {new} new clips ({bad} failed; {', '.join(f'{k} {c[0]}' for k, c in sorted(kd.items()))}); the set is now {sum(c[0] for c in by.values())} clips, {sum(c[1] for c in by.values()) / 3600:.2f} hours ({', '.join(f'{k} {c[0]}' for k, c in sorted(by.items()))}), words understood by speech-to-text {np.mean(w):.0%}. Each clip is recorded in `data-record/teacher.jsonl`.\n")
+        with open(f"{ROOT}/research/voice/LOG.md", "a") as r: r.write(f"- {time.strftime('%m-%d %H:%M')} [data] teacher clips: a run of `research/voice/tools/teach.py make {total}{'' if kind == 'general' else ' --kind ' + kind}` ended with {new} new clips ({bad} failed; {', '.join(f'{k} {c[0]}' for k, c in sorted(kd.items()))}); the set is now {sum(c[0] for c in by.values())} clips, {sum(c[1] for c in by.values()) / 3600:.2f} hours ({', '.join(f'{k} {c[0]}' for k, c in sorted(by.items()))}), words understood by speech-to-text {np.mean(w):.0%}. Each clip is recorded in `data-record/teacher.jsonl`.\n")
     return new
 
 
@@ -524,7 +524,7 @@ def mix(turns, wait=3.):
         did = 0; busy = False
         for kind, target, step in turns:
             if not step and busy: continue
-            try: n = make(target, VOICES, kind=kind, limit=step or 20, quiet=True, resume="nohup nice -n 10 .venv/bin/python tools/teach.py mix " + " ".join(f"{k}:{t}:{s_}" for k, t, s_ in turns) + " >> LOGFOLDER/make.log 2>&1 &")
+            try: n = make(target, VOICES, kind=kind, limit=step or 20, quiet=True, resume="nohup nice -n 10 .venv/bin/python research/voice/tools/teach.py mix " + " ".join(f"{k}:{t}:{s_}" for k, t, s_ in turns) + " >> LOGFOLDER/make.log 2>&1 &")
             except Exception as e: print(f"  {kind}: {repr(e)[:300]}", flush=True); n = 0
             made[kind] += n; did += n; busy = busy or n > 0
         if did: idle = None; continue

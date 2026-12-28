@@ -16,7 +16,8 @@ Other tools: `from cast import ref; ref("NAME")` gives dict(wav=path, text=what 
 """
 import glob, io, json, math, os, re, shutil, struct, subprocess, sys, time, zlib
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); CAST = f"{ROOT}/cast"; HOME = f"{ROOT}/models/cast"; PY = f"{HOME}/.venv/bin/python"
+ROOT = os.path.abspath(os.path.join(__file__, "../../../.."))  # this file is in research/voice/tools: four steps up is the repository
+CAST = f"{ROOT}/cast"; HOME = f"{ROOT}/models/cast"; PY = f"{HOME}/.venv/bin/python"
 NEED = "mlx-audio==0.6.13 numpy==2.5.5 soundfile==0.14.0 librosa==1.0.1 scipy==1.18.1 kokoro-onnx==0.7.0 onnxruntime==1.32.0 pyworld==0.3.5 faster-whisper==1.2.1".split()
 SPK_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx"  # CAM++, the embedding Seed-VC and CosyVoice use for timbre
 SPK = f"{HOME}/spk/campplus.onnx"
@@ -615,7 +616,7 @@ def got(name, x, sr, info):
     v, why = take_in(name, x, sr, info); say(line(v) if v else f"{name:16s} refused: {'; '.join(why)}"); return v
 
 def src_vocalset(per):
-    """VocalSet: 20 trained singers (9 women, 11 men) singing a round, dry and close. Uses the recordings sing.py keeps in singers/."""
+    """VocalSet: 20 trained singers (9 women, 11 men) singing a round, dry and close. Uses the recordings tools/sing.py keeps in singers/."""
     J = json.load(open(f"{ROOT}/scores/singers.json")) if os.path.exists(f"{ROOT}/scores/singers.json") else {}
     for p in sorted(glob.glob(f"{ROOT}/singers/*.wav"), key=lambda p: (len(os.path.basename(p)), p)):
         k = os.path.basename(p)[:-4]; base = k.rstrip("v"); name = f"vs-{base}"
@@ -678,7 +679,7 @@ def corpora():
     """Every real singer with audio on this computer: {name: dict(corpus, sex, part, language, names, files=[(path, tag)])}. The name is the one tools/own.py knows the singer by."""
     S = {}
     def one(k, **d): return S.setdefault(k, dict(dict(corpus=None, sex=None, part=None, language=None, names=[k], files=[]), **d))
-    for p in sorted(glob.glob(f"{ROOT}/singers/*.wav")):  # VocalSet excerpts kept by sing.py: one straight and one vibrato take of a round
+    for p in sorted(glob.glob(f"{ROOT}/singers/*.wav")):  # VocalSet excerpts kept by tools/sing.py: one straight and one vibrato take of a round
         m = re.fullmatch(r"([fm])(\d+)(v?)", os.path.basename(p)[:-4])
         if m: w = "female" if m[1] == "f" else "male"; one(m[1] + m[2], corpus="VocalSet", sex=w, language="English", names=[m[1] + m[2], w + m[2]])["files"].append((p, "vibrato" if m[3] else "straight"))
     for p in sorted(glob.glob(f"{DATA}/vocalset/**/*.wav", recursive=True)):  # the whole of VocalSet, when it is unpacked there

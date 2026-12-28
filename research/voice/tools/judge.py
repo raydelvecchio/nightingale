@@ -12,7 +12,7 @@ Lives in its own environment (models/judge/.venv); `setup` builds it. Whatever i
 One process, two threads, low priority unless JUDGE_JOBS says otherwise. Nothing is downloaded while judging."""
 import glob, hashlib, json, os, pickle, re, subprocess, sys, time
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.abspath(os.path.join(__file__, "../../../.."))  # this file is in research/voice/tools: four steps up is the repository
 HOME = f"{ROOT}/models/judge"; PY = f"{HOME}/.venv/bin/python"
 if os.path.exists(PY) and os.path.realpath(sys.prefix) != os.path.realpath(f"{HOME}/.venv") and not (len(sys.argv) > 1 and sys.argv[1] == "setup"):
     os.execv(PY, [PY, os.path.abspath(__file__), *sys.argv[1:]])
@@ -26,7 +26,7 @@ if not os.environ.get("JUDGE_ONLINE"): os.environ["HF_HUB_OFFLINE"] = "1"; os.en
 import numpy as np, soundfile as sf
 from scipy.signal import butter, resample_poly, sosfiltfilt
 from scipy.ndimage import uniform_filter1d as box
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), f"{ROOT}/tools"]  # the research tools beside this file, then the studio's tools
 from phones import CON  # which consonants hiss, stop or hum
 from math import gcd
 
@@ -402,7 +402,7 @@ def train(extra=()):
 
 
 def judge():
-    if not os.path.exists(MODEL): sys.exit("no judge yet: run `tools/judge.py train`")
+    if not os.path.exists(MODEL): sys.exit("no judge yet: run `research/voice/tools/judge.py train`")
     J = Judge(); J.__dict__.update(pickle.load(open(MODEL, "rb"))); return J
 
 

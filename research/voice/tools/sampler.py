@@ -45,9 +45,10 @@ What it keeps: sounds/SET/NAME-v1-1.wav (the file starts at beat 0 of the score,
 piece: which recording, which frames, how far it was moved). Notes, numbers and what failed: research/voice/notes/sampler.md."""
 import glob, json, math, os, pickle, re, sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); OWN = f"{ROOT}/models/own"; PY = f"{OWN}/.venv/bin/python"
+ROOT = os.path.abspath(os.path.join(__file__, "../../../.."))  # this file is in research/voice/tools: four steps up is the repository
+OWN = f"{ROOT}/models/own"; PY = f"{OWN}/.venv/bin/python"
 if os.path.exists(PY) and os.path.realpath(sys.prefix) != os.path.realpath(f"{OWN}/.venv"): os.execv(PY, [PY, os.path.abspath(__file__), *sys.argv[1:]])
-sys.path.insert(0, f"{ROOT}/tools"); os.environ.setdefault("OWN_THREADS", "4")
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), f"{ROOT}/tools"]; os.environ.setdefault("OWN_THREADS", "4")  # the research tools beside this file (own), then the studio's tools (phones, steer, ear)
 import numpy as np, soundfile as sf
 import own
 from own import FPS, PH, VOWS, SR, NMEL, box

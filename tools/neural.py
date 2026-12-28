@@ -156,11 +156,17 @@ class Bank:
 
     def english(self, cfg):
         """ARPAbet sound -> this bank's name for it."""
-        ph, _ = self.tokens(cfg); out = {}
-        for a in [*VOW, *"P B T D K G CH JH F V TH DH S Z SH ZH HH M N NG L R W Y".split()]:
-            for c in (f"en/{a.lower()}", a.lower(), a, f"en/{a}", *ALT.get(a, ())):
-                if c in ph: out[a] = c; break
-            else: raise ValueError(f"{self.name} has no English sound for {a} (it knows: {' '.join(list(ph)[:80])} ...)")
+        ph, _ = self.tokens(cfg); out = {}; swap = {}
+        for go in (0, 1):  # second round, only for a bank the plain names fail on: its own English dictionary renames sounds (`replacements`, as in liee: v is written w, w is L, t is t0)
+            for a in [*VOW, *"P B T D K G CH JH F V TH DH S Z SH ZH HH M N NG L R W Y".split()]:
+                for c in (f"en/{a.lower()}", a.lower(), a, f"en/{a}", *ALT.get(a, ())):
+                    if swap.get(c, c) in ph: out[a] = swap.get(c, c); break
+                else:
+                    f = next((f for f in (f"{self.path}/dsdur/dsdict-en.yaml", f"{self.path}/dsdict-en.yaml") if os.path.exists(f)), None) if not go else None
+                    swap = {str(r["from"]): str(r["to"]) for r in (yaml.safe_load(open(f, encoding="utf-8")) or {}).get("replacements") or []} if f else {}
+                    if not swap: raise ValueError(f"{self.name} has no English sound for {a} (it knows: {' '.join(list(ph)[:80])} ...)")
+                    out = {}; break
+            else: return out
         return out
 
     def embed(self, cfg, mix, n):

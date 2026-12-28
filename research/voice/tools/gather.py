@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
 """gather.py: fetch sung house and dance vocals that sites offer as downloads, and keep the record.
 
-    python3 tools/gather.py status            what is recorded, what is on disk, is a job running
-    python3 tools/gather.py all               every source in priority order (the one background job)
-    python3 tools/gather.py ccmixter          one source; safe to run again, skips what the record holds
-    python3 tools/gather.py queue             rewrite data-record/queue.jsonl (order for the data agent)
-    python3 tools/gather.py voices            table of voices by sex, language and accent (counts and hours)
-    python3 tools/gather.py people            the short count: different people with a voice-only file on disk
-    python3 tools/gather.py forecast          what is left per lane, the measured rate, when each part ends
+    python3 research/voice/tools/gather.py status            what is recorded, what is on disk, is a job running
+    python3 research/voice/tools/gather.py all               every source in priority order (the one background job)
+    python3 research/voice/tools/gather.py ccmixter          one source; safe to run again, skips what the record holds
+    python3 research/voice/tools/gather.py queue             rewrite data-record/queue.jsonl (order for the data agent)
+    python3 research/voice/tools/gather.py voices            table of voices by sex, language and accent (counts and hours)
+    python3 research/voice/tools/gather.py people            the short count: different people with a voice-only file on disk
+    python3 research/voice/tools/gather.py forecast          what is left per lane, the measured rate, when each part ends
                                               (--write puts it, the status and the voices table into the notes)
-    python3 tools/gather.py SOURCE:TEXT       only the parts of a source whose name, as the forecast prints it, holds TEXT
-    python3 tools/gather.py plan              the order `all` uses
-    python3 tools/gather.py setup             make models/gather/.venv (yt-dlp for the SoundCloud check, pyarrow for parquet copies)
+    python3 research/voice/tools/gather.py SOURCE:TEXT       only the parts of a source whose name, as the forecast prints it, holds TEXT
+    python3 research/voice/tools/gather.py plan              the order `all` uses
+    python3 research/voice/tools/gather.py setup             make models/gather/.venv (yt-dlp for the SoundCloud check, pyarrow for parquet copies)
 
 Options: --limit N (stop after N new files), --dry (list what would be fetched), --retry (try failed files again).
 
 Run in the background, low priority, as one job:
 
-    nohup nice -n 10 python3 tools/gather.py all > data-record/gather.out 2>&1 &
+    nohup nice -n 10 python3 research/voice/tools/gather.py all > data-record/gather.out 2>&1 &
 
 Stop it: `touch data-record/STOP` (wait until `status` says not running, then delete the file) or kill
 the processes; half-fetched files are kept as `.part` and continued on the next run.
@@ -58,7 +58,7 @@ import zipfile
 import zlib
 from queue import Queue
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.abspath(os.path.join(__file__, "../../../.."))  # this file is in research/voice/tools: four steps up is the repository
 TEMP = os.path.join(ROOT, 'TEMPORARY', 'web')
 REC = os.path.join(ROOT, 'data-record')
 CACHE = os.path.join(REC, 'cache')
@@ -1618,7 +1618,7 @@ def vocalset_fetch(url, path, page):
     Python (pyarrow, in models/gather/.venv), the piece deleted. Only audio comes out of it."""
     py = os.path.join(VENV, 'bin', 'python')
     if not os.path.exists(py):
-        raise Permanent('models/gather/.venv is missing: python3 tools/gather.py setup')
+        raise Permanent('models/gather/.venv is missing: python3 research/voice/tools/gather.py setup')
     shard = os.path.join(TEMP, 'sets', 'vocalset', '_piece', safe_name(os.path.basename(path)))
     out = os.path.join(TEMP, 'sets', 'vocalset', safe_name(os.path.basename(path).rsplit('.', 1)[0]))
     download(url, shard)
@@ -2164,7 +2164,7 @@ def people_lines():
         return f, m, b, len(people) - f - m - b
 
     old = names['gtsinger-more']
-    out = ['Made %s; the job rewrites this every 15 minutes (by hand: `python3 tools/gather.py forecast --write`). Different people with a '
+    out = ['Made %s; the job rewrites this every 15 minutes (by hand: `python3 research/voice/tools/gather.py forecast --write`). Different people with a '
            'voice-only file on disk, as the sources state them. Nothing here was listened to.' % time.strftime('%m-%d %H:%M'), '',
            '| Voice-only material on disk | Different people | Women | Men | Both on one upload | Sex not stated | Hours |',
            '| --- | --- | --- | --- | --- | --- | --- |']
@@ -2392,7 +2392,7 @@ def forecast_lines():
                 out.append('| %s (%d) | %s | %s | %d | %.2f | %s | %s |' % (lane, conns, src, part, files, size / 1e9, how, when))
         last = max(last, t)
     out.append('| all lanes | | | | %.1f | | %s |' % (grand / 1e9, time.strftime('%m-%d %H:%M', time.localtime(last))))
-    head = ['Made %s by `python3 tools/gather.py forecast`; the job rewrites it every 15 minutes. Rate: bytes over time of a run '
+    head = ['Made %s by `python3 research/voice/tools/gather.py forecast`; the job rewrites it every 15 minutes. Rate: bytes over time of a run '
             'that has gone at least ten minutes; "assumed" where a source has not run yet. Times are this computer\'s clock.' % time.strftime('%m-%d %H:%M'), '',
             '| What is complete | When |', '| --- | --- |']
     for label, keys in MILESTONES:

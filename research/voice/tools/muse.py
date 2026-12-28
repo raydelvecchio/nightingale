@@ -15,7 +15,7 @@ lineN-v1-1.wav (each line of the best take), words.json (what each file says) an
 Models and its own Python live in models/muse (see `muse.py setup`)."""
 import argparse, difflib, glob, json, os, re, subprocess, sys, time, warnings
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.abspath(os.path.join(__file__, "../../../.."))  # this file is in research/voice/tools: four steps up is the repository
 M = f"{ROOT}/models/muse"
 PY = f"{M}/.venv/bin/python"
 if os.path.exists(PY) and os.path.realpath(sys.prefix) != os.path.realpath(f"{M}/.venv") and not os.environ.get("MUSE_NO_EXEC"):

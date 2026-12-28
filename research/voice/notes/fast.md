@@ -81,4 +81,4 @@ Timings after stage 1, the hook (9.9 s of file), all with the Python singer:
 | unchanged since last time | 0.0 (0.7 with Python's own start when no singer is loaded) | 4 |
 | `draft=1`, one call | 3.7 to 5.1 singing | 12 |
 
-`./nightingale doctor`: all good (10:21).
+`./nightingale doctor`: all good (10:08).

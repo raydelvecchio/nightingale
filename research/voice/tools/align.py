@@ -18,7 +18,7 @@ What it cannot do: chopped or re-pitched vocals, vocoders, stacked harmonies, wo
 It reports how sure it is (`sure`, the mean probability along the path) so a caller can refuse a clip."""
 import glob, json, math, os, re, sys, time, warnings
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.abspath(os.path.join(__file__, "../../../.."))  # this file is in research/voice/tools: four steps up is the repository
 C = f"{ROOT}/models/corpus"; PY = f"{C}/.venv/bin/python"
 THREADS = os.environ.get("CORPUS_THREADS", "3")
 for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS", "NUMEXPR_NUM_THREADS"): os.environ[k] = THREADS
@@ -32,7 +32,7 @@ os.environ.setdefault("HF_HUB_OFFLINE", "1"); os.environ.setdefault("TOKENIZERS_
 warnings.filterwarnings("ignore")
 try: os.nice(10) if __name__ == "__main__" else None
 except OSError: pass
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), f"{ROOT}/tools"]  # the research tools beside this file (corpus), then the studio's tools (phones)
 import numpy as np
 
 # the same picture of sound and the same list of sounds as tools/own.py, so labels made here mean what that model expects
@@ -84,7 +84,7 @@ def listener(path=None):
     import torch
     path = path or CK
     if path not in _M:
-        if not os.path.exists(path): raise SystemExit(f"! the aligner is not trained yet ({os.path.relpath(path, ROOT)}): run `python tools/align.py train`")
+        if not os.path.exists(path): raise SystemExit(f"! the aligner is not trained yet ({os.path.relpath(path, ROOT)}): run `python research/voice/tools/align.py train`")
         torch.set_num_threads(int(THREADS)); m = net(); m.load_state_dict(torch.load(path, map_location="cpu")["net"]); _M[path] = m.eval()
     return _M[path]
 
@@ -213,7 +213,7 @@ STOPS = set("P B T D K G".split()); VID = [PID[v] for v in VOWS]; PRICE = -3.  #
 # other sounds, and a label that forces the dictionary's teaches the model that their sound is an American one said strangely. So every consonant
 # may be heard as another of its kind (stop, hiss, nasal, glide) or as one of the swaps accents are known for, at a price per frame; an H at the
 # start of a word and an R after a vowel may be left out. The recogniser decides, the price keeps it from flipping on a whim (set by measurement
-# against sounds written down by hand: `python tools/align.py said`).
+# against sounds written down by hand: `python research/voice/tools/align.py said`).
 KINDS = ["P B T D K G".split(), "F V TH DH S Z SH ZH HH CH JH".split(), "M N NG".split(), "L R W Y".split()]
 ALSO = dict(TH="T D", DH="D T", V="B W", B="V", W="V", Y="JH", JH="Y", L="W", T="CH", D="JH")
 PRICE_V = float(os.environ.get("ALIGN_PRICE_V", "-3."))   # the price of another vowel when said=True
@@ -864,7 +864,7 @@ def _parts(R):
 def adopt():
     """Put the aligner that `test` last tested to use (align-cand.pt -> align.pt) and note its numbers beside it, so every label says which aligner made it."""
     cand = CK.replace(".pt", "-cand.pt")
-    if not os.path.exists(cand): log("! nothing to adopt: run `python tools/align.py test` on a newly trained aligner first"); return
+    if not os.path.exists(cand): log("! nothing to adopt: run `python research/voice/tools/align.py test` on a newly trained aligner first"); return
     try: R = json.load(open(f"{C}/align-test.json"))
     except Exception: R = {}
     pc, ps = _parts(R)

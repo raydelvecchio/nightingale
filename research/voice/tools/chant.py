@@ -7,7 +7,7 @@ chant.py hook NAME "who" "words" --song house|FILE.song [--dial 0.9] [--notes ke
         -> build/SET_SONG/mix.wav, sounds/SET/line-v1-1.wav, songs/SET.txt. "who" is a sentence for the first speech model ("A deep-voiced man from London ...") or, when it begins
         with male or female, a list of attributes for the second ("male, low pitch, british accent"): only the second gave a measured accent.
 chant.py read NAME "who" "words" [styles=bored,shout,chant] [n=3] [rep=3] [seed=0] [heat=0.9] [text="how it is written for the speaker"]
-        the described voice says the line several ways (tools/cast.py's voice-design model, Qwen3-TTS). styles: hype cool chant tease whisper sung plain bored shout breath, or any
+        the described voice says the line several ways (research/voice/tools/cast.py's voice-design model, Qwen3-TTS). styles: hype cool chant tease whisper sung plain bored shout breath, or any
         sentence. rep=3: the line is said three times in one breath and the middle one kept (no sentence start, no falling end). Each reading is measured. -> cast/_chant/NAME/
 chant.py omni NAME "male, low pitch, british accent" "words" [n=3] [rep=3] [seconds=7] [seed=0]     the same by the second speech model (OmniVoice, models/omnivoice)
 chant.py take NAME FILE ["words"]          a recording of a real person as a reading (a control, or a recorded line to put on the grid)
@@ -35,7 +35,8 @@ Nothing here is a singing model. Notes and what failed: research/voice/notes/cha
 """
 import glob, json, math, os, re, subprocess, sys, time
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); TOOLS = f"{ROOT}/tools"; HOME = f"{ROOT}/cast/_chant"
+ROOT = os.path.abspath(os.path.join(__file__, "../../../.."))  # this file is in research/voice/tools: four steps up is the repository
+LAB = os.path.dirname(os.path.abspath(__file__)); TOOLS = f"{ROOT}/tools"; HOME = f"{ROOT}/cast/_chant"  # LAB: the research tools beside this file (cast, own, align). TOOLS: the studio's (steer, booth, phones)
 CASTPY = f"{ROOT}/models/cast/.venv/bin/python"; OWNPY = f"{ROOT}/models/own/.venv/bin/python"; PY = f"{ROOT}/.venv/bin/python"; OMNIPY = f"{ROOT}/models/omnivoice/.venv/bin/python"; OMNIW = f"{ROOT}/models/omnivoice/weights"
 for _k in ("OMP_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"): os.environ.setdefault(_k, "4")
 os.environ["MallocLargeCache"] = "0"
@@ -44,7 +45,7 @@ if __name__ == "__main__" and os.path.exists(_want) and os.path.realpath(sys.pre
     os.execv(_want, [_want, os.path.abspath(__file__), *sys.argv[1:]])  # each step runs where its model lives: speech in models/cast, the sound generator in models/own
 try: os.nice(10) if __name__ == "__main__" else None
 except OSError: pass
-sys.path.insert(0, TOOLS)
+sys.path[:0] = [LAB, TOOLS]
 import numpy as np, soundfile as sf
 
 SR = 44100
@@ -137,7 +138,7 @@ def readings(name):
     return json.load(open(p))
 
 
-# ---------------------------------------------------------------- where every sound of a reading is (tools/align.py)
+# ---------------------------------------------------------------- where every sound of a reading is (research/voice/tools/align.py)
 VOWS = set("IY IH EH AE AA AO UH UW AH ER EY AY OW AW OY".split()); STOPS = set("P B T D K G CH JH".split())
 def clean_words(words): return " ".join(re.findall(r"[A-Za-z']+", words.lower()))
 
@@ -147,7 +148,7 @@ def aligned(wav, words):
     if os.path.exists(j) and os.path.getmtime(j) >= os.path.getmtime(wav):
         r = json.load(open(j))
         if r.get("_words") == words: return r
-    q = subprocess.run([PY, f"{TOOLS}/align.py", wav, words], capture_output=True, text=True)
+    q = subprocess.run([PY, f"{LAB}/align.py", wav, words], capture_output=True, text=True)
     if not os.path.exists(j) or os.path.getmtime(j) < os.path.getmtime(wav): raise SystemExit(f"the aligner could not place the words in {wav}:\n{q.stdout[-600:]}{q.stderr[-600:]}")
     r = json.load(open(j)); r["_words"] = words; json.dump(r, open(j, "w")); return r
 
@@ -246,7 +247,7 @@ def write_score(path, words, S, beats, bars, bpm, key, notes, answer, repeat=2, 
     """A score in the studio's format (the one steer.py reads). beats: where each syllable's vowel opens in the first statement, counted from the start of the file;
     beat 4 is the first beat of the line, so the file starts one bar before it. A swung or grooved grid is written as the beats it really falls on."""
     import steer
-    L = [f"# written by tools/chant.py for the words: {clean_words(words)}", f"# {how}", "# beat 4 is the first beat of the line, so the file starts one bar before it: place it one bar early", f"bpm {steer.num(bpm)}", f"key {key}", "sound line"]
+    L = [f"# written by research/voice/tools/chant.py for the words: {clean_words(words)}", f"# {how}", "# beat 4 is the first beat of the line, so the file starts one bar before it: place it one bar early", f"bpm {steer.num(bpm)}", f"key {key}", "sound line"]
     for n in range(repeat):
         ns = answer if (n % 2 == 1 and answer) else notes; sh = n * bars * 4; row = []; i = 0
         while i < len(S):

@@ -41,10 +41,10 @@ Found through the public code host's search, the fan wiki's lists and the makers
 
 | Voice | Who sings | Range (maker's, unless measured) | Languages | Where | Size | Terms, in short | State |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **TRITON** DS v106 | a native English man, about an hour of singing; by the maker of tiger and canary. Colours gale, deluge, tempest, flurry | see `neural.py voices` | English first; others by transfer | github.com/spicytigermeat/triton_diffsinger (v106) | 543 MB | as tiger: free to use, a paid licence for commercial release, nothing harmful | **installed** as `triton` |
-| **Apollo** DS 1.0 | a Brazilian baritone (KAISKE, Team BRAPA). Colours normal, legacy, soft, hard, bass, whisper | A2 to F4 | Portuguese first, Japanese and English recorded; five more by transfer | sites.google.com/view/cabaretike/downloads/apollo-diffsinger (public Drive files) | 287 MB with breath, voicing and tension; 216 MB without | commercial use needs the maker's permission; no AI training; explicit lyrics allowed; no political or religious content | **installed** as `apollo` (the 287 MB one) |
-| **Nishiren Gard** v2.1 Legacy | a contralto who recorded in English and Japanese. Colours Standard, Sweet, Soft, Power, Emotional, Screamo, 2P | G3 to D5 | English, Japanese; eleven more by transfer | github.com/Gardanana/Nishiren-AI-Diffsinger (v2.1, the Legacy zip: the main one needs a newer duration model) | 596 MB | name the voice when publishing; commercial use by approval; permission needed for sexual or violent content; **must not be used as the input of a voice changer** | **installed** as `nishiren` |
-| LIEE Immortal Idol MM2.8 | a Filipino singer, husky alto with a masculine low end, about 97 hours recorded | C3 to G5 | English, Tagalog, Spanish, Japanese, Korean, Chinese and more | github.com/julieraptor/DIFFSINGER-LIEE-Immortal-Idol | 581 MB | own terms document; not read in full | not fetched: next to try |
+| **TRITON** DS v106 | a native English man, about an hour of singing; by the maker of tiger and canary. Colours gale, deluge, tempest, flurry | A#2 to G4 measured here (best D3 to D#4) | English first; others by transfer | github.com/spicytigermeat/triton_diffsinger (v106) | 543 MB | as tiger: free to use, a paid licence for commercial release, nothing harmful | **installed** as `triton` |
+| **Apollo** DS 1.0 | a Brazilian baritone (KAISKE, Team BRAPA). Colours normal, legacy, soft, hard, bass, whisper | A2 to F4; A#2 to D#4 measured here (best C3 to A3) | Portuguese first, Japanese and English recorded; five more by transfer | sites.google.com/view/cabaretike/downloads/apollo-diffsinger (public Drive files) | 287 MB with breath, voicing and tension; 216 MB without | commercial use needs the maker's permission; no AI training; explicit lyrics allowed; no political or religious content | **installed** as `apollo` (the 287 MB one) |
+| **Nishiren Gard** v2.1 Legacy | a contralto who recorded in English and Japanese. Colours Standard, Sweet, Soft, Power, Emotional, Screamo, 2P | G3 to D5; G#2 to G4 measured here (best A#3 to D#4, so the grid hook sits at its top) | English, Japanese; eleven more by transfer | github.com/Gardanana/Nishiren-AI-Diffsinger (v2.1, the Legacy zip: the main one needs a newer duration model) | 596 MB | name the voice when publishing; commercial use by approval; permission needed for sexual or violent content; **must not be used as the input of a voice changer** | **installed** as `nishiren` |
+| LIEE Immortal Idol MM2.8 | a Filipino singer, husky alto with a masculine low end, about 97 hours recorded | C3 to G5 | English, Tagalog, Spanish, Japanese, Korean, Chinese and more | github.com/julieraptor/DIFFSINGER-LIEE-Immortal-Idol | 581 MB | own terms document, a PDF beside the voice; not read in full | **installed** as `liee` (643 MB) after the list was logged. Its English sounds have other names (v is written w, t is t0), which `tools/neural.py` now reads from the voice's own dictionary |
 | SPORE v0.1.1 | androgynous, mellow alto | F#3 to G4 | English only | github.com/knoxstation/SPORE | 300 MB | non-commercial, no derivatives | not fetched |
 | Hoshino Hanami LoveSong AI beta 2 | pop soprano, 2 hours of English; colours normal, power, soft; by the maker of leona | soprano | English, Japanese | github.com/lottev1991/LotteV-Voicebank-Update-Repo (v0.0.2b) | 511 MB | maker's multi-licence | not fetched |
 | KYANN, JoNah, Felix | French singers (KYANN is a man, 7 colours) | not stated | French first; English by transfer | utaufrance.com/voicebank-diffsinger | not stated | no commercial use without permission, no AI training | not fetched: English would carry a French accent |
@@ -66,12 +66,15 @@ What the three installed voices measured, on the grid hook (`scores/grid.txt`, a
 | nishiren/Power | hook | 100% | -7 ms, spread 15 | 6 cents | 86 (same flags as azure's hook) | yes |
 | nishiren/Power | sentence | 89% ("pretty" for "booty") | -3 ms, spread 11 | 28 cents | 68: loudness lurches, crackle | no |
 | nishiren/Standard | hook, sentence | 100%, 100% | -6 ms, -2 ms | 6, 10 cents | 75, 67: hard edges, lurching | no |
+| liee | hook in the man's octave, in the woman's | 100%, 100% | +1 ms spread 10; -7 ms spread 19 | 11, 15 cents | 85, 71 (dull, no ring; fizzy up high) | no: the page holds six |
+| liee | sentence low (B2 to E3), high (E4 to G4) | 100%, 100% | -7 ms spread 10; -8 ms spread 15 | 6, 21 cents | 73, 72 (dull, hard note starts) | no |
 
 Notes for whoever uses them:
 
 - **Apollo ships no pitch model.** With plain notes it measured as machine pitch, the fault the listener calls robotic. `tools/neural.py` now lends such a voice the pitch movement of another (`LEND`, tiger for apollo; `pitch=canary` on the command line picks another lender). So apollo is a new tone with a borrowed way of moving, not a new way of singing.
 - **Triton has its own pitch and duration models**, so its phrasing is its own. Colour tempest is the dependable one.
 - **Nishiren** is steady on held, sung lines and choppy on the fast sentence. Its terms rule it out as the performer of the re-recording chain.
+- **Liee** understands every word and keeps time, but measures dull (little energy around 3 kHz) in both octaves; it measured best low, where the maker calls the voice husky. Not yet heard by the listener.
 - None of the three is chosen automatically (`PREFER` in neural.py is unchanged): they sing when a score or a command names them, until the listener has rated them.
 - A 10 s line takes about 5 s to sing with any of them.
 
@@ -111,10 +114,10 @@ Notes for whoever uses them:
 | YingMusic-Singer-Plus | `models/ying/` | 4.1 GB | deleting the folder |
 | Vevo2, incomplete | `models/vevo2/` | 3.2 GB | deleting the folder |
 | Runners, guides, reference clips, takes | `models/scout/` | 0.1 GB | deleting the folder |
-| DiffSinger voices triton, apollo, nishiren | `models/svs/voices/NAME/` | 567, 315, 678 MB | deleting the voice's folder (and its entry in `ACCENT` and `LEND` in tools/neural.py) |
-| Their archives | `models/svs/dl/triton.zip`, `apollo-tension.zip`, `nishiren.zip` | 543, 287, 596 MB | deleting the files |
+| DiffSinger voices triton, apollo, nishiren, liee | `models/svs/voices/NAME/` | 567, 315, 678, 643 MB | deleting the voice's folder (and its entry in `ACCENT` and `LEND` in tools/neural.py) |
+| Their archives | `models/svs/dl/triton.zip`, `apollo-tension.zip`, `nishiren.zip`, `liee.zip` | 543, 287, 596, 581 MB | deleting the files |
 
-Total fetched by this route: about 9 GB, under the 12 GB allowed.
+Total fetched by this route: about 10 GB, under the 12 GB allowed.
 
 ### Worth a rented machine
 

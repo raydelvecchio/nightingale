@@ -23,7 +23,7 @@ It is polite to the machine: 3 threads a job, low priority, 11 GB for all its pr
 through a gate (guard) that waits for free memory and ends them when it runs short. Notes: research/voice/notes/data.md."""
 import glob, hashlib, json, math, os, re, subprocess, sys, time, warnings
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); ME = os.path.abspath(__file__)
+ROOT = os.path.abspath(os.path.join(__file__, "../../../..")); ME = os.path.abspath(__file__)  # this file is in research/voice/tools: four steps up is the repository
 C = f"{ROOT}/models/corpus"; PY = f"{C}/.venv/bin/python"
 H = f"{ROOT}/TEMPORARY/corpus"      # working audio: truth mixes, stems, clips. Deleted when training ends
 REC = f"{ROOT}/data-record"         # one line per source file: what it was and what was taken from it. Kept, never committed
@@ -40,7 +40,7 @@ os.environ.setdefault("HF_HUB_OFFLINE", "1")
 warnings.filterwarnings("ignore")
 try: os.nice(10)
 except OSError: pass
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), f"{ROOT}/tools"]  # the research tools beside this file (align), then the studio's tools (phones)
 import numpy as np, soundfile as sf
 
 SR = 44100
@@ -1422,7 +1422,7 @@ def rank(rec):
 
 def label_clip(c, y, ctx):
     """Sounds, notes and the place of every syllable on the track's beat grid, for one clip (dict c, mono audio y). Re-grades it; returns the clip.
-    Needs the aligner (tools/align.py); until that is trained the clip stays `labels: pending` and is graded on its sound alone."""
+    Needs the aligner (research/voice/tools/align.py); until that is trained the clip stays `labels: pending` and is graded on its sound alone."""
     import align
     if not os.path.exists(align.CK): c["labels"] = "pending"; return c
     if c["lang"] != "en": c["labels"] = "waiting: no way yet to place the sounds of this language"; return c   # kept on disk with its voice; labelled when a recogniser for it exists
@@ -1527,7 +1527,7 @@ def superseded(delete=False):
         for top in ("feat", "featx", "featw"):
             F += glob.glob(f"{D}/{top}/{q['singer']}/{q['clip']}.*") + glob.glob(f"{D}/{top}/{q['singer']}~*/{q['clip']}*")
     log(f"{len(L)} clips have been replaced since they were handed over; {len(F)} analysis files of theirs are still under TEMPORARY/own/data/feat*" + (" (none: nothing to do)" if not F else ""))
-    if F and not delete: log("  to drop them (with the own model's training stopped: a running training reads its clips from disk): python3 tools/corpus.py superseded --delete")
+    if F and not delete: log("  to drop them (with the own model's training stopped: a running training reads its clips from disk): python3 research/voice/tools/corpus.py superseded --delete")
     if F and delete:
         import subprocess as sp
         if sp.run(["pgrep", "-f", "own.py train"], capture_output=True).stdout.strip(): log("! a training of the own model is running: nothing deleted"); return len(F)
@@ -2325,11 +2325,11 @@ def status():
         log(f"Web queue: {len(Q)} files are this job's (sets with their own labels, truth-pair mixes and files under 3 s are not); {len(Q) - len(op)} finished, {len(wv)} visited, {len(fresh)} not visited yet: {ac:.1f} hours stated to be voice only "
             f"(taken by the listeners between library tracks, the clearest minute of each first), {tr:.1f} hours of full tracks (after the library's first pass). Kept so far: {sum(r['kept']['dry'] for r in wv) / 60:.1f} min dry, {sum(r['kept']['wet'] for r in wv) / 60:.1f} min wet from {sum(r['sung_done'] for r in wv) / 60:.1f} min of singing.")
     S = jload(f"{REC}/singers.json") or {}
-    log(f"Clips in the own model's folder: {len(glob.glob(f'{ROOT}/TEMPORARY/own/data/house/*/*.json'))} under {len([k for k in S if not k.startswith('_')])} singers. " + ("" if os.path.exists(f"{C}/align.pt") else "None yet: the aligner that places the sounds is still being trained (tools/align.py); staged clips are labelled and handed over at the first batch after it."))
+    log(f"Clips in the own model's folder: {len(glob.glob(f'{ROOT}/TEMPORARY/own/data/house/*/*.json'))} under {len([k for k in S if not k.startswith('_')])} singers. " + ("" if os.path.exists(f"{C}/align.pt") else "None yet: the aligner that places the sounds is still being trained (research/voice/tools/align.py); staged clips are labelled and handed over at the first batch after it."))
     lk = jload(f"{REC}/corpus.lock", {})
     log((f"The main job is running since {lk.get('since')}, pulling voices out on {'the graphics chip (MLX)' if lk.get('engine') == 'mlx' else 'the graphics chip' if lk.get('device') == 'mps' else 'the processor'}" if _alive("corpus.lock") else "! The main job is not running") +
         (f"; {_listeners()} listeners" if _listeners() else "; ! no listener is running (the main job then listens itself, slowly)") + (" and the first-look job run beside it." if _alive("corpus-rank.lock") else "; no first-look job is running.") +
-        " Stop all: python3 tools/corpus.py stop. Start all: python3 tools/corpus.py start")
+        " Stop all: python3 research/voice/tools/corpus.py stop. Start all: python3 research/voice/tools/corpus.py start")
 
 
 def start(n=2):

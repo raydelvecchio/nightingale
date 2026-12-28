@@ -11,7 +11,7 @@ WHERE THIS STANDS: paused before a model earned trust. See TRUST below and resea
 Lives in its own environment (models/listener/.venv: mlx-audio); `setup` builds it and fetches the weights (ModelScope by default, LISTENER_HUB=hf for Hugging Face). Apple silicon only. Nothing is downloaded while listening."""
 import glob, hashlib, json, os, re, subprocess, sys, time
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.abspath(os.path.join(__file__, "../../../.."))  # this file is in research/voice/tools: four steps up is the repository
 HOME = f"{ROOT}/models/listener"; PY = f"{HOME}/.venv/bin/python"; W = f"{HOME}/w"
 if os.path.exists(PY) and os.path.realpath(sys.prefix) != os.path.realpath(f"{HOME}/.venv") and not (len(sys.argv) > 1 and sys.argv[1] == "setup"):
     os.execv(PY, [PY, os.path.abspath(__file__), *sys.argv[1:]])
@@ -71,7 +71,7 @@ class Base:
 
     def __init__(self, key):
         self.key = key; self.dir = wdir(key); self._ids = {}
-        if not os.path.exists(f"{self.dir}/config.json"): raise SystemExit(f"no weights for {key} in {self.dir}: run tools/listener.py setup {key}")
+        if not os.path.exists(f"{self.dir}/config.json"): raise SystemExit(f"no weights for {key} in {self.dir}: run research/voice/tools/listener.py setup {key}")
         t = time.time(); self.load(); self.load_s = time.time() - t
 
     def first(self, words):
@@ -380,7 +380,7 @@ def main():
     if not a: raise SystemExit(__doc__)
     cmd, r = a[0], a[1:]; key = opt.get("--model", DEFAULT); rounds = int(opt.get("--ab", 3))
     if cmd == "setup": return setup(r)
-    if np is None: raise SystemExit("run tools/listener.py setup first")
+    if np is None: raise SystemExit("run research/voice/tools/listener.py setup first")
     if cmd == "hear" and r: be = backend(key); return hear(be, r[0], r[1] if len(r) > 1 else None, "--think" in opt)
     if cmd == "verdict" and r:
         be = backend(key); t = time.time(); out = []
