@@ -305,7 +305,7 @@ def runs(n):
             t += sum(d_); pos += sum(d_); nsyl += N
             if t >= target or (t + 14) * six > 9.3: break
         if len(R) >= 2 and 3.2 <= t * six <= 9.4 and (cap or not CAP or max(dens) <= CAP): break
-    ctl = dict(tight=0., gender=float(np.round(np.clip(rng.normal(0, .15), -.3, .3), 2)) if v == "azure" else 0., speed=SPEED)
+    ctl = dict(tight=0., gender=float(np.round(np.clip(rng.normal(0, .15), -.3, .3), 2)) if v == "azure" else 0., speed=SPEED, **({"keep": KEEP} if KEEP != .5 else {}))
     return dict(n=n, id=f"r{n:05d}", voice=v, spec=spec, bpm=bpm, key=f"{NOTE[root]} {mode}", line=" ".join(toks), kind="runs", ctl=ctl, tech=tech, text=" ".join(text), sylw=sylw, seconds=round(t * six, 2),
                 runs=R, sounds_per_second=round(float(np.mean(dens)), 1) if dens else 0., fastest=round(float(max(dens)), 1) if dens else 0., cap=cap, on_sixteenths=round(float(np.mean(sixes)), 2) if sixes else 0., spacing=iois, places=starts, landings=lands)
 
@@ -422,6 +422,7 @@ def houses(total, voices=None):
 
 DENS = [float(c) for c, w in (x.split(":") for x in os.environ.get("TEACH_RUNDENS", "14:2,12:1,0:1").split(",")) for _ in range(int(w))]  # the caps the run clips take in turn, "CAP:TIMES,..."
 FLOOR = float(os.environ.get("TEACH_FLOOR", .6))  # a run clip or a house line of which speech-to-text understood less than this share of the words is no lesson: it is not written
+KEEP = float(os.environ.get("TEACH_RUNKEEP", .5))  # the share of a short note the vowel keeps in run clips (the singer's `keep`): under .5 the consonants take up to their real lengths and the vowel gives way
 SPEED = float(os.environ.get("TEACH_RUNSPEED", 1))  # under 1 the consonants of a run clip take more of each note (the singer's `speed`)
 CAP = float(os.environ.get("TEACH_RUNCAP", 0))  # the most sounds a second a run may ask for (0: whatever two sounds a sixteenth come to at the tempo)
 KINDS = dict(general=plan, runs=runs, house=None)

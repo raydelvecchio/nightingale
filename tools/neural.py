@@ -7,6 +7,7 @@ Controls (after a take's own words in a score comment `# neural BODY = VOICE key
   gender   -1..1   moves the size of the throat without moving the notes (negative: smaller, younger, brighter; positive: larger, darker)
   breath   dB      more or less air in the tone      tension  -1..1  pressed and belted, or relaxed      energy  dB  how hard it is sung      voicing  dB  how much of the sound is the folds
   speed    0.5..2  how quickly the mouth moves into each sound (consonants snap or drawl)
+  keep     0.3..0.5  the share of a short note its vowel keeps (0.5, as the listener rated it: consonants are clipped). Lower, for the teacher's run clips only: consonants take up to real singers' lengths
   expr     0..1    how much the model's own pitch style (slides, vibrato) is used; 0 is plain
   tune     0..1    1 pulls every note's centre exactly onto the score; 0 leaves the model's own intonation
   vib      0..2    scales the vibrato and wobble the model sang around each note
@@ -38,7 +39,8 @@ from phones import VOW, say, syllables
 from vocal import phrase, degree, midi, match, TAKE, BODY, BODIES
 
 SR = 44100
-CTL = dict(gender=0., breath=0., tension=0., energy=0., voicing=0., speed=1., expr=1., tune=1., vib=1., air=1., steps=0, depth=0., key=0., cfg=0., push=0., tight=1., life=1., rate=5.4, pitch="model", body="")
+REAL = {**dict.fromkeys("P T K CH".split(), .081), **dict.fromkeys("B D G JH".split(), .058), **dict.fromkeys("S SH F TH HH Z ZH V DH".split(), .104), **dict.fromkeys("M N NG L R W Y".split(), .093)}  # seconds a real singer keeps each consonant beside a vowel under 90 ms (measured on the own model's singers, research/voice/LOG.md 12-28 02:41)
+CTL = dict(gender=0., breath=0., tension=0., energy=0., voicing=0., speed=1., keep=.5, expr=1., tune=1., vib=1., air=1., steps=0, depth=0., key=0., cfg=0., push=0., tight=1., life=1., rate=5.4, pitch="model", body="")
 # which voice sings each of vocal.py's bodies, and what of the body's character is passed on. Filled from what is installed: see cast().
 # Only banks recorded by native English singers are chosen automatically; the others (chiaki: Japanese and Chinese first, its English has an accent) sing when a score names them.
 PREFER = dict(female=["azure", "leona"], male=["tiger", "canary"])
@@ -201,7 +203,10 @@ def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
     for g, w, n in zip(G, wdur, wdiv):
         p = pred[i:i + n].copy(); i += n
         if n > 1:  # the first sound of a group (its vowel or its silence) stretches; the consonants keep the length the model gave them unless there is no room
-            rest = p[1:].sum(); room = w - max(1., min(.5 * w, .13 / hop) if g["ph"][0] not in ("SP", "AP") else 1.)  # on a short note the vowel keeps half of it: at speed singers clip consonants, not vowels
+            if C["keep"] < .5 and g["ph"][0] not in ("SP", "AP") and w * hop < .26:  # the teacher's run clips (tools/teach.py): on a short note each consonant takes up to the length real singers keep beside a short vowel, and the vowel gives way, down to `keep` of the note and never under 40 ms; two consonants share what is left in proportion
+                p[1:] = np.maximum(p[1:], np.array([REAL.get(x, 0.) for x in g["ph"][1:]]) / hop); room = w - max(1., C["keep"] * w, .04 / hop)
+            else: room = w - max(1., min(.5 * w, .13 / hop) if g["ph"][0] not in ("SP", "AP") else 1.)  # on a short note the vowel keeps half of it
+            rest = p[1:].sum()
             if rest > room: p[1:] *= room / rest
             p[0] = w - p[1:].sum()
         else: p[0] = w

@@ -1120,7 +1120,7 @@ def rate_tune(syl, o, d, notes, C, at, last, table=None, mode="minor", t=0, movi
     return sum(parts) / len(parts)
 
 
-def lines(text, bpm, key, bars=2, feel=None, seed=1, span=(57., 69.), reg=0, C=None, at=0, n=700, once=False, usual=None, rules=False):
+def lines(text, bpm, key, bars=2, feel=None, seed=1, span=(57., 69.), reg=0, C=None, at=0, n=700, once=False, usual=None, rules=False, around=False):
     """Candidate lines for the words, best first. Each: score (0-100), its parts, steps (where each syllable starts on the 16th grid, then where the last ends), midi notes of the line and of
     its answer, and the shape of its tune. A stated score: 35% stress on strong or pushed places, 25% every syllable long enough for its sounds, 15% shape (held end, room to breathe, starts
     on the bar), 25% tune. Once the listener's records are studied, half of the stress part is how often their singers start a stressed or a weak syllable on that part of the beat,
@@ -1138,6 +1138,9 @@ def lines(text, bpm, key, bars=2, feel=None, seed=1, span=(57., 69.), reg=0, C=N
     if reg and usual:  # low or high was asked: a home note on that side of where this singer usually sings, from the key's own chord (key note, fifth or third)
         third = (t + (3 if mode == "minor" else 4)) % 12; near_ = [(m, w) for pc, w in ((t, "the key note"), ((t + 7) % 12, "the fifth of the key"), (third, "the third of the key")) for m in range(int(math.ceil(lo)), int(hi) + 1) if m % 12 == pc and side(m)]
         if near_: home_, what = min(near_, key=lambda x: abs(x[0] - target)); what += f", {'under' if reg < 0 else 'over'} where this singer usually sings"
+    elif around and usual:  # a singer picked for where they usually sing: the line sits there
+        third = (t + (3 if mode == "minor" else 4)) % 12; near_ = [(m, w) for pc, w in ((t, "the key note"), ((t + 7) % 12, "the fifth of the key"), (third, "the third of the key")) for m in range(int(math.ceil(lo)), int(hi) + 1) if m % 12 == pc]
+        if near_: home_, what = min(near_, key=lambda x: abs(x[0] - (usual - 1))); what += ", where this singer usually sings"
     if home_ is None: raise ValueError(f"no note of {key} lies in this singer's range")
     allowed = [k for k in range(-3, 7) if lo <= degree(home_, k, key) <= hi]
     if reg and usual:  # and every note stays on that side
@@ -1282,12 +1285,13 @@ def cast(who, info=None):
             near.append(f"{word_}: no {LANGN[lang]} accent yet: this is {an(LANGN[lang])} singer's voice singing English" + (f" (the model has begun to hear that accent in its lessons, but nobody has measured it and it is not switched on: add accent={ACCOF[lang]} to the voice line to try it)" if heard else ""))
         else: no.append(f"{word_}: no {LANGN[lang]} {sex or 'singer'} is in the model in use (step {info['step']}), and accents are not trained yet. Nothing {LANGN[lang]} is in this voice")
     hz = lambda s: pool[s]["hz"]; word_ = ", ".join(w for w in W if w in REGW["low"] + REGW["high"])
-    if reg:  # low or high: by the singers' own cards, over every language (it is the throat that is asked for); among those within a tone and a half of the edge, one recorded singing English words
-        by = sorted(pool, key=lambda s: (hz(s), s)); edge = by[0] if reg < 0 else by[-1]; close = [s for s in (by if reg < 0 else by[::-1]) if abs(12 * math.log2(hz(s) / hz(edge))) <= 1.5]
+    if reg:  # low or high: by the singers' own cards, over every language (it is the throat that is asked for); among those within three semitones of the edge, one recorded singing English words
+        by = sorted(pool, key=lambda s: (hz(s), s)); edge = by[0] if reg < 0 else by[-1]; close = [s for s in (by if reg < 0 else by[::-1]) if abs(12 * math.log2(hz(s) / hz(edge))) <= 3]
         singer = edge if lang else next((s for s in close if s.startswith("EN-")), None) or next((s for s in close if eng(s)), None) or edge; end = "lowest" if reg < 0 else "highest"
-        if len(by) > 1: ok.append(f"{word_}: {'the ' + end if singer == edge else 'one of the ' + end} of the {many(len(by))} the model knows, usually around {hz(singer):.0f} Hz" + (f" (the very {end} sings around {hz(edge):.0f} Hz but was not recorded singing English words)" if singer != edge else "") + f"; the notes are written {'low' if reg < 0 else 'high'} in the range")
-        else: near.append(f"{word_}: there is only one such singer, so only the notes are written {'low' if reg < 0 else 'high'} in the range")
+        if len(by) > 1: notes_ = min(reg, 0); ok.append(f"{word_}: {'the ' + end if singer == edge else 'one of the ' + end} of the {many(len(by))} the model knows, usually around {hz(singer):.0f} Hz" + (f" (the very {end} sings around {hz(edge):.0f} Hz but was not recorded singing English words)" if singer != edge else "") + ("; the notes are written under where this singer usually sings" if reg < 0 else "; the notes are written where this singer usually sings (written higher still, this model loses the words)"))
+        else: notes_ = reg; near.append(f"{word_}: there is only one such singer, so only the notes are written {'low' if reg < 0 else 'high'} in the range")
     else:  # nothing said about height: the studio singers recorded in English, who say English words best
+        notes_ = 0
         if not lang: pool = {s: c for s, c in pool.items() if s.startswith("EN-")} or {s: c for s, c in pool.items() if eng(s)} or pool
         singer = sorted(pool)[0]
     if not lang and not eng(singer): near.append((f"this is {an(LANGN[langof(singer)])} singer's voice singing English" if langof(singer) else "this singer was recorded on vowels and scales only, so the words are said the way the model learned them from others") + ": no accent of its own is in it")
@@ -1302,6 +1306,7 @@ def cast(who, info=None):
                 want = V.get(k, 0) + v; V[k] = max(-CAP.get(k, 3.), min(CAP.get(k, 3.), want))
                 if V[k] != want: near.append(f"{', '.join(hit)} on top of the rest: {k} is held at {num(V[k])} instead of {num(want)}; past that this model's words stop being understood")
         (near if how else ok).append(f"{', '.join(hit)}: " + (how + " (" if how else "") + " ".join(f"{k}={v if isinstance(v, str) else num(v)}" for k, v in add.items()) + (")" if how else ""))
+    if reg > 0 and V.get("tension", 0) > .5: near.append(f"bright or pressed on a high voice: tension is held at 0.5 instead of {num(V['tension'])}; with more, this model's high notes lose their words"); V["tension"] = .5
     for a, vocab in ACCW.items():
         hit = has(vocab)
         if hit and a in info["accents"]: V["accent"] = a; near.append(f"{', '.join(hit)}: the model has begun to hear the {a} accent in its lessons; it is switched on (accent={a}), but nobody has measured how well it speaks it")
@@ -1310,7 +1315,7 @@ def cast(who, info=None):
     left = [w for w in W if w not in used and w not in FILL]
     if left: no.append(f"not understood, so not used: {', '.join(left)}")
     c = pool[singer]; text = f"mix={singer}:1" + "".join(f" {k}={v if isinstance(v, str) else num(v)}" for k, v in V.items()) + (f" tech={'+'.join(dict.fromkeys(tech))}" if tech else "")
-    return dict(singer=singer, sex=c["sex"], asked=sex, reg=reg, range=c["range"], hz=c.get("hz"), what=S[singer].get("what") or (f"a {c['sex']}: a studio singer recorded on vowels and scales" if singer.startswith("VS-") else f"a real {c['sex']}"), voice=text, ok=ok, near=near, no=no, step=info["step"])
+    return dict(singer=singer, sex=c["sex"], asked=sex, reg=reg, notes=notes_, range=c["range"], hz=c.get("hz"), what=S[singer].get("what") or (f"a {c['sex']}: a studio singer recorded on vowels and scales" if singer.startswith("VS-") else f"a real {c['sex']}"), voice=text, ok=ok, near=near, no=no, step=info["step"])
 
 
 def say(text, who="", song_path=None, bar=None, bpm=None, key=None, bars=2, feel=None, seed=1, takes=1, do_sing=False, out=None, once=False, rules=False):
@@ -1318,7 +1323,7 @@ def say(text, who="", song_path=None, bar=None, bpm=None, key=None, bars=2, feel
     repeat. With do_sing the own model sings it and it is checked. Returns the numbers."""
     import numpy as np
     G = song(song_path) if song_path else None; bpm = float(G["bpm"] if G else bpm or 128); key = G["key"] if G else key or "A minor"; who_ = cast(who); C = chords(G) if G else None; b0 = home(G, bar)[0] if G else 1
-    R = lines(text, bpm, key, bars, feel, seed, tuple(who_["range"]), who_["reg"], C, (b0 - 1) * 16, once=once, usual=69 + 12 * math.log2(who_["hz"] / 440) if who_["hz"] else None, rules=rules); syl, cands, L = R["syl"], R["cands"][:max(1, int(takes))], 16 * R["bars"]
+    R = lines(text, bpm, key, bars, feel, seed, tuple(who_["range"]), who_["notes"], C, (b0 - 1) * 16, once=once, usual=69 + 12 * math.log2(who_["hz"] / 440) if who_["hz"] else None, rules=rules, around=who_["reg"] > 0 and not who_["notes"]); syl, cands, L = R["syl"], R["cands"][:max(1, int(takes))], 16 * R["bars"]
     name = re.sub(r"[^a-z0-9]+", "_", " ".join(re.findall(r"[A-Za-z']+", text)[:4]).lower()).strip("_")[:28] or "line"; out = out or f"{ROOT}/songs/{name}.txt"; out = out if out.endswith(".txt") else f"{ROOT}/songs/{out}.txt"; st = setname(out)
     print(f"\"{text}\": {len(syl)} syllables as a {R['feel'] if R['feel'] == 'chant' else 'sung line'} over {R['bars']} bar{'s' * (R['bars'] != 1)} at {num(bpm)} BPM in {key}" + ("" if once else f", answered by a varied repeat ({2 * R['bars']} bars in all)") + (f"; made for bar {b0} of {rel(song_path)}" if G else ""))
     print(f"voice   {who_['what']} ({who_['singer']}), who sings {note(round(who_['range'][0]))} to {note(round(who_['range'][1]))}; the line sits around {note(R['home'])}, {R['homeis']}")
@@ -1356,7 +1361,7 @@ def say(text, who="", song_path=None, bar=None, bpm=None, key=None, bars=2, feel
         res["takes"][nm] = dict(words=got["words"], heard=got["heard"], cents=float(np.median(np.abs(cs[fin]))) if fin.any() else None, within=int((np.abs(cs[fin]) <= 30).sum()), notes=len(cs), mean=T["mean"] if T else None, miss=T["miss"] if T else None, timed=T["n"] if T else 0, of=T["of"] if T else 0, hz=hz, inside=inside)
         print(f"result  {nm}: words {got['words']:.0%}" + (f" | notes {np.median(np.abs(cs[fin])):.0f} cents off typically, {int((np.abs(cs[fin]) <= 30).sum())} of {len(cs)} within 30" if fin.any() else " | no pitch heard") + (f" | vowels {T['mean']:+.0f} ms from the beat, mean miss {T['miss']:.0f} ms, {T['n']} of {T['of']} timed" if T else " | no vowel timed")
               + f" | written {note(min(ns))} to {note(max(ns))}, {'inside' if inside else 'OUTSIDE'} the singer's {note(round(lo))} to {note(round(hi))}"
-              + f" | sung at {hz:.0f} Hz ({note(round(m)) if hz else '?'}) by a {who_['sex']}" + (f", {'as asked' if who_['asked'] == who_['sex'] else 'NOT the ' + who_['asked'] + ' asked for'}" if who_["asked"] else "") + f"; {'women' if who_['sex'] == 'woman' else 'men'} sing {span[0]} to {span[1]} Hz" + (f"; {'low' if who_['reg'] < 0 else 'high'} was asked: the take sits {'below' if hz < (who_['hz'] or hz) else 'above'} this singer's usual {who_['hz']:.0f} Hz" if who_["reg"] and who_["hz"] else ""))
+              + f" | sung at {hz:.0f} Hz ({note(round(m)) if hz else '?'}) by a {who_['sex']}" + (f", {'as asked' if who_['asked'] == who_['sex'] else 'NOT the ' + who_['asked'] + ' asked for'}" if who_["asked"] else "") + f"; {'women' if who_['sex'] == 'woman' else 'men'} sing {span[0]} to {span[1]} Hz" + (f"; {'low' if who_['reg'] < 0 else 'high'} was asked: the take sits {'below' if hz < (who_['hz'] or hz) else 'above'} this singer's usual {who_['hz']:.0f} Hz" if who_["reg"] and who_["hz"] and abs(12 * math.log2(hz / who_["hz"])) >= 1 else f"; {'low' if who_['reg'] < 0 else 'high'} was asked: the take sits where this singer usually sings ({who_['hz']:.0f} Hz)" if who_["reg"] and who_["hz"] else ""))
     good = {nm: v for nm, v in res["takes"].items() if v["words"] is not None and v["words"] >= .7}; rank = lambda v: .5 * v["words"] + .3 * v["within"] / max(1, v["notes"]) + .2 * (1 - min(v["miss"] if v["miss"] is not None else 30., 30.) / 30) * v["timed"] / max(1, v["of"])
     for nm, v in res["takes"].items():
         if nm not in good: print(f"! {nm}: under 70% of the words are understood: not a take to play to anyone")

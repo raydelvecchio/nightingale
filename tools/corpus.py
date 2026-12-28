@@ -1830,6 +1830,149 @@ def export(src="library", confirmed=None):
     jsave(f"{REC}/singers.json", S); return n
 
 
+# ---------------------------------------------------------------- talking: the accent speech sets, for the own model's `spoken` shelf
+# People reading sentences, one person a file, with the text, the accent and the sex stated by the set. They give the own model two things singing
+# lacks: consonants at the speed of talk, and accents. What the set says about the accent is kept word for word (`accent_said`); `accent` is the name
+# of the own model's slot for it (tools/own.py ACCENTS) where there is one. Southern English (England) goes into `london`: the nearest slot, and the
+# set does not say London; Northern English has no slot and is handed over with `accent_said` alone.
+SPOKEN = f"{H}/spoken"; SPOKEN_REC = f"{REC}/corpus-spoken.jsonl"
+SLOT = {"Nigerian English": "westafrican", "Southern English (England)": "london", "Spanish first language, speaking English": "spanish"}
+VOICED = set("IY IH EH AE AA AO UH UW AH ER EY AY OW AW OY M N NG L R W Y B D G V DH Z ZH JH".split())
+SPOKEN_MATCH = float(os.environ.get("CORPUS_SPOKEN_MATCH", "2.0"))   # the least fit of sounds to words for a spoken clip to be handed over (see `spoken status`)
+
+
+def _speech_text():
+    """file name without its ending -> the sentence, from the index files that came with the sets."""
+    T = {}
+    for f in glob.glob(f"{ROOT}/TEMPORARY/web/speech/*/line_index.*"):
+        for l in open(f, encoding="utf-8", errors="replace"):
+            q = l.rstrip("\n").split("\t") if f.endswith(".tsv") else [x.strip() for x in l.rstrip("\n").split(",", 2)][1:]
+            if len(q) >= 2 and q[1].strip(): T[q[0].strip()] = q[1].strip()
+    return T
+
+
+def _trim(y, keep=.25):
+    """A read sentence with a quarter second of its own silence left at both ends. None when nothing is said."""
+    h = SR // 100; n = len(y) // h
+    if n < 30: return None
+    e = np.sqrt((y[:n * h].reshape(n, h).astype("f8") ** 2).mean(1) + 1e-12); top = np.percentile(e, 95); on = np.flatnonzero(e > top * 10 ** (-35 / 20))
+    if top < 1e-4 or len(on) < 10: return None
+    return y[max(0, on[0] * h - int(keep * SR)):min(len(y), (on[-1] + 1) * h + int(keep * SR))]
+
+
+def spoken(limit=None, only=None):
+    """corpus.py spoken [N] [SET]: sentences of the accent speech sets become clips with their sounds placed. Each sentence keeps its own silence at both
+    ends; one under 3 s is joined to the same person's next. The words are the set's own text (or, for a set that came without text, heard by
+    speech-to-text); the sounds are placed by the speech recogniser (align.py) with the dictionary's sounds and the singer's vowel where it is
+    clearly another (measured 12-28: letting it rename consonants too did not bring the labels nearer to sounds written down by hand). Staged in
+    TEMPORARY/corpus/spoken/, one record line per clip in data-record/corpus-spoken.jsonl; `spoken export` hands them over. People take turns, so
+    every voice is in early. Stops and picks up where it was."""
+    import align
+    Q = {}; done = set(); nums = {}; other = None; t0 = time.time(); n = 0; kept = 0; sec = 0.; why_n = {}
+    for l in open(f"{REC}/queue.jsonl"):
+        try: r = json.loads(l)
+        except ValueError: continue
+        if r.get("source") == "speech" and r.get("path"): Q[os.path.basename(r["path"])] = r
+    if os.path.exists(SPOKEN_REC):
+        for l in open(SPOKEN_REC):
+            q = json.loads(l); done.update(q["files"]); nums[q["singer"]] = max(nums.get(q["singer"], -1), int(q["clip"].rsplit("-", 1)[1]))
+    T = _speech_text(); by = {}
+    for name in sorted(Q):
+        r = Q[name]; p = r["path"] if os.path.isabs(r["path"]) else f"{ROOT}/{r['path']}"; st = name.rsplit(".", 1)[0]
+        if name in done or not os.path.exists(p) or (only and only not in p): continue
+        code = st.split("_")[0] if "arctic" in st else "".join(st.split("_")[:2]); by.setdefault(code, []).append((name, p, r, T.get(st)))
+    log(f"speech sets: {sum(len(v) for v in by.values())} sentences of {len(by)} people to do ({len(done)} done before)")
+    while by and not os.path.exists(STOP) and not (limit and n >= limit):
+        for code in sorted(by):
+            if os.path.exists(STOP) or (limit and n >= limit): break
+            grp = []; parts = []; words = []; at = 0.; wsure = []; why = None; heard_by = "the set's own text"
+            while by[code] and at < 3.:   # a sentence under 3 s takes the same person's next one with it
+                name, p, r, text = by[code].pop(0); grp.append((name, r))
+                try: y = _trim(read(p, mono=True))
+                except Exception: y = None
+                if y is None or len(y) / SR > 15: why = "nothing said, or longer than 15 s"; break
+                if at + len(y) / SR > 15: by[code].insert(0, (name, p, r, text)); grp.pop(); break
+                if text:
+                    if re.search(r"\d", text): why = "a number written in digits"; break
+                    words += [(w, None, None) for w in align.lyric_words(text)]
+                else:
+                    W, _, _ = align.hear(y, r.get("language") or "en", stt=os.environ.get("CORPUS_STT_CLEAN", "cpu")); heard_by = align.heard_by()
+                    words += [(w, a + at, b + at) for w, a, b, _ in W]; wsure += [q for _, _, _, q in W]
+                parts.append(y); at += len(y) / SR
+            if not by[code]: del by[code]
+            if not grp: continue
+            r = grp[0][1]; sg = f"SP-{code}"; k = nums.get(sg, -1) + 1; nums[sg] = k; cid = f"{code}-{k:04d}"; n += 1
+            rec = dict(clip=cid, singer=sg, files=[g[0] for g in grp], sha1=[g[1].get("sha1") for g in grp], set=r.get("dataset"), kept=False, when=time.strftime("%Y-%m-%d %H:%M"))
+            if not why and (at < 3. or not words): why = "under 3 s and nothing to join it to" if words else "no words"
+            if not why and wsure and float(np.mean(wsure)) < .6: why = "speech-to-text unsure of the words"
+            if not why:
+                y = np.concatenate(parts); pk = float(np.abs(y).max()); y = y * (.98 / pk) if pk > .98 else y
+                lp = align.posteriors(y, mix=align.MIX_SPEECH); al = align.align(y, words, lp=lp, match=True)
+                if al is None: why = "words could not be placed"
+                elif al["unknown"]: why = "a word the dictionary does not have"
+            if not why:
+                wmap = {}; widx = []
+                for q, (w_, a_) in enumerate(zip(al["word"], al["starts"])): key = w_ if w_ >= 0 else ("gap", q); wmap.setdefault(key, len(wmap)); widx.append(wmap[key])
+                durs = [round(b - a, 4) for a, b in zip(al["starts"], al["ends"])]; durs[-1] = round(max(0., durs[-1] + len(y) / SR - sum(durs)), 4)
+                act = np.zeros(int(len(y) / SR * FPS) + 1, "f4")
+                for p_, a, b in zip(al["ph"], al["starts"], al["ends"]):
+                    if p_ in VOICED: act[int(a * FPS):int(b * FPS)] = 1.
+                room, _ = room_numbers(y, act); room.update(on="clip, voiced sounds from the labels", band_db=None, echo_measured=False)
+                c = dict(id=cid, singer=sg, ph=al["ph"], ph_durs=durs, words=widx, source="spoken", tier="dry", lang=r.get("language") or "en", seconds=round(len(y) / SR, 2),
+                         text=" ".join(w for w, _, _ in words), sure=al["sure"], match=al.get("match"), heard=al["heard"], labels_by=align.labels_by(speech=True), labels_ok=align.ok_for(True), words_by=heard_by,
+                         accent_said=r.get("accent"), set=r.get("dataset"), room=room, joined=len(grp), made=time.strftime("%Y-%m-%d %H:%M"))
+                if SLOT.get(r.get("accent")): c["accent"] = SLOT[r["accent"]]
+                if r.get("sex") in ("female", "male"): c["sex"] = "woman" if r["sex"] == "female" else "man"; c["sex_from"] = "source"
+                if wsure: c["words_sure"] = round(float(np.mean(wsure)), 3)
+                if other and n % 6 == 0:   # the yardstick for the fit: another sentence's words on this sound
+                    o = align.align(y, [(w, None, None) for w, _, _ in other], lp=lp, match=True); c["match_other"] = (o or {}).get("match")
+                other = words
+                save(f"{SPOKEN}/{sg}/{cid}.wav", y.astype("f4"), sub="PCM_16"); jsave(f"{SPOKEN}/{sg}/{cid}.json", c); rec.update(kept=True, seconds=c["seconds"], match=c["match"]); kept += 1; sec += c["seconds"]
+            else: rec["why"] = why; why_n[why] = why_n.get(why, 0) + 1
+            with open(SPOKEN_REC, "a") as f: f.write(json.dumps(rec) + "\n")
+            if n % 50 == 0: log(f"speech sets: {n} clips tried, {kept} staged ({sec / 60:.1f} min) in {(time.time() - t0) / 60:.0f} minutes; {sum(len(v) for v in by.values())} sentences to go")
+    log(f"speech sets: {n} clips tried, {kept} staged ({sec / 60:.1f} min) in {(time.time() - t0) / 60:.0f} minutes" + ("; not staged: " + ", ".join(f"{v} {k}" for k, v in sorted(why_n.items(), key=lambda q: -q[1])) if why_n else ""))
+    return kept
+
+
+def spoken_status():
+    """corpus.py spoken status: what is staged, by accent and sex, and how well the fit of sounds to words tells right words from wrong ones."""
+    J = [c for c in (jload(j) for j in glob.glob(f"{SPOKEN}/*/*.json")) if c]; G = {}
+    for c in J:
+        k = (c.get("accent_said"), c.get("accent", "no slot"), c.get("sex", "not stated")); g = G.setdefault(k, dict(n=0, s=0., who=set(), out=0)); g["n"] += 1; g["s"] += c["seconds"]; g["who"].add(c["singer"]); g["out"] += bool(c.get("exported"))
+    log(f"speech sets: {len(J)} clips staged, {sum(c['seconds'] for c in J) / 60:.1f} min, {len({c['singer'] for c in J})} people")
+    for (a, sl, sx), g in sorted(G.items(), key=lambda q: -q[1]["s"]): log(f"  {g['s'] / 60:5.1f} min  {g['n']:4d} clips  {len(g['who']):3d} people  {sx:10s} {a} (slot: {sl}); handed over: {g['out']}")
+    right = np.array([c["match"] for c in J if c.get("match")]); wrong = np.array([c["match_other"] for c in J if c.get("match_other")])
+    if len(right) and len(wrong):
+        log(f"  fit of sounds to words: the true sentence reads {np.median(right):.1f} in the middle (a tenth under {np.percentile(right, 10):.1f}); another sentence's words {np.median(wrong):.1f} (a tenth over {np.percentile(wrong, 90):.1f}); {len(wrong)} clips tried with wrong words")
+        for bar in (1.5, 2., 2.5, 3., 4.): log(f"    bar {bar}: true sentences kept {np.mean(right >= bar):.0%}, wrong words let through {np.mean(wrong >= bar):.0%}")
+    if os.path.exists(SPOKEN_REC):
+        W = {}
+        for l in open(SPOKEN_REC):
+            q = json.loads(l)
+            if not q.get("kept"): W[q.get("why")] = W.get(q.get("why"), 0) + 1
+        if W: log("  not staged: " + ", ".join(f"{v} {k}" for k, v in sorted(W.items(), key=lambda q: -q[1])))
+    return len(J)
+
+
+def spoken_export():
+    """corpus.py spoken export: staged spoken clips whose sounds fit their words go to the own model (TEMPORARY/own/data/extra/SP-.../, data contract, source "spoken")."""
+    dst = f"{ROOT}/TEMPORARY/own/data/extra"; n = 0; sec = 0.; low = 0; G = {}
+    for js in sorted(glob.glob(f"{SPOKEN}/*/*.json")):
+        c = jload(js); wav = js[:-5] + ".wav"
+        if not c or c.get("exported") or not os.path.exists(wav): continue
+        if (c.get("match") or 0) < SPOKEN_MATCH: low += 1; continue
+        o = f"{dst}/{c['singer']}/{c['id']}"; os.makedirs(os.path.dirname(o), exist_ok=True)
+        j = {k: c[k] for k in ("ph", "ph_durs", "words", "source", "tier", "lang", "accent", "accent_said", "sex", "sex_from", "labels_by", "labels_ok", "words_by", "sure", "match", "room", "set", "text") if c.get(k) is not None}; j["clip"] = c["id"]
+        subprocess.run(["cp", wav, o + ".wav"], check=True); jsave(o + ".json", j); c["exported"] = c["singer"]; jsave(js, c); n += 1; sec += c["seconds"]
+        k = (c.get("accent", c.get("accent_said")), c.get("sex", "not stated")); G[k] = G.get(k, 0) + c["seconds"]
+    if n:
+        txt = f"Spoken batch: {n} clips, {sec / 60:.1f} min of read speech handed to the own model (extra/SP-*, source spoken, sounds placed by the speech recogniser inside the sets' own words): " + ", ".join(f"{k[0]} {k[1]} {v / 60:.1f} min" for k, v in sorted(G.items(), key=lambda q: -q[1])) + (f"; {low} clips held back (their sounds fit their words less than {SPOKEN_MATCH:g})" if low else "")
+        log(txt); logline(txt)
+    else: log(f"nothing new to hand over ({low} staged clips are under the bar for the fit of sounds to words)")
+    return n
+
+
 # ---------------------------------------------------------------- the job that keeps going
 STOP = f"{REC}/STOP-corpus"
 
@@ -2225,6 +2368,10 @@ def main():
     elif a[0] == "scan": scan()
     elif a[0] == "handover": _hand_over(a[1] if len(a) > 1 else "library", 0, "by hand, everything staged so far")
     elif a[0] == "mem": mem()
+    elif a[0] == "spoken":
+        if len(a) > 1 and a[1] == "status": spoken_status()
+        elif len(a) > 1 and a[1] == "export": spoken_export()
+        else: guard("the speech sets", room=1.6); spoken(int(a[1]) if len(a) > 1 and a[1].isdigit() else None, next((x for x in a[1:] if not x.isdigit()), None))
     elif a[0] == "again": again(a[1] if len(a) > 1 else "library")
     elif a[0] == "realign": guard("placing sounds again", room=1.8); realign(a[1] if len(a) > 1 else "web", a[2] if len(a) > 2 else "acapella")
     elif a[0] == "superseded": superseded("--delete" in a)
