@@ -616,7 +616,8 @@ class Data:
         if src in (1, 4): noteok = False  # a teacher's pitch is a machine's, and speech is not sung: the performance model learns from people singing
         ef = f[:-4] + ".emb.npy"; emb = np.load(ef).astype("f4") if os.path.exists(ef) else np.zeros(192, "f4")
         a = str(z["accent"]) if "accent" in z.files else ""; acc = ACCENTS.index(a) if a in ACCENTS else ACCENTS.index("native") if lang and src == 0 else 0
-        wet = bool(z["wet"]) if "wet" in z.files else False; rv = fl = None; side = _side(f) if src == 2 else {}
+        wet = bool(z["wet"]) if "wet" in z.files else False; rv = fl = None; side = _side(f) if src in (1, 2) else {}
+        tk = side.get("teacher") if src == 1 else None; ahead = isinstance(tk, dict) and tk.get("kind") in AHEAD  # a teacher line of a kind that is drawn ahead of the ordinary ones
         if src == 2 and not side: return None  # a house clip whose recording and sidecar are gone: the data work withdrew or re-cut it, so its analysis is not a lesson
         # A house clip may teach a singer's tone and never the sounds of words when its labels were made under the aligner's bar, or when it is wet: the
         # room proof (12-28) found singers learned from wet lessons sang 44% of the words against 87% learned dry.
@@ -626,7 +627,7 @@ class Data:
             if t is None:  # the data agent's numbers: its tail is against the phrase's last 0.1 s, about 10 dB under the loud level; else from how fast the sound falls
                 t = rm_["tail_db"] - 10. if rm_.get("tail_db") is not None else max(-45., -18. / rm_["decay_s"] - 10.) if (rm_.get("decay_s") or 0) > .05 else float(z["rtail"]) - 10. if "rtail" in z.files and np.isfinite(z["rtail"]) else None
             rv = roomvec(t, bool(rm_.get("echo")) if rm_ else bool(z["recho"]) if "recho" in z.files else False, rm_.get("band_db") if rm_ else float(z["rband"]) if "rband" in z.files else None); fl = wetfloor(m, g0)
-        return dict(f=f, nm=nm, inv="~" in nm, emb=emb, src=src, lang=lang, acc=acc, wet=wet, room=rv, floor=fl, tone=tone, cat=_cat(src, str(z["origin"]) if "origin" in z.files else "", lang, nm.startswith("VS-")), bpm=float(z["bpm"]) if "bpm" in z.files else 0.,
+        return dict(f=f, nm=nm, inv="~" in nm, emb=emb, src=src, lang=lang, acc=acc, wet=wet, room=rv, floor=fl, tone=tone, ahead=ahead, cat=_cat(src, str(z["origin"]) if "origin" in z.files else "", lang, nm.startswith("VS-")), bpm=float(z["bpm"]) if "bpm" in z.files else 0.,
                     f0=fi, uv=(f0 <= 0), ph=ph.astype("u1"), note=note.astype("f2"), noteok=noteok, tech=z["tech"], n=n, alt=os.path.exists(f[:-4] + ".alt.npy"), fast=False,
                     raw=(z["en"][:n], z["br"][:n], z["tilt"][:n], z["idx"][:n], z["seq"], z["dur"], z["word"], st))
 
@@ -703,13 +704,19 @@ class Data:
             if (s.only is not None and SRCS[it["src"]] != s.only) or it["src"] >= s.nsrc: continue
             if (it["nm"] not in s.spk and not (s.emb and np.any(it["emb"]))) or (it["inv"] and not s.emb): continue  # a model without the speaker-embedding input (version 2) is not shown invented people
             c = it["cat"]; h = it["n"] / FPS / 3600; ca = "tone" if it["tone"] else c  # for the acoustic model, a clip with unsure labels is on the tone shelf
-            if (not it["wet"] and not it["tone"]) or (s.room and it.get("room") is not None and (not it["tone"] or it["nm"] in s.spk)): s.pool.setdefault((False, ca, it["inv"]), []).append(i); s.hrs[(False, ca)] = s.hrs.get((False, ca), 0.) + h * (not it["inv"]); by.setdefault((False, ca, it["inv"]), {}).setdefault(it["nm"], []).append(i)
+            if (not it["wet"] and not it["tone"]) or (s.room and it.get("room") is not None and (not it["tone"] or it["nm"] in s.spk)): s.pool.setdefault((False, ca, it["inv"]), []).append(i); s.hrs[(False, ca)] = s.hrs.get((False, ca), 0.) + h * (not it["inv"]); by.setdefault((False, ca, it["inv"]), {}).setdefault(it["nm"] + ("+" if it.get("ahead") else ""), []).append(i)
             if it["noteok"] and not it["inv"]: s.pool.setdefault((True, c, False), []).append(i); s.hrs[(True, c)] = s.hrs.get((True, c), 0.) + h; by.setdefault((True, c, False), {}).setdefault(it["nm"], []).append(i)
         # Inside a shelf a line is drawn singer first, then clip: a singer's chance is the square root of their hours, so three singers with 13 hours do not
         # drown twenty with half an hour each, and a singer with one minute is not repeated until memorised. That is what fills the space of voices.
         fr = lambda k: sum(s.items[i]["n"] for i in s.pool.get(k, []))  # invented people are drawn as often as their share of the shelf's frames, at most INVENT: a few early copies are not repeated until memorised
         s.invp = {(p_, c): min(INVENT, fr((p_, c, True)) / max(1, fr((p_, c, True)) + fr((p_, c, False)))) for (p_, c, v) in s.pool if v}
-        s.draw = {k: (np.cumsum([math.sqrt(sum(s.items[i]["n"] for i in L)) for L in d.values()]), [np.array(L) for L in d.values()]) for k, d in by.items()}
+        # Teacher lines written from the records' own lines, and lines with runs of sixteenths, are a group of their own per teacher voice ("+") and are drawn
+        # AHEADX times as often as the square root of their hours gives: they are how the records' phrasing and fast syllables reach the voice.
+        # While there are few of them the factor is smaller (it reaches AHEADX at 400 clips), so the first hundred are not repeated until memorised.
+        s.ahead = sum(1 for it in s.items if it.get("ahead")); ax = 1. + (AHEADX - 1.) * min(1., s.ahead / 400)
+        s.draw = {k: (np.cumsum([math.sqrt(sum(s.items[i]["n"] for i in L)) * (ax if nm_.endswith("+") else 1.) for nm_, L in d.items()]), [np.array(L) for L in d.values()]) for k, d in by.items()}
+        w_ = [(math.sqrt(sum(s.items[i]["n"] for i in L)) * (ax if nm_.endswith("+") else 1.), nm_.endswith("+")) for nm_, L in by.get((False, "teach", False), {}).items()]
+        s.aheadshare = sum(w for w, a in w_ if a) / (sum(w for w, a in w_) or 1.)
         for perf in (False, True):
             sh = {}
             for c, (x, need) in SHARE["pi" if perf else "ac"].items():
@@ -1004,6 +1011,7 @@ def pick(D, rng, perf=False):
     cum, lists = D.draw[(perf, c, inv)]; L = lists[min(len(lists) - 1, int(np.searchsorted(cum, rng.random() * cum[-1])))]; return D.items[L[rng.integers(len(L))]]
 
 
+AHEAD = ("house", "runs"); AHEADX = float(os.environ.get("OWN_AHEAD", 2.))  # teacher.kind in the sidecar; how many times as often such a group is drawn
 GAPS = np.zeros(256, bool); GAPS[[PID["SP"], PID["AP"]]] = True  # the two labels that are not singing: silence and breath
 QB = .1  # how much a consonant shrinks when its vowel does: real consonants beside vowels over 400 ms are 116 ms, beside vowels under 90 ms 58 to 104 (fast_check.py)
 def quick(it, rng, f=None, mode=None):
@@ -1162,7 +1170,7 @@ def train(which="acoustic", steps=20000, B=16, T=256, lr=4e-4, only=None, name=N
             save(); had = set(D.spk)
             if D.scan():  # recordings analysed since we started join the training set at once
                 hush(set(D.spk) - had)
-                say(f"# now {len(D.items)} clips, {D.hours():.2f} h + {D.hours(True):.2f} h invented, {len(D.sid)} voices; batch: {sh()}"); now = D.hours() + D.hours(True)
+                say(f"# now {len(D.items)} clips, {D.hours():.2f} h + {D.hours(True):.2f} h invented, {len(D.sid)} voices; batch: {sh()}; teacher lines drawn ahead: {getattr(D, 'ahead', 0)} clips, {getattr(D, 'aheadshare', 0.):.0%} of the teacher shelf"); now = D.hours() + D.hours(True)
                 if now > told * 1.05 + .2: told = now; logline("data", f"Training set of `{name}` grew to {D.hours():.1f} hours of recordings + {D.hours(True):.1f} hours of invented-person copies ({len(D.items):,} clips, {len(D.sid)} voices) at step {step:,}. Share of each batch: {sh()}.")
             if step % 5000 == 0 or step == end:
                 logline("training", f"`{name}` at step {step:,}: loss {last[0]:.3f}" + (f" (smooth picture), {last[1]:.3f} (flow)" if not perf else "") + f"; checkpoint kept as models/own/ckpt/{name}-{step}.pt.")
