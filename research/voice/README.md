@@ -4,7 +4,7 @@ The goal: sung vocals that sound like a person, for men and women and many diffe
 
 The rule for every entry: a person's ears outrank every score. Takes are lined up on the auditions page (`./nightingale audition`) and rated from 1, a robot, to 5, a person.
 
-## Where things stand (2026-12-27, 41 takes rated)
+## Where things stand (2026-12-27, 61 takes rated)
 
 | What was heard | Rating | In the listener's words |
 | --- | --- | --- |
@@ -14,13 +14,15 @@ The rule for every entry: a person's ears outrank every score. Takes are lined u
 | The DiffSinger hook sung again in a real singer's tone (Seed-VC) | 4 | "pretty good, staticy though" |
 | Voices invented from a description (Qwen3-TTS VoiceDesign), speaking | 4 | "didn't sing it, but voice is good" |
 | DiffSinger on lines that end in a long held note | 3 | "end note hold is too monotone and SLIGHTLY robotic" |
-| DiffSinger at 140 BPM | 3 | "sounds a bit just sped up" |
-| DiffSinger inside a house beat | 3 | "some static, volume is too low for the track" |
+| DiffSinger at 140 BPM | 3, then 4 with native-English voices in the same key | "sounds a bit just sped up" was the multilingual voice and a key change, not the tempo |
+| DiffSinger inside a house beat | 3, then 4 once the voice was marked as the lead and set louder | "some static, volume is too low for the track" |
+| DiffSinger held notes, with and without a hand-tuned "life" stage | 4 both ways | the stage made no audible difference |
 | The invented voices singing (Seed-VC on a DiffSinger performance) | 2 to 3 | "a little roboticy and skipping sometimes", "sounds like it's generated", and the accent of the performance voice carried over |
 | Our own model, first version, after 12,000 training steps on about 7 hours of two women and the first clips of one man | 2 to 3 | "great direction, too soft and doesn't finish the consonants at the end of words", "way muddier" |
 | The hand-built voice sung again in a real singer's tone (Seed-VC) | 2 to 3 | "super super roboticy", "super staticy" |
 | SoulX-Singer (copies the voice in a short recording) | 2 | "very robotic" |
 | ACE-Step song model, raw output | 2 | "there's music in the background, no lyrics were pulled out, lyrics were good" |
+| The same takes with the voice pulled out by Demucs | 1, one take 3 | "isolation of the voice is horrible", "lots of background sound bleed" |
 | The hand-built voice (a larynx and mouth written as code) | 1, then 2 after five rounds of fixes | "insanely robotic and not human whatsoever" |
 | The hand-built voice through a neural sound generator | 1 | |
 | DiffSinger on a line below the voice's range | 1 | |
@@ -38,6 +40,8 @@ The rule for every entry: a person's ears outrank every score. Takes are lined u
 9. **Changing the singer of a finished take stays** (`tools/skin.py`, Seed-VC), because it kept a 4 at 4. It is not used until its static is gone.
 10. **A voice in front gets `lead=1` in a song.** The master was turning the voice's range down 5.7 dB to make a sparse beat match its balance target. It now measures the band without the lead.
 11. **Hard limits on every background job.** The listener's computer nearly locked up (load 26 on 12 cores, 20 GB of swap): the song model's last run held 19 GB. Each agent now runs one job at a time on a few threads and a few GB, checks free memory first, and ended approaches are stopped outright.
+12. **The neural singer is frozen.** Every DiffSinger take sits at 4, and hand-tuning it further changed nothing the listener could hear. It stays as the bar and as the teacher: it generates sung lines with exact timings for our model to learn from. All effort goes to our own model, and the aim is to pass 4, not match it.
+13. **A separator is chosen on a truth test, not by habit.** Stems made with Demucs were rated 1 for bleed. Before any house vocal is used, separators are compared on mixes where the true voice is known, and the listener confirms six samples by ear.
 
 ## What works
 
@@ -53,7 +57,7 @@ The rule for every entry: a person's ears outrank every score. Takes are lined u
 - **Anything built on the hand-built voice.** A robotic performance stays robotic through every later stage.
 - **Predicting the listener with a machine.** The trained judge (`tools/judge.py`) forecast the Seed-VC takes highest, at 4.0 to 4.5, and they were rated 2 to 3. It forecast the DiffSinger takes at 2.1 to 3.3 and they were rated 4. It tells real from hand-built almost perfectly and still cannot rank neural takes. It is being retrained on all the ratings with measures of how a performance moves over seconds, and its forecasts are frozen before each rating so its accuracy stays honest.
 - **Timing left to the model.** Syllables start 10 to 34 ms ahead of the beat on average with 31 to 46 ms of spread (by a rough detector). Close, not locked.
-- **Long held notes and fast tempos** on the neural singer: holds are too still, and at 140 BPM consonants are squeezed with everything else.
+- **Tuning held notes by hand** on the neural singer. A rule-based stage that adds movement to long notes was rated the same as without it. Movement inside a note has to be learned from singers.
 - **A voice outside its range** falls apart. Ranges have to be checked before a take is made.
 - **Seed-VC adds static**, noted on every take that went through it. No clicks, dropouts or clipping were found in the files, so it is noise riding on the voice.
 - **English from a multilingual voice.** The accent carries into the singing and through a change of singer.
