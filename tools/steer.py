@@ -2118,12 +2118,12 @@ def sung(song_path, outdir, draft=False):
                 else: took = "taken from what was kept (0 s)"
                 x, sr = sf.read(keep, dtype="float32"); x = x.mean(1) if x.ndim > 1 else x; x = np.pad(x, (0, max(0, n0 - len(x))))[:n0]; sf.write(rv, x, sr, subtype="PCM_24")
                 fails = lambda rows: again(rows) if T else new(rows, first)  # what stops a re-recording: a proven check its performance passed (a moved performance has no gate of its own: any proven check but the notes and who sings)
-                rows = passes(ln, rv, "", quiet=True); f_ = fails(rows); rode = ""
+                rows = passes(ln, rv, "", quiet=True); f_ = fails(rows); verdict = lambda f: "passes" if not f else "fails: " + "; ".join(r["says"] or r["check"] for r in f)
+                print(f"voiced  {nm} {how} (try {k + 1} of {len(tries)}): {took}. The gate {verdict(f_)}")
                 if any(r["check"] == "choppy" for r in f_):  # drops in level inside words: the level brought back to the performance's own outline, and heard again
                     if gx is None: gx, _ = sf.read(guide, dtype="float32"); gx = gx.mean(1) if gx.ndim > 1 else gx; gx = np.pad(gx, (0, max(0, n0 - len(gx))))[:n0]
-                    z, share = ride(gx, x, sr); sf.write(rv, z, sr, subtype="PCM_24"); r2 = passes(ln, rv, "", quiet=True)
-                    rode = f"; its level dropped inside words ({next(r['says'] for r in f_ if r['check'] == 'choppy')}), so it was brought back to the performance's own outline ({share:.0%} of its time lifted, {RIDE[1]:.0f} dB at most)"; rows, f_ = r2, fails(r2)
-                print(f"voiced  {nm} {how} (try {k + 1} of {len(tries)}): {took}{rode}; the gate: " + ("passes" if not f_ else "fails: " + "; ".join(r["says"] or r["check"] for r in f_)))
+                    z, share = ride(gx, x, sr); sf.write(rv, z, sr, subtype="PCM_24"); rows = passes(ln, rv, "", quiet=True); f_ = fails(rows)
+                    print(f"ride    {nm}: the re-recording's level brought back to the performance's own outline where it dropped inside words ({share:.0%} of its time lifted, by {RIDE[1]:.0f} dB at most). The gate {verdict(f_)}")
                 if not f_:
                     src = rv; sang = sg; passes(ln, rv, f"re-recorded {how}")
                     if T: bad = [r for r in rows if r["proven"]]; first = list(bad)
@@ -2139,8 +2139,10 @@ def sung(song_path, outdir, draft=False):
             spec = ln["chain"] or (CHAIN if ln["kind"] == "sung" else CHAINS); top0, pres0 = balance(src)
             for k, sp in enumerate([spec, spec + " space=off"]):  # the chain; if the gate fails what it made, once more without its room
                 out, dt, kept = chained(src, sp, bpm); top1, pres1 = balance(out)
-                if not ln["chain"] and pres1 > PRES[0] and "tone=auto," in sp:  # too much 2-8 kHz for a lead: the same chain with that much less presence
-                    cut = min(6., round(pres1 - PRES[1], 1)); sp = sp.replace("tone=auto,", f"tone=auto,presence:{num(-cut)},"); out, d2, kept = chained(src, sp, bpm); dt += d2; top1, pres1 = balance(out)
+                cut = 0.
+                for _ in range(3):  # too much 2-8 kHz for a lead: the same chain with that much less presence, until it is under the limit (one cut alone fell short on a re-recorded voice, which is brighter)
+                    if ln["chain"] or pres1 <= PRES[0] or "tone=auto," not in sp or cut >= 6: break
+                    cut = min(6., round(cut + pres1 - PRES[1], 1)); sp = re.sub(r"tone=auto,(presence:[-\d.]+,)?", f"tone=auto,presence:{num(-cut)},", sp); out, d2, kept = chained(src, sp, bpm); dt += d2; top1, pres1 = balance(out)
                 print(f"chain   {nm}: through the vocal chain ({'lead, with air' if sp == CHAIN else sp}) in {dt:.1f} s" + (", taken from what was kept" if kept else "") + f"; above 8 kHz {top0:+.0f} -> {top1:+.0f} dB of the voice (released leads: -17 to -19), 2-8 kHz {pres0:+.0f} -> {pres1:+.0f} (-9 to -11)")
                 if not new(passes(ln, out, "after the vocal chain" + (" without its room" if k else "")), first): src = out; used = sp; break
                 if k: print(f"! {nm}: the vocal chain's result failed the check above twice, so the line plays without the chain (as dry=1)")

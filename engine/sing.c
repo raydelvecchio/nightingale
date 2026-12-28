@@ -702,6 +702,19 @@ static void level(const float *mel, int N, int nb, int ln, double *lv) {  // dB 
         else { for (int k = 0; k < nb; k++) d[k] = exp((double)(2 * m[k]) * log(10)); lv[i] = log(psum(d, nb) / nb + 1e-9) * 10 / log(10); }
     }
 }
+static double arrives(const double *p, int n, double m, int nv, double hop) {
+    // Where a note arrives, in semitones from its written pitch m (`arrives` in tools/neural.py, step for step). p: the pitch over the syllable's vowel (nv frames) and the l, m, n, ng, r, w, y
+    // straight after it. A long vowel (0.35 s or more): the middle value of its 25 to 90%. A shorter one: of the stretches of 58 ms that stay inside 30 cents, the one nearest the written
+    // note (a slow slide in can rest on a shelf of its own on the way); when no stretch is that calm, the calmest
+    if (nv >= (int)(.35 / hop + .5)) { int c0 = (int)(nv * .25), c1 = (int)(nv * .9); if (c1 < c0 + 1) c1 = c0 + 1; return median(p + c0, c1 - c0) - m; }
+    int w = (int)(.058 / hop + .5), bc = 2; double bk = 0, bo = 0; if (w < 3) w = 3; if (w > n) w = n;
+    for (int q = 0; q + w <= n; q++) {
+        double lo = p[q], hi = p[q]; for (int z = 1; z < w; z++) { if (p[q + z] < lo) lo = p[q + z]; if (p[q + z] > hi) hi = p[q + z]; }
+        double r = hi - lo, o = median(p + q, w) - m, k = r < .30 ? fabs(o) : r; int c = !(r < .30);
+        if (c < bc || (c == bc && k < bk)) { bc = c; bk = k; bo = o; }
+    }
+    return bo;
+}
 static void lender(Voice *b, Ctl *C) {  // a voice that ships no pitch model sings with another voice's pitch movement: the one its settings name, else the first usual voice installed
     static const char *usual[4] = {"tiger", "canary", "azure", "leona"};
     if (b->st[1].on || strcmp(C->pitch, "model")) return;
@@ -824,22 +837,22 @@ static void perform(const Syl *syl, int n, const char *spec, long long sd, doubl
         if (C.v[VIB] != 1) { double *sl_ = gauss(pit, N, .09 / hop); for (int i = 0; i < N; i++) pit[i] = sl_[i] + (pit[i] - sl_[i]) * C.v[VIB]; }
     }
     Live L; int live = C.v[LIFE] > 0; if (live) { L = alive(pit, N, nmidi, nd, nrest, K, hop, C.v[LIFE], C.v[RATE], sd); pit = L.pit; }
-    // ---- vowels on their notes (near): the ear takes a syllable's pitch from the steady part of its vowel, the calmest half of it. Where the middle of that sits further than `near` cents
-    // from the written note, the note's whole curve is moved by the difference and joined smoothly to its neighbours; every other note stays as it was drawn. Looked at three times at most,
-    // because a large move reaches a little into the notes beside it
+    // ---- near (tune=vowel): a scoop is delivery, the arrival is the pitch. Each note is read where it arrives, and one that arrives further than `near` cents from its written pitch is
+    // moved whole by the difference and joined smoothly to its neighbours; every other note stays as it was drawn. Looked at three times at most, because a large move reaches a little
+    // into the notes beside it
     if (C.v[NEAR] > 0) {
-        char *isv = get(N + 1);
+        char *isv = get(N + 1), *son = get(N + 1);
         for (int q = 0, i = 0; q < ng; i += G[q].n, q++) if (!G[q].rest) for (int z = edge[q]; z < edge[q] + (int)dur[i] && z < N; z++) isv[z] = 1;  // a group that is sung starts with its vowel
+        for (int i = 0, a = 0; i < T; a += (int)dur[i], i++) if (names[i] >= M_ && names[i] <= Y_) for (int z = a; z < a + (int)dur[i] && z < N; z++) son[z] = 1;  // these carry the pitch as a vowel does: 'hold' arrives on its l
         for (int pass = 0; pass < 3; pass++) {
             double *base = get(N * 8); int any = 0;
             for (int k = 0, a = 0; k < K; k++) {
-                int d = (int)nd[k], s = a, v0 = 0, nv = 0; a += d;
+                int d = (int)nd[k], s = a, v0 = 0, nv = 0, ns; a += d;
                 while (v0 < d && !isv[s + v0]) v0++;
                 while (v0 + nv < d && isv[s + v0 + nv]) nv++;  // the vowel's frames inside this note
-                if (nrest[k] || nv < 3) continue;
-                const double *x = pit + s + v0; int w = (nv + 1) / 2 < 3 ? 3 : (nv + 1) / 2, best = 0; double br = 0;
-                for (int q = 0; q + w <= nv; q++) { double lo = x[q], hi = x[q]; for (int z = 1; z < w; z++) { if (x[q + z] < lo) lo = x[q + z]; if (x[q + z] > hi) hi = x[q + z]; } if (!q || hi - lo < br) { br = hi - lo; best = q; } }
-                double off = median(x + best, w) - nmidi[k];
+                for (ns = nv; nv && v0 + ns < d && son[s + v0 + ns]; ) ns++;
+                if (nrest[k] || ns < 3) continue;
+                double off = arrives(pit + s + v0, ns, nmidi[k], nv, hop);
                 if (fabs(off) * 100 > C.v[NEAR]) for (int z = s; z < s + d && z < N; z++) { base[z] = off; any |= off != 0; }
             }
             if (!any) break;

@@ -18,10 +18,11 @@ Controls (after a take's own words in a score comment `# neural BODY = VOICE key
   expr     0..1    how much the model's own pitch style (slides, vibrato) is used; 0 is plain
   tune     0..1    1 pulls every note's centre exactly onto the score; 0 leaves the model's own intonation. What it centres is the middle of the whole note, and a note runs on to the
                    next vowel: on a note that is half consonants ('left', 'shake') the consonants are centred and the vowel is thrown up to three semitones off
-           vowel   the model's own intonation, with every vowel checked against its note (short for tune=0 near=35, or the `near` that is given)
-  near     cents   0: off. Above 0, the steady part of each vowel (the calmest half of the vowel's frames) is compared with its written note after `tune`; where it sits further off than this,
-                   that note's whole curve is moved by the difference and joined smoothly to its neighbours. A shift, never a flattening: the slide in, the drift, the vibrato and the
-                   release keep their shape and size, and a vowel already within the limit is left exactly as it was sung
+           vowel   the model's own intonation, with every note checked where it arrives (short for tune=0 near=35, or the `near` that is given)
+  near     cents   0: off. Above 0, each note is read where it ARRIVES (see `arrives`: the settled part of its vowel, not the slide into it) after `tune`; a note that arrives further
+                   than this from its written pitch is moved whole by the difference and joined smoothly to its neighbours. A shift, never a flattening: the slide in, the drift,
+                   the vibrato and the release keep their shape and size, and a note that arrives within the limit is left exactly as it was sung. Meant for tune=vowel: after a
+                   whole-note `tune` that threw a vowel off, the nearest settled stretch can be the slide's own shelf
   vib      0..2    scales the vibrato and wobble the model sang around each note
   air      0/1     take a breath before each phrase     steps  diffusion steps (20 as rated; more: cleaner, slower)     depth  0..1  how much the diffusion repaints
   draft    0/1     1: a quick first listen, about half the wait: 6 diffusion steps instead of 20. The words, notes and timing are the same; the tone has a little less fine detail (measured in research/voice/notes/fast.md)
@@ -268,6 +269,19 @@ def val(k, v):
     return v if k in ("pitch", "body") or (k, v) == ("tune", "vowel") else float(v)
 
 
+def arrives(p, m, nv, hop):
+    """Where a note arrives, in semitones from its written pitch m: the one reading of 'is this note on pitch' (research/voice/notes/fast.md has it in words, for a recorded sound too).
+    p: the pitch, in note numbers, frame by frame (hop seconds apart) over the syllable's vowel and the l, m, n, ng, r, w, y straight after it; nv: how many of those frames are the vowel.
+    A long vowel (0.35 s or more): the middle value of its 25 to 90%, which a slide in, a fall away and vibrato do not move. A shorter one: among the stretches of 58 ms whose pitch stays
+    inside 30 cents (the singer has settled), the one nearest the written note, because a slow slide in can rest on a shelf of its own on the way; when no stretch is that calm, the calmest."""
+    if nv >= int(.35 / hop + .5): c0 = int(nv * .25); return float(np.median(p[c0:max(int(nv * .9), c0 + 1)])) - m
+    w = min(max(3, int(.058 / hop + .5)), len(p)); best = None
+    for q in range(len(p) - w + 1):
+        r = float(p[q:q + w].max() - p[q:q + w].min()); o = float(np.median(p[q:q + w])) - m; k = (0, abs(o)) if r < .30 else (1, r)
+        if best is None or k < best[0]: best = (k, o)
+    return best[1]
+
+
 def settle(C):
     """Named settings become the numbers they stand for: tune=vowel is tune=0 with near=35 (or the `near` that was given)."""
     if C["tune"] == "vowel": C["tune"] = 0.; C["near"] = C["near"] or 35.
@@ -375,25 +389,29 @@ def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
             slow = gaussian_filter1d(pit, .09 / hop); pit = slow + (pit - slow) * C["vib"]
     L = alive(pit, list(zip(nmidi, nd, nrest)), hop, float(C["life"]), float(C["rate"]), int(seed)) if C["life"] > 0 else None
     if L: pit = L["pitch"]
-    # ---- vowels on their notes (near): the ear takes a syllable's pitch from the steady part of its vowel, the calmest half of it. Where the middle of that sits further than `near` cents
-    # from the written note, the note's whole curve is moved by the difference and joined smoothly to its neighbours; every other note stays as it was drawn. Looked at three times at most,
-    # because a large move reaches a little into the notes beside it
-    isv = np.zeros(N, bool); i = 0; moved = {}
+    # ---- near (tune=vowel): a scoop is delivery, the arrival is the pitch. Each note is read where it arrives (`arrives`), and one that arrives further than `near` cents from its written
+    # pitch is moved whole by the difference and joined smoothly to its neighbours; every other note stays as it was drawn. Looked at three times at most, because a large move reaches
+    # a little into the notes beside it
+    isv = np.zeros(N, bool); son = np.zeros(N, bool); i = 0; a = 0; moved = {}
     for g, k, e_ in zip(G, wdiv, edge):
         if not g.get("rest"): isv[e_:e_ + dur[i]] = True  # a group that is sung starts with its vowel
         i += k
+    for p_, d_ in zip(names, dur):
+        if p_ in ("M", "N", "NG", "L", "R", "W", "Y"): son[a:a + int(d_)] = True  # these carry the pitch as a vowel does: 'hold' arrives on its l
+        a += int(d_)
     for _ in range(3 if C["near"] > 0 else 0):
-        a = 0; base = np.zeros(N); n_ = len(moved)
+        a = 0; base = np.zeros(N)
         for j, (m, d, r) in enumerate(zip(nmidi, nd, nrest)):
-            s = a; a += d; w = isv[s:s + d]; v0 = int(np.argmax(w)) if d else 0; nv = (int(np.argmin(w[v0:])) or d - v0) if d and w[v0] else 0  # the vowel's frames inside this note
-            if r or nv < 3: continue
-            x = pit[s + v0:s + v0 + nv]; k = max(3, (nv + 1) // 2); q = min(range(nv - k + 1), key=lambda q: x[q:q + k].max() - x[q:q + k].min()); off = float(np.median(x[q:q + k])) - m
+            s = a; a += d; w = isv[s:s + d]; v0 = int(np.argmax(w)) if d else 0; nv = (int(np.argmin(w[v0:])) or d - v0) if d and w[v0] else 0; ns = nv  # the vowel's frames inside this note
+            while nv and v0 + ns < d and son[s + v0 + ns]: ns += 1
+            if r or ns < 3: continue
+            off = arrives(pit[s + v0:s + v0 + ns], m, nv, hop)
             if abs(off) * 100 > C["near"]: base[s:s + d] = off; moved[j] = moved.get(j, 0.) + off * 100
         if not base.any(): break
         pit = pit - gaussian_filter1d(base, .03 / hop)
-    perform.moved = [(float(nmidi[j]), c, j) for j, c in sorted(moved.items())]  # (note, cents it sat off, which note of the phrase) for every note that was moved
+    perform.moved = [(float(nmidi[j]), c, j) for j, c in sorted(moved.items())]  # (note, cents it arrived off, which note of the phrase) for every note that was moved
     f0 = 440 * 2 ** ((pit - 69) / 12)
-    if sketch: perform.last = dict(names=names, dur=dur, hop=hop, pitch=pit, notes=list(zip(nmidi, nd, nrest)), vowel=isv); return pit, hop, sung  # only the pitch was wanted
+    if sketch: perform.last = dict(names=names, dur=dur, hop=hop, pitch=pit, notes=list(zip(nmidi, nd, nrest)), vowel=isv, son=son); return pit, hop, sung  # only the pitch was wanted
     # ---- breath, effort and tone, frame by frame
     var = {}; Vc = b.sub["dsvariance"]; want = [k for k in ("energy", "breathiness", "voicing", "tension") if A.get(f"use_{k}_embed")]
     if Vc and want:
@@ -440,7 +458,7 @@ def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
     x = b.run(vc, "model", dict(mel=mel, f0=[f0]))
     x = np.asarray(next(iter(x.values()))).reshape(-1).astype(float); sr = vc.get("sample_rate", 44100)
     if sr != SR: x = resample_poly(x, SR, sr)
-    perform.last = dict(names=names, dur=dur, hop=hop, pitch=pit, notes=list(zip(nmidi, nd, nrest)), vowel=isv, var=var, own=[o for g in G for o in g["own"]], tokens=tok(A)["tokens"][0], syl=syl, lead=lead, voice=spec)
+    perform.last = dict(names=names, dur=dur, hop=hop, pitch=pit, notes=list(zip(nmidi, nd, nrest)), vowel=isv, son=son, var=var, own=[o for g in G for o in g["own"]], tokens=tok(A)["tokens"][0], syl=syl, lead=lead, voice=spec)
     return x, lead
 
 
