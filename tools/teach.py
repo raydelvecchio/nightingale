@@ -187,15 +187,18 @@ def count():
 
 
 def check(k):
-    """A sample of what was written: are the words understood, and do the vowels in the audio start where the sidecar says?"""
-    fs = sorted(f"{OUT}/{d}/{f[:-5]}" for d in os.listdir(OUT) if d.startswith("T-") for f in os.listdir(f"{OUT}/{d}") if f.endswith(".json")); rng = np.random.default_rng(1); ws = []; es = []
-    for f in rng.choice(fs, min(k, len(fs)), replace=False):
-        S = json.load(open(f + ".json")); x, sr = sf.read(f + ".wav"); h = neural.heard(x); w = neural.match(S["text"], h); ws.append(w); t = np.cumsum(np.r_[0, S["ph_durs"]]); when = []
+    """A sample of what was written: do the lengths add up, are the sounds ones the own model knows, were the words understood, and do the vowels in the audio start where the sidecar says?"""
+    OK = set("IY IH EH AE AA AO UH UW AH ER EY AY OW AW OY P B T D K G CH JH F V TH DH S Z SH ZH HH M N NG L R W Y SP AP".split())
+    fs = sorted(f"{OUT}/{d}/{f[:-5]}" for d in os.listdir(OUT) if d.startswith("T-") for f in os.listdir(f"{OUT}/{d}") if f.endswith(".json")); rng = np.random.default_rng(1); ws = []; es = []; wrong = 0
+    for f in sorted(rng.choice(fs, min(k, len(fs)), replace=False)):
+        S = json.load(open(f + ".json")); x, sr = sf.read(f + ".wav"); T = S["teacher"]; w = T["words_heard"] if T.get("words_heard") is not None else neural.match(S["text"], neural.heard(x)); ws.append(w); t = np.cumsum(np.r_[0, S["ph_durs"]]); when = []
         for j, p in enumerate(S["ph"]):
-            if p in VOW and (j == 0 or S["ph"][j - 1] not in VOW or S["words"][j - 1] != S["words"][j]) and S["ph"][j - 1] != p: when.append((t[j], t[j + 1] - t[j], [S["ph"][j - 1]] if S["ph"][j - 1] not in ("SP", "AP") else []))
-        e = neural.starts(x, when) * 1000; e[np.abs(e) > 80] = np.nan; es += list(e[np.isfinite(e)])
-        print(f"{os.path.relpath(f, ROOT)}: words {w:.0%}, vowels {np.nanmean(e):+.0f} ms spread {np.nanstd(e):.0f} ms, {abs(len(x) / sr - t[-1]) * 1000:.0f} ms length difference, {S['teacher']['voice']} {S['bpm']:.0f} bpm" + ("" if w > .8 else f" | wrote: {S['text']} | heard: {h}"))
-    print(f"{len(ws)} clips: words understood {np.mean(ws):.0%} (below 80% in {sum(w < .8 for w in ws)}); vowel starts against the sidecar {np.mean(es):+.0f} ms, spread {np.std(es):.0f} ms")
+            if p in VOW and S["ph"][j - 1] != p: when.append((t[j], t[j + 1] - t[j], [S["ph"][j - 1]] if S["ph"][j - 1] not in ("SP", "AP") and S["ph"][j - 1] not in VOW else []))
+        e = neural.starts(x, when) * 1000; e[np.abs(e) > 80] = np.nan; es += list(e[np.isfinite(e)]); gap = abs(len(x) / sr - t[-1]) * 1000
+        fault = [m for m, c in (("lengths differ", not len(S["ph"]) == len(S["ph_durs"]) == len(S["notes"]) == len(S["words"])), ("unknown sound", set(S["ph"]) - OK), ("durations do not add up", gap > 20), ("a rest carries a note", any(n and p in ("SP", "AP") for p, n in zip(S["ph"], S["notes"]))),
+                                 ("a sound has no note", any(not n and p not in ("SP", "AP") for p, n in zip(S["ph"], S["notes"]))), ("clips", np.abs(x).max() > .999), ("not 3 to 15 s", not 3 <= len(x) / sr <= 15)) if c]; wrong += bool(fault)
+        print(f"{os.path.relpath(f, OUT)}: {T['voice']} {S['bpm']:.0f} bpm, {len(x) / sr:.1f} s, {len(S['ph'])} sounds, shortest vowel {min(d for p, d in zip(S['ph'], S['ph_durs']) if p in VOW) * 1000:.0f} ms, words {w:.0%}, vowels {np.nanmean(e):+.0f} ms from the sidecar (spread {np.nanstd(e):.0f}), lengths differ by {gap:.0f} ms" + (f" ! {', '.join(fault)}" if fault else "") + ("" if w > .6 else f" | wrote: {S['text']} | heard: {T.get('heard')}"))
+    print(f"{len(ws)} clips, {wrong} with a fault: words understood {np.mean(ws):.0%} (below 60% in {sum(w < .6 for w in ws)}); vowel starts against the sidecar {np.mean(es):+.0f} ms, spread {np.std(es):.0f} ms ({len(es)} vowels)")
 
 
 if __name__ == "__main__":

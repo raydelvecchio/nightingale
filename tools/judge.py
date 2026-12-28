@@ -1,5 +1,5 @@
 """The judge: does this voice sound like a person singing? Trained on real singers, on every version of the built voice, and on what the person said on the auditions page.
-judge.py FILE.wav [...] | rank FILES | why FILE | train [EXTRA_SYNTH.wav ...] | auditions | progress | calibrate | setup
+judge.py FILE.wav [...] | rank FILES | why FILE | train [EXTRA_SYNTH.wav ...] | auditions | progress | sweep [SOUND] [KEY=V1,V2 ...] | calibrate | setup
 stars: its guess at the person's 1 (a robot) to 5 (a person), learnt from their ratings; a take they rated shows their stars. Every run prints how well it has agreed with them, held out, and how its
 written-down forecasts did. Read that line before trusting a number: on a kind of voice they have not rated it is weak.
 score: "fools the judge", 100 x the chance over 1.5 s windows that a discriminator takes the voice for a real singer it never heard, times the chance that it lies where real singing lies at all.
@@ -31,7 +31,8 @@ SR = 32000; HOP = 160; FR = SR / HOP; NFFT = 1024; NM = 64; WIN = 300; STEP = 15
 RATES = [.7, 2, 4, 6, 8, 12, 18, 30, 50, 100]  # Hz: edges of the movement-rate bins
 NG = 8  # bands grouped in eights for movement and noisiness
 HUMAN = {1: 0., 2: .1, 3: .4, 4: .75, 5: 1.}  # how much of a person each of the person's stars is worth as a label: a 2 is still "a robot"
-MODEL = f"{HOME}/disc-v{VER}.pkl"; CACHE = f"{HOME}/cache"; DATA = f"{HOME}/data"
+MODEL = f"{HOME}/disc-v{VER}.pkl"; DATA = f"{HOME}/data"
+TEMP = f"{ROOT}/TEMPORARY/judge"; CACHE = f"{TEMP}/cache"; REAL = f"{TEMP}/real"  # whatever is derived from recordings of real singers (their measures, copies of clips) lives here and goes when training ends; the trained judge stays
 
 
 # ---------- the measures: generic descriptions of a voice, none of them a known defect ----------
@@ -236,8 +237,8 @@ class Judge:
 def sets():
     """Every training file as (path, how human 0-1, group). Groups are what gets held out together: one singer, one body, one file."""
     out = [(f, 1, "real-" + re.sub(r"v$", "", os.path.basename(f)[:-4])) for f in sorted(glob.glob(f"{ROOT}/singers/*.wav"))]
-    # real singing from other rooms and microphones (models/judge/data/real/CORPUS/SINGER__anything.wav), so the judge learns "a person" and not "that studio"
-    out += [(f, 1, f"real-{os.path.basename(os.path.dirname(f))}-{os.path.basename(f).split('__')[0]}") for f in sorted(glob.glob(f"{DATA}/real/*/*.wav"))]
+    # real singing from other rooms and microphones (TEMPORARY/judge/real/CORPUS/SINGER__anything.wav), so the judge learns "a person" and not "that studio"
+    out += [(f, 1, f"real-{os.path.basename(os.path.dirname(f))}-{os.path.basename(f).split('__')[0]}") for f in sorted(glob.glob(f"{REAL}/*/*.wav"))]
     ds = sorted(glob.glob(f"{DATA}/synth/*/"), key=os.path.getmtime, reverse=True); gens = [d for d in ds if os.path.basename(d[:-1]).startswith("gen-")]
     for d in ds:  # every generation of the built voice stays, the newest six in full and older ones thinned, so training stays quick
         meta = json.load(open(d + "meta.json")) if os.path.exists(d + "meta.json") else {}; fl = sorted(glob.glob(d + "*.wav")); fl = fl[:60] if d in gens[6:] else fl
@@ -350,7 +351,7 @@ def train(extra=()):
         K = 5; ug = sorted(set(grp)); fold = {g: (i % K if g.startswith("real") else int(hashlib.sha1(g.encode()).hexdigest(), 16) % K) for i, g in enumerate(ug)}; ff = np.array([fold[grp[i]] for i in fi]); Pd = np.zeros(len(q)); D = np.zeros((len(q), 2))
         for k, (a, b) in enumerate(ex.map(_fold, [(X, q, w, ff, k) for k in range(K)])): Pd[ff == k] = a; D[ff == k] = b
         # the room test: each outside corpus of real singing is scored by a judge that was shown none of it
-        corp = sorted(set(s[2].split("-")[1] for s in S if s[0].startswith(f"{DATA}/real/"))); cm = [np.array([S[i][0].startswith(f"{DATA}/real/{c}/") for i in fi]) for c in corp]; cres = list(ex.map(_corpus, [(X, q, w, m) for m in cm]))
+        corp = sorted(set(s[2].split("-")[1] for s in S if s[0].startswith(f"{REAL}/"))); cm = [np.array([S[i][0].startswith(f"{REAL}/{c}/") for i in fi]) for c in corp]; cres = list(ex.map(_corpus, [(X, q, w, m) for m in cm]))
     J = Judge().fit(X, q, w); J.oc = [float(v) for v in (*np.percentile(D[rw, 0], [50, 95]), *np.percentile(D[rw, 1], [50, 95]))]  # distances of singers the model had not heard set the scale
     u = np.maximum((D[:, 0] - J.oc[0]) / (J.oc[1] - J.oc[0]), (D[:, 1] - J.oc[2]) / (J.oc[3] - J.oc[2])); Pi = 1 / (1 + np.exp(2.5 * (u - 1.8))); P = Pd * Pi; nf = range(len(S))
     fs = np.array([100 * P[fi == i].mean() for i in nf]); fd = np.array([100 * Pd[fi == i].mean() for i in nf]); fn = np.array([100 * Pi[fi == i].mean() for i in nf]); fe = np.array([evidence(P[fi == i]) for i in nf])
@@ -472,7 +473,8 @@ def auditions(J):
 
 # ---------- word endings: what kind of sound each instant is, taught by real singers whose every consonant was timed by hand ----------
 CVER = 1; CMODEL = f"{ROOT}/models/judge/coda-v{CVER}.pkl"; KIND = ["sil", "vowel", "stop", "fric", "nasal", "glide", "h"]
-ALIGNED = (f"{ROOT}/models/own/data/dl/gts_en_meta.json", f"{ROOT}/models/own/data/gts")  # GTSinger English as fetched for tools/own.py: read here, never written
+ALIGNED = next(((m, r) for m in [f"{ROOT}/models/own/data/dl/gts_en_meta.json", *glob.glob(f"{ROOT}/TEMPORARY/*/dl/gts_en_meta.json"), *glob.glob(f"{ROOT}/TEMPORARY/*/*/gts_en_meta.json")]
+                for r in [f"{ROOT}/models/own/data/gts", *glob.glob(f"{ROOT}/TEMPORARY/*/gts"), *glob.glob(f"{ROOT}/TEMPORARY/*/*/gts")] if os.path.exists(m) and os.path.isdir(f"{r}/English")), ("", ""))  # GTSinger English as fetched for tools/own.py: read here, never written
 
 
 def cfeat(A):
@@ -583,7 +585,7 @@ def coda_train(per=200):
         D.append((cfeat(A), np.array([ckind(q) for q in it["ph"]])[np.clip(np.searchsorted(st, np.arange(n) / FR, "right") - 1, 0, len(it["ph"]) - 1)], s_, it, A))
     who = sorted({d[2] for d in D}); hold = who[len(who) // 2]; print(f"{len(D)} timed clips of {', '.join(who)}: {sum(len(d[1]) for d in D) / FR / 60:.0f} minutes, read in {time.time() - t0:.0f} s", flush=True)
     V = _checkc(_fitc([d for d in D if d[2] != hold]), [d for d in D if d[2] == hold][::2]); C = _fitc(D); C.update(check=V, hold=hold, clips=len(D), at=time.strftime("%Y-%m-%d %H:%M"))
-    C["bar"] = {f"{k[0]} {k[1]}": v for k, v in V["bar"].items()}; C["ok"] = {f"{k[0]} {k[1]}": bool(V["found"][k] >= .6 and V["false"][k] <= .15) for k in V["bar"]}; C["check"] = {a: ({f"{k[0]} {k[1]}": v for k, v in b.items()} if a in ("bar", "found", "false", "n") else b) for a, b in V.items()}
+    C["bar"] = {f"{k[0]} {k[1]}": v for k, v in V["bar"].items()}; C["ok"] = {f"{k[0]} {k[1]}": bool(V["found"][k] >= .3 and V["false"][k] <= .15) for k in V["bar"]}; C["check"] = {a: ({f"{k[0]} {k[1]}": v for k, v in b.items()} if a in ("bar", "found", "false", "n") else b) for a, b in V.items()}
     pickle.dump(C, open(CMODEL, "wb")); print(coda_says(C) + f"\nsaved {os.path.relpath(CMODEL, ROOT)} ({time.time() - t0:.0f} s)"); return C
 
 
@@ -591,7 +593,8 @@ def coda_says(C):
     V = C["check"]; name = dict(stop="stops (t d k p b g)", fric="hisses (s z f v th sh)", nasal="hums (m n ng)", glide="glides (l r)")
     return (f"word-ending detector (taught on {C['clips']} timed clips of real singers, {C['at']}), tested on a singer it never heard ({C['hold']}): names the kind of sound right in {V['frames']:.0%} of instants.\n" +
             "\n".join(f"  {name[k.split()[0]]} {'before a pause' if k.endswith('pause') else 'running into the next word'}: found {V['found'][k]:.0%} of {V['n'][k][0]} that were sung, and {V['false'][k]:.0%} of {V['n'][k][1]} that were not"
-                      f" (bar {V['bar'][k]:.0f} ms): {'counted' if C['ok'][k] else 'NOT reliable enough, left out of the count'}" for k in sorted(V["bar"]) if k.split()[0] in name))
+                      f" (bar {V['bar'][k]:.0f} ms): {('counted' if V['found'][k] >= .6 else 'counted, but a miss proves little: real singers swallow these or the detector misses them') if C['ok'][k] else 'cannot be told, left out of the count'}" for k in sorted(V["bar"]) if k.split()[0] in name)
+            + "\n  So a word ending that is found is almost surely there; one that is not found may still be there. Read the count against the DiffSinger rows, which sing the same words.")
 
 
 def coda_model():
@@ -600,7 +603,8 @@ def coda_model():
 
 
 # ---------- the scoreboard for the studio's own singing model ----------
-PVER = 2
+PVER = 3; NOTES = f"{ROOT}/research/voice/notes/judge.md"; HIST = f"{ROOT}/research/voice/notes/judge-progress.json"; SWEEP = f"{HOME}/sweep"
+GRID = dict(depth=(0, .3, .7), sharp=(1.5, 2.5), clarity=(1.5, 3), steps=(12, 48), life=(.5, 1.5))  # the own model's render settings, each moved alone away from its default; then the best of each together
 HELP = r"""
 import sys, json, os
 os.environ.setdefault("HF_HUB_OFFLINE", "1"); sys.path.insert(0, sys.argv[1]); job = json.load(sys.stdin); out = dict(stt={}, phones={})
@@ -621,6 +625,21 @@ json.dump(out, sys.stdout)
 """
 
 
+def gate():
+    """The person's computer comes first: wait while it is short of memory."""
+    for _ in range(90):
+        try: free = int(re.findall(r"(\d+)%", subprocess.run(["memory_pressure"], capture_output=True, text=True, timeout=30).stdout)[-1])
+        except Exception: return
+        if free >= 30: return
+        time.sleep(10)
+
+
+def log(line):
+    """One line in the studio's log for every checkpoint measured and every sweep run. Appended by the shell; the file is never rewritten."""
+    f = f"{ROOT}/research/voice/LOG.md"
+    if os.path.isdir(os.path.dirname(f)): subprocess.run(["sh", "-c", 'printf \'%s\\n\' "$1" >> "$2"', "sh", f"- {time.strftime('%m-%d %H:%M')} [measure] {line}", f])
+
+
 def midi(n):
     m = re.fullmatch(r"([A-G])([#b]?)(\d)", n); return dict(C=0, D=2, E=4, F=5, G=7, A=9, B=11)[m[1]] + {"#": 1, "b": -1, "": 0}[m[2]] + 12 * int(m[3]) + 12
 
@@ -639,7 +658,7 @@ def line_of(score, sound):
                 wd, _, rest = tok.partition(":")
                 if wd == "_": t += float(rest); continue
                 notes, _, beats = rest.partition(":"); syl = []
-                for nn, bb in zip(notes.split("/"), beats.split("/")): d = sum(float(v) for v in bb.split("~")); syl.append((t, d, midi(nn.split("~")[0]))); t += d
+                for nn, bb in zip(notes.split("/"), beats.split(":")[0].split("/")): d = sum(float(v) for v in bb.split("~")); syl.append((t, d, midi(nn.split("~")[0]))); t += d
                 words.append((wd.rstrip("!?").replace("/", ""), syl))
             return bpm, float(w[0][1:]), words
     return None
@@ -653,90 +672,226 @@ def written(path):
     tok = re.split(r"[^a-z0-9]+", b); return next((("grid", k, True) for k in ("soft", "belt", "alt", "man", "hook") if k in tok), None)
 
 
-def perf(path, line, ph):
-    """What a singing teacher would mark on one take: tone balance always; and against the written line: pitch, timing, and whether each word is finished."""
-    x = load(path); A = analyse(x); n = len(A["L"]); f0 = A["f0"]; voi = A["voi"]; per = A["per"]; M = np.maximum(A["M"], A["M"].max() - 70); P = 10 ** (M / 10); L = np.maximum(A["L"], A["L"].max() - 60)
+def harm(x, f0, sel):
+    """Mud, measured: how far the harmonics of the voice stand above the gaps between them, 300 to 3000 Hz, in dB. Clear singing is high; a smeared or noisy voice is low."""
+    sel = np.flatnonzero(sel)
+    if len(sel) < 10: return None
+    idx = sel[np.linspace(0, len(sel) - 1, min(len(sel), 300)).astype(int)]; xp = np.pad(x, (1024, 2048 + HOP)); S = 10 * np.log10(np.abs(np.fft.rfft(xp[idx[:, None] * HOP + np.arange(2048)] * np.hanning(2048), 8192)) ** 2 + 1e-12); bw = SR / 8192; out = []
+    for i, k in enumerate(idx):
+        f = f0[k]; b = lambda c, w: S[i, int((c - w) / bw):int((c + w) / bw) + 1]; h = np.arange(np.ceil(300 / f), np.floor(3000 / f))
+        if len(h) >= 2: out.append(np.median([b(j * f, .15 * f).max() - np.median(b((j + .5) * f, .15 * f)) for j in h]))
+    return float(np.median(out)) if out else None
+
+
+def perf(path, line, ph, C):
+    """What a singing teacher would mark on one take: tone always; and against the written line: pitch, timing, and whether each word is finished."""
+    x = load(path); A = analyse(x); n = len(A["L"]); f0 = A["f0"]; voi = A["voi"]; M = np.maximum(A["M"], A["M"].max() - 70); P = 10 ** (M / 10); L = np.maximum(A["L"], A["L"].max() - 60)
     lvl = lambda lo, hi: 10 * np.log10(P[:, (CEN >= lo) & (CEN < hi)].sum(1) + 1e-12)
-    low = lvl(100, 1000); mid = lvl(1000, 3000); hi = lvl(3000, 14000); loud = voi & (L > L.max() - 25); loud = loud if loud.sum() > 10 else L > L.max() - 25; md = lambda v: float(np.median(v))
-    out = dict(air=md(lvl(4000, 14000)[loud] - low[loud]), presence=md(lvl(2000, 5000)[loud] - low[loud]), mud=md(lvl(150, 500)[loud] - lvl(1000, 4000)[loud]), definition=md(M[loud].std(1)), seconds=n / FR)
+    low = lvl(100, 1000); loud = voi & (L > L.max() - 25); loud = loud if loud.sum() > 10 else L > L.max() - 25; md = lambda v: float(np.median(v))
+    out = dict(air=md(lvl(4000, 14000)[loud] - low[loud]), presence=md(lvl(2000, 5000)[loud] - low[loud]), mud=md(lvl(150, 500)[loud] - lvl(1000, 4000)[loud]), definition=md(M[loud].std(1)), clear=harm(x, f0, voi & (L > L.max() - 20)), seconds=n / FR)
     if not line: return out
-    bpm, at, words = line[:3]; b = 60 / bpm; syl = [(w, t * b, d * b, m, k == len(sy) - 1) for w, sy in words for k, (t, d, m) in enumerate(sy)]; cents = 1200 * np.log2(np.maximum(f0, 1) / 440) + 6900; fr = lambda t: int(np.clip(round(t * FR), 0, n))
+    bpm, at, words, known = line; b = 60 / bpm; syl = [(w, t * b, d * b, m) for w, sy in words for t, d, m in sy]; cents = 1200 * np.log2(np.maximum(f0, 1) / 440) + 6900; fr = lambda t: int(np.clip(round(t * FR), 0, n))
     # where the line sits in the file: slide it until the sung pitch fits the written notes best (near the written beat when that is known)
-    cand = np.arange(0, max(.02, n / FR - syl[-1][1] - .2), .01); known = line[3] if len(line) > 3 else False; cand = cand[np.abs(cand - at * b) < .3] if known else cand
-    fit = [sum((voi[fr(c + t):fr(c + t + d)] & (np.abs(cents[fr(c + t):fr(c + t + d)] - 100 * m) < 150)).sum() for _, t, d, m, _ in syl) for c in cand]; tau = float(cand[int(np.argmax(fit))]); t0 = at * b if known else tau
-    # pitch: the middle of every note against the written note
-    pe = []
-    for _, t, d, m, _ in syl:
+    cand = np.arange(0, max(.02, n / FR - syl[-1][1] - .2), .01); cand = cand[np.abs(cand - at * b) < .3] if known else cand
+    fit = [sum((voi[fr(c + t):fr(c + t + d)] & (np.abs(cents[fr(c + t):fr(c + t + d)] - 100 * m) < 150)).sum() for _, t, d, m in syl) for c in cand]; tau = float(cand[int(np.argmax(fit))]); t0 = at * b if known else tau
+    pe = []  # pitch: the middle of every note against the written note
+    for _, t, d, m in syl:
         a, z = fr(tau + t + .2 * d), fr(tau + t + .8 * d); v = voi[a:z]; pe.append(float(np.median(cents[a:z][v]) - 100 * m) if v.sum() >= 3 else None)
     got = [abs(e) for e in pe if e is not None]; out.update(pitch=float(np.median(got)) if got else None, in_tune=float(np.mean([e <= 50 for e in got])) if got else 0., unsung=sum(e is None for e in pe), notes=len(pe), found=tau)
-    # timing: where each vowel begins (the steepest rise of the body of the sound) against the beat
-    rise = np.r_[np.zeros(3), low[6:] - low[:-6], np.zeros(3)]; dev = []
-    for _, t, d, m, _ in syl:
+    rise = np.r_[np.zeros(3), low[6:] - low[:-6], np.zeros(3)]; dev = []  # timing: where each vowel begins (the steepest rise of the body of the sound) against the beat
+    for _, t, d, m in syl:
         a, z = fr(tau + t - .15), fr(tau + t + .15)
         if z - a > 4 and rise[a:z].max() >= 3: dev.append((a + int(np.argmax(rise[a:z]))) / FR - (t0 + t))
     if len(dev) >= 3: dev = np.array(dev); out.update(late=float(1000 * dev.mean()) if known else None, spread=float(1000 * dev.std()), onsets=len(dev))
-    # word endings: is the consonant that closes each word there? A hiss for s and f, a gap (and a burst before a silence) for t, d and k, a dulled hum for m, n and l
-    tot = 0; hit = 0; miss = []
-    for i, (w, t, d, m, last) in enumerate(syl):
-        coda = [c for c in (ph.get(w) or [[[], "", []]])[-1][2]] if last else []
-        if not coda: continue
-        te = tau + t + d; nxt = tau + syl[i + 1][1] if i + 1 < len(syl) else None; a = fr(max(te - .22, tau + t + .35 * d)); z = fr(min(te + .12, nxt + .06) if nxt is not None else te + .2); va, vz = fr(tau + t + .25 * d), fr(tau + t + .6 * d)
-        V = np.zeros(n, bool); V[va:vz] = True; V &= voi; V = V if V.sum() >= 3 else loud; Lv = np.median(L[V]); bal = np.median((hi - low)[V]); tilt = np.median((mid - low)[V]); hv = np.median(hi[V]); W = slice(a, max(z, a + 4))
-        for c in coda:
-            kind = CON[c]["kind"]; tot += 1
-            if kind == "fric": ok = (((hi - low)[W] > bal + 12) & (L[W] > Lv - 30)).sum() >= 4
-            elif kind == "stop":
-                if nxt is not None and nxt - te <= .25: ok = bool(runs(L[W] < Lv - 12, 3) or runs((hi[W] < hv - 15) & (L[W] > Lv - 12), 3))  # before another word: the sound stops, or only its top does (a voiced d)
-                else:  # before a silence: after the vowel a small burst must stand out of whatever follows it, and be brighter than the vowel was
-                    v = np.flatnonzero(L[a:fr(te + .08)] > Lv - 12); u = np.arange(a + (v[-1] + 1 if len(v) else 0), fr(te + .08)); u = u[~voi[u]]
-                    ok = len(u) >= 4 and bool(runs((L[u] > np.median(L[u]) + 8) & ((hi - low)[u] > bal + 10), 2))
-            elif kind in ("nasal", "glide"): ok = bool(runs(voi[W] & ((mid - low)[W] < tilt - 8) & (L[W] > Lv - 20), 3))
-            else: tot -= 1; continue
-            hit += bool(ok); miss += [] if ok else [f"{w} ({c.lower()})"]
-    out.update(ends=hit, ends_of=tot, missing=miss); return out
+    if C and ph:  # word endings: is the consonant that closes each word there?
+        S2 = []
+        for w, sy in words:
+            pw = ph.get(w) or []
+            for q, (t, d, m) in enumerate(sy):
+                on = (pw[q][0] if len(pw) == len(sy) else pw[0][0] if q == 0 else []) if pw else []; cod = pw[-1][2] if pw and q == len(sy) - 1 else []
+                S2.append((w, [ckind(c) for c in on], [(c, ckind(c)) for c in cod], fr(tau + t * b + min(.4 * d * b, .15)), q == len(sy) - 1, fr(tau + (t + d) * b)))
+        E = [(w, c.lower(), ms, pause, f"{KIND[k]} {'pause' if pause else 'run'}") for w, c, k, ms, pause in endings(kinds(C, A), S2, n)]; Jd = [e for e in E if e[2] is not None and C["ok"].get(e[4])]
+        out.update(ends=sum(e[2] >= C["bar"][e[4]] for e in Jd), ends_of=len(Jd), missing=[f"{e[0]} ({e[1]})" for e in Jd if e[2] < C["bar"][e[4]]], unjudged=[f"{e[0]} ({e[1]})" for e in E if e not in Jd],
+                   endings=[[e[0], e[1], None if e[2] is None else round(e[2]), e[3]] for e in E])
+    return out
+
+
+def measure(items):
+    """Measure takes, one after another: [(file, which written line it sings or None)] -> {file: numbers}. Each file is measured once and kept."""
+    import difflib
+    os.makedirs(CACHE, exist_ok=True); C = coda_model(); res = {}; todo = []
+    for f, w in items:
+        st = os.stat(f); cf = f"{CACHE}/prog-" + hashlib.sha1(f"{f}|{st.st_mtime_ns}|{st.st_size}|{VER}|{PVER}|{C['at'] if C else ''}|{w}".encode()).hexdigest()[:20] + ".json"
+        if os.path.exists(cf): res[f] = json.load(open(cf))
+        else: todo.append((f, w, cf))
+    lines = {w[:2]: line_of(*w[:2]) for _, w, _ in todo if w}; job = dict(words=sorted({wd for l in lines.values() if l for wd, _ in l[2]}), stt=[f for f, w, _ in todo if w]); H = dict(stt={}, phones={})
+    if job["stt"]:
+        gate(); r = None
+        try:
+            r = subprocess.run(["nice", "-n", "10", f"{ROOT}/.venv/bin/python", "-c", HELP, f"{ROOT}/tools"], input=json.dumps(job), capture_output=True, text=True,
+                               env={k: v for k, v in dict(os.environ, OMP_NUM_THREADS="2", HF_HUB_OFFLINE="1").items() if k not in ("HF_HOME", "TORCH_HOME")}); H = json.loads(r.stdout[r.stdout.index("{"):])
+        except Exception as e: print(f"(speech-to-text unavailable, words and word endings are left out: {e}: {r.stderr[-300:] if r else ''})", file=sys.stderr)
+    cl = lambda t: re.sub(r"[^a-z ]", "", t.lower().replace("'", "")).split()
+    for f, w, cf in todo:
+        l = lines.get(w[:2]) if w else None; d = perf(f, (*l, w[2]) if l else None, H["phones"], C)
+        if l: h = H["stt"].get(f); d.update(line=f"{w[0]}/{w[1]}", want=" ".join(wd for wd, _ in l[2]), heard=h, words=difflib.SequenceMatcher(None, cl(" ".join(wd for wd, _ in l[2])), cl(h)).ratio() if h is not None else None)
+        res[f] = d
+        if not l or f in H["stt"]: json.dump(d, open(cf, "w"))
+    return res
+
+
+def _row(J, f, d, name, cat):
+    s, t, p, X = score(J, f); m = re.search(r"step(\d+)", name) or re.search(r"(\d+)k-steps", name) or re.search(r"(\d+)-steps", name)
+    return dict(name=name, cat=cat, line=d.get("line", ""), step=(int(m[1]) * (1000 if "k-steps" in m[0] else 1)) if m else None, t=os.path.getmtime(f), d=d, judge=round(stars(J, p, X), 2), fools=round(s, 1), person=said(f), pver=PVER, file=os.path.relpath(f, ROOT))
+
+
+def _cells(r):
+    d = r["d"]; pc = lambda v: "" if v is None else f"{v:.0%}"
+    return [pc(d.get("words")), f"{d['ends']} of {d['ends_of']}" if d.get("ends_of") else "", "" if d.get("pitch") is None else f"{d['pitch']:.0f} cents, {d['in_tune']:.0%} in tune" + (f" ({d['unsung']} unsung)" if d.get("unsung") else ""),
+            "" if d.get("spread") is None else (f"{d['late']:+.0f} ms, " if d.get("late") is not None else "") + f"±{d['spread']:.0f} ms", f"{d['air']:.0f}", f"{d['mud']:.0f}", "" if d.get("clear") is None else f"{d['clear']:.0f}",
+            f"{r['judge']:.1f}", f"{r['fools']:.0f}", f"{r['person']:.0f}" if r.get("person") else ""]
+
+
+def better(a, b):
+    """Is render b better than render a on the three things the person named? (yes or no, in words); None when one of them was not measured.
+    Better means more of the words heard, more of the word endings found, and harmonics at least 1 dB clearer of the gaps (less mud)."""
+    da, db = a["d"], b["d"]
+    if None in (da.get("words"), db.get("words"), da.get("clear"), db.get("clear")) or not da.get("ends_of") or not db.get("ends_of"): return None
+    c = [("words heard", da["words"], db["words"], 0, f"{da['words']:.0%} to {db['words']:.0%}"), ("word endings", da["ends"] / da["ends_of"], db["ends"] / db["ends_of"], 0, f"{da['ends']} of {da['ends_of']} to {db['ends']} of {db['ends_of']}"),
+         ("mud (harmonics over the gaps)", da["clear"], db["clear"], 1, f"{da['clear']:.0f} to {db['clear']:.0f} dB")]
+    return all(n_ > o + m and n_ > o for _, o, n_, m, _ in c), "; ".join(f"{k} {t} ({'better' if n_ > o + m and n_ > o else 'worse' if n_ < o - m else 'the same'})" for k, o, n_, m, t in c)
+
+
+def _notes(mark, txt):
+    a = open(NOTES).read() if os.path.exists(NOTES) else ""
+    if f"<!-- {mark} -->" not in a: a += f"\n<!-- {mark} -->\n<!-- /{mark} -->\n"
+    i = a.index(f"<!-- {mark} -->"); j = a.index(f"<!-- /{mark} -->"); open(NOTES, "w").write(a[:i] + f"<!-- {mark} -->\n" + txt + "\n" + a[j:]); print(f"\n(written into {os.path.relpath(NOTES, ROOT)})")
+
+
+TABLE = ["| take | steps | line | words heard | word endings | pitch | timing | air | low-mid | harmonics over gaps | judge 1-5 | fools 0-100 | person |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+READ = ("How to read it. words heard: share of the written words a speech recogniser gets back. word endings: of the words that end in a consonant, how many have that consonant in the sound "
+        "(a small classifier taught on real singers with hand-timed consonants; kinds of consonant it cannot find reliably in real singing are left out and listed as not judged; "
+        "the DiffSinger rows sing the same words and show what a 4-star take scores). pitch: typical distance of a held note from the written one, and notes within 50 cents. "
+        "timing: average lateness of vowels against the beat (only where the take's place on the grid is known) and their spread. air: level above 4 kHz against the body below 1 kHz, dB (lower = duller, 'too soft'). "
+        "low-mid: 150-500 Hz against 1-4 kHz, dB. harmonics over gaps: how far the harmonics stand above the gaps between them, 300-3000 Hz, dB: THE MUD MEASURE (low = smeared or noisy). "
+        "judge 1-5 is the estimate of the person's stars (rough: see the agreement lines); person is what they said.")
 
 
 def progress(J):
-    """One row for every render of the own model, cheapest first: only new files are measured, one after another."""
-    own = sorted(glob.glob(f"{ROOT}/models/own/renders/*.wav")) + sorted(glob.glob(f"{ROOT}/auditions/own-model/*.wav")); ref = sorted(glob.glob(f"{ROOT}/sounds/grid/*.wav"))
-    real = sorted(glob.glob(f"{ROOT}/singers/*.wav")) + sorted(glob.glob(f"{DATA}/real/*/*.wav")); os.makedirs(CACHE, exist_ok=True); res = {}; todo = []
-    for f in own + ref + real:
-        st = os.stat(f); w = written(f) if f not in real else None; cf = f"{CACHE}/prog-" + hashlib.sha1(f"{f}|{st.st_mtime_ns}|{st.st_size}|{VER}|{PVER}|{w}".encode()).hexdigest()[:20] + ".json"
-        if os.path.exists(cf): res[f] = json.load(open(cf))
-        else: todo.append((f, w, cf))
-    if todo:
-        lines = {w[:2]: line_of(*w[:2]) for _, w, _ in todo if w}; py = f"{ROOT}/.venv/bin/python"; job = dict(words=sorted(set(wd for l in lines.values() if l for wd, _ in l[2])), stt=[f for f, w, _ in todo if w])
-        try: r = subprocess.run(["nice", "-n", "10", py, "-c", HELP, f"{ROOT}/tools"], input=json.dumps(job), capture_output=True, text=True, env={k: v for k, v in dict(os.environ, OMP_NUM_THREADS="2", HF_HUB_OFFLINE="1").items() if k not in ("HF_HOME", "TORCH_HOME")}); H = json.loads(r.stdout[r.stdout.index("{"):])
-        except Exception as e: print(f"(speech-to-text unavailable: {e}: {r.stderr[-300:] if 'r' in dir() else ''})", file=sys.stderr); H = dict(stt={}, phones={})
-        for f, w, cf in todo:
-            l = lines.get(w[:2]) if w else None; d = perf(f, (*l, w[2]) if l else None, H["phones"])
-            if l:
-                want = " ".join(wd for wd, _ in l[2]); h = H["stt"].get(f); import difflib; cl = lambda t: re.sub(r"[^a-z ]", "", t.lower().replace("'", "")).split()
-                d.update(line=f"{w[0]}/{w[1]}", want=want, heard=h, words=difflib.SequenceMatcher(None, cl(want), cl(h)).ratio() if h is not None else None)
-            json.dump(d, open(cf, "w")); res[f] = d
-    rr = {k: np.percentile([res[f][k] for f in real], [5, 50, 95]) for k in ("air", "presence", "mud", "definition")}; rows = []
+    """One row for every render of the own model. Only new files are measured; rows of files that were since replaced are kept in research/voice/notes/judge-progress.json."""
+    own = sorted(glob.glob(f"{ROOT}/models/own/renders/*.wav")) + sorted(glob.glob(f"{ROOT}/auditions/own-model/*.wav")) + sorted(glob.glob(f"{ROOT}/sounds/grid-own/*.wav")); ref = sorted(glob.glob(f"{ROOT}/sounds/grid/*.wav"))
+    real = sorted(glob.glob(f"{ROOT}/singers/*.wav")) + sorted(glob.glob(f"{REAL}/*/*.wav")); res = measure([(f, written(f)) for f in own + ref] + [(f, None) for f in real]); C = coda_model(); tag = None; lt = 0
+    try: H = json.load(open(HIST))
+    except (OSError, ValueError): H = {}
+    try: lg = f"{ROOT}/models/own/logs/renders.log"; m = [re.match(r"(\S+) grid ", l) for l in open(lg).read().splitlines()[-12:]]; m = [q[1] for q in m if q]; tag = m[-1] if m else None; lt = os.path.getmtime(lg)  # which checkpoint sang the newest grid renders
+    except OSError: pass
+    new = []; refr = []
     for f in own + ref:
-        d = res[f]; s, t, p, X = score(J, f); b = os.path.basename(f)[:-4]; m = re.search(r"step(\d+)", b) or re.search(r"(\d+)k-steps", b); step = int(m[1]) * (1000 if m and "k-steps" in m[0] else 1) if m else None
-        rows.append((f in ref, d.get("line", ""), step or 0, ("DiffSinger: " if f in ref else "") + os.path.relpath(f, ROOT).replace("models/own/renders/", "").replace("auditions/own-model/", "").replace("sounds/grid/", "")[:-4], step, d, stars(J, p, X), s, said(f)))
-    rows.sort(key=lambda r: (r[0], r[1], r[2])); pc = lambda v: "" if v is None else f"{v:.0%}"; sg = lambda v: f"{v:+.0f}"
-    out = [f"## The own model, checkpoint by checkpoint (`judge.py progress`, {time.strftime('%Y-%m-%d %H:%M')})", "",
-           "| take | steps | line | words heard | word ends | pitch off | in tune | timing | air | presence | mud | definition | judge 1-5 | fools 0-100 | person |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
-    for isref, ln, _, name, step, d, m, s, h in rows:
-        tim = "" if "spread" not in d else (f"{sg(d['late'])} ms, " if d.get("late") is not None else "") + f"±{d['spread']:.0f} ms"
-        out.append(f"| {name} | {step or ''} | {ln} | {pc(d.get('words'))} | {d['ends']} of {d['ends_of']} | {'' if d.get('pitch') is None else '%.0f cents' % d['pitch']} | {pc(d.get('in_tune'))}{' (%d unsung)' % d['unsung'] if d.get('unsung') else ''} | {tim} | {d['air']:.0f} | {d['presence']:.0f} | {d['mud']:.0f} | {d['definition']:.1f} | {m:.1f} | {s:.0f} | {'%.0f' % h if h else ''} |"
-                   if "ends" in d else f"| {name} | {step or ''} | | | | | | | {d['air']:.0f} | {d['presence']:.0f} | {d['mud']:.0f} | {d['definition']:.1f} | {m:.1f} | {s:.0f} | {'%.0f' % h if h else ''} |")
-    out.append(f"| real singers ({len(real)} recordings): 5th to 95th percentile (middle) | | | | | | | | " + " | ".join(f"{rr[k][0]:.0f} to {rr[k][2]:.0f} ({rr[k][1]:.0f})" if k != "definition" else f"{rr[k][0]:.1f} to {rr[k][2]:.1f} ({rr[k][1]:.1f})" for k in ("air", "presence", "mud", "definition")) + " | | | |")
-    out += ["", "How to read it. words heard: share of the written words a speech recogniser gets back. word ends: closing consonants found at the ends of words (hiss for s and f, a gap or burst for t, d, k, a dulled hum for m, n, l), out of those written; the DiffSinger rows sing the same words and show what a good take scores, since singers swallow some of them too. "
-            "pitch off: typical distance of a held note from the written one; in tune: notes within 50 cents. timing: average lateness of vowels against the beat (only where the take's place on the grid is known) and their spread. "
-            "air: level above 4 kHz against the body below 1 kHz, dB (lower = duller, 'too soft'). presence: 2-5 kHz against the body. mud: 150-500 Hz against 1-4 kHz (higher = muddier). definition: how sharply the resonances stand out in each instant, dB (lower = blurred). "
-            "judge 1-5 is the estimate of the person's stars (rough: see the agreement lines above); person is what they said.", ""]
-    for isref, ln, _, name, step, d, m, s, h in rows:
-        twin = next((r[5] for r in rows if r[0] and r[1] == ln), None) if not isref else None
-        if d.get("heard") is not None: out.append(f"- {name}: heard \"{d['heard']}\" for \"{d['want']}\"" + (f"; unfinished: {', '.join(d['missing'])}" if d.get("missing") else "; every word end found") + (f"; line found {d['found']:.2f} s into the file" if not isref else "")
-                                                  + (f"; against DiffSinger singing the same line: air {d['air'] - twin['air']:+.0f} dB, presence {d['presence'] - twin['presence']:+.0f} dB, mud {d['mud'] - twin['mud']:+.0f} dB, definition {d['definition'] - twin['definition']:+.1f} dB, word ends {d['ends']} against {twin['ends']}, words heard {d['words']:.0%} against {twin['words']:.0%}" if twin and d.get('words') is not None and twin.get('words') is not None else ""))
-    txt = "\n".join(out); print(txt); nf = f"{ROOT}/research/voice/notes/judge.md"
-    if os.path.exists(nf) and "<!-- progress -->" in open(nf).read():
-        a = open(nf).read(); i = a.index("<!-- progress -->"); j = a.index("<!-- /progress -->"); open(nf, "w").write(a[:i] + "<!-- progress -->\n" + txt + "\n" + a[j:]); print(f"\n(written into {os.path.relpath(nf, ROOT)})")
+        b = os.path.basename(f)[:-4]; mt = os.path.getmtime(f); name = ("DiffSinger " + b.split("-")[0]) if f in ref else f"grid-own {b.split('-')[0]} ({tag if tag and abs(lt - mt) < 900 else time.strftime('%H:%M', time.localtime(mt))})" if "/sounds/grid-own/" in f else b
+        key = os.path.relpath(f, ROOT) + "@" + hashlib.sha1(open(f, "rb").read()).hexdigest()[:8]; r = _row(J, f, res[f], name, "ref" if f in ref else "own")
+        if f in ref: refr.append(r); continue
+        new += [r] if key not in H else []; H[key] = r
+    json.dump(H, open(HIST, "w"), indent=1, sort_keys=True); ownr = sorted([r for r in H.values() if r.get("pver") == PVER], key=lambda r: (r["line"], r["t"])); refr.sort(key=lambda r: r["line"])
+    rr = {k: np.percentile([res[f][k] for f in real if res[f].get(k) is not None], [5, 50, 95]) for k in ("air", "mud", "clear")}; head = []; wins = []
+    for ln in sorted({r["line"] for r in ownr if r["line"]}):
+        g = [r for r in ownr if r["line"] == ln and better(r, r) is not None]
+        if len(g) < 2: continue
+        ok, txt = better(g[-2], g[-1]); head.append(f"- {ln}: {g[-1]['name']} against the render before it ({g[-2]['name']}): {txt}. " + ("**Beats it on all three.**" if ok else "Does not beat it on all three.")); wins += [g[-1]] if ok else []
+    top = ("**A CHECKPOINT BEATS THE LAST ONE on words, word endings and mud: " + "; ".join(f"{r['name']} ({r['line']}, `{r['file']}`)" for r in wins) + ". That is a take for the person to hear.**") if wins else \
+          "No render of the own model beats the one before it on words, word endings and mud together: nothing new for the person to hear yet."
+    out = [f"## The own model, checkpoint by checkpoint (`judge.py progress`, {time.strftime('%Y-%m-%d %H:%M')})", "", top, "", *head, "", *TABLE]
+    for r in ownr + refr: out.append("| " + " | ".join([r["name"], str(r["step"] or ""), r["line"], *_cells(r)]) + " |")
+    out.append(f"| real singers ({len(real)} recordings): 5th to 95th percentile (middle) | | | | | | | " + " | ".join(f"{rr[k][0]:.0f} to {rr[k][2]:.0f} ({rr[k][1]:.0f})" for k in ("air", "mud", "clear")) + " | | | |")
+    out += ["", READ, "", coda_says(C) if C else "word endings are not measured: the classifier is missing and there is no timed singing to teach it on.", ""]
+    for r in ownr + refr:
+        d = r["d"]; twin = next((q["d"] for q in refr if q["line"] == r["line"]), None) if r["cat"] == "own" else None
+        if d.get("heard") is None: continue
+        out.append(f"- {r['name']}: heard \"{d['heard']}\" for \"{d['want']}\"" + (f"; unfinished: {', '.join(d['missing'])}" if d.get("missing") else "; every judged word ending found" if d.get("ends_of") else "") + (f"; not judged: {', '.join(d['unjudged'])}" if d.get("unjudged") else "")
+                   + (f"; line found {d['found']:.2f} s into the file" if r["cat"] == "own" else "")
+                   + (f"; against DiffSinger singing the same line: words {d['words']:.0%} against {twin['words']:.0%}, word endings {d.get('ends', 0)} against {twin.get('ends', 0)} of {twin.get('ends_of', 0)}, air {d['air'] - twin['air']:+.0f} dB, harmonics over gaps {d['clear'] - twin['clear']:+.0f} dB"
+                      if twin and twin.get("words") is not None and d.get("clear") is not None and twin.get("clear") is not None else ""))
+    txt = "\n".join(out); print(txt); _notes("progress", txt)
+    one = lambda r: (f"{r['name']} ({r['line'] or 'no written line'}{', %d steps' % r['step'] if r['step'] else ''}): words {r['d']['words']:.0%}, word endings {r['d'].get('ends', '?')} of {r['d'].get('ends_of', '?')}, mud {r['d']['clear']:.0f} dB of harmonics over gaps, "
+                     f"pitch {r['d']['pitch']:.0f} cents, timing {('%+.0f ms ' % r['d']['late']) if r['d'].get('late') is not None else ''}±{r['d'].get('spread', 0):.0f} ms, judge {r['judge']:.1f} of 5") if r["d"].get("words") is not None and r["d"].get("pitch") is not None and r["d"].get("clear") is not None else f"{r['name']}: not measured against a written line"
+    if new: nn = sorted(new, key=lambda r: -r["t"]); log("own-model scoreboard (judge.py progress), new renders: " + "; ".join(one(r) for r in nn[:6]) + (f"; and {len(nn) - 6} older ones" if len(nn) > 6 else "") + ". " + top.replace("**", "") + " Table: research/voice/notes/judge.md")
+
+
+def sweep(J, args):
+    """Sing one sound of scores/grid.txt with the own model's current checkpoint over a small grid of its render settings, measure each, and say which settings are best.
+    judge.py sweep [SOUND] [KEY=V1,V2 ...]   (hook, and the grid in GRID, by default). One render at a time through `tools/own.py write`, at low priority; renders already made are reused."""
+    import shutil
+    from scipy.stats import rankdata
+    sound = next((a for a in args if "=" not in a), "hook"); grid = {a.split("=")[0]: a.split("=")[1].split(",") for a in args if "=" in a} or {k: [f"{v:g}" for v in vs] for k, vs in GRID.items()}
+    src = {k: f"{ROOT}/models/own/ckpt/{k}.pt" for k in ("acoustic", "pitch")}; os.makedirs(f"{SWEEP}/ck", exist_ok=True); w = ("grid", sound, True)
+    if not os.path.exists(src["acoustic"]): sys.exit("the own model has no checkpoint yet (models/own/ckpt/acoustic.pt)")
+    try: stamp = json.load(open(f"{SWEEP}/ck/stamp.json"))
+    except (OSError, ValueError): stamp = {}
+    if stamp.get("acoustic") != os.path.getmtime(src["acoustic"]) or not os.path.exists(f"{SWEEP}/ck/acoustic.pt"):  # a copy of the checkpoint as it is now: every setting is sung by the same model while training goes on
+        stamp = {}
+        for k, f in src.items():
+            for _ in range(30):
+                if not os.path.exists(f): break
+                m = os.path.getmtime(f)
+                if time.time() - m < 4: time.sleep(2); continue
+                shutil.copyfile(f, f"{SWEEP}/ck/{k}.new")
+                if os.path.getmtime(f) == m and os.path.getsize(f) == os.path.getsize(f"{SWEEP}/ck/{k}.new"): os.replace(f"{SWEEP}/ck/{k}.new", f"{SWEEP}/ck/{k}.pt"); stamp[k] = m; break
+        try:
+            import torch
+            stamp["step"] = int(torch.load(f"{SWEEP}/ck/acoustic.pt", map_location="cpu", weights_only=False).get("step"))
+        except Exception: stamp["step"] = None
+        json.dump(stamp, open(f"{SWEEP}/ck/stamp.json", "w"))
+    step = stamp.get("step"); ident = f"step{step}" if step is not None else time.strftime("at-%m%d-%H%M", time.localtime(stamp.get("acoustic", time.time()))); os.makedirs(f"{SWEEP}/{ident}", exist_ok=True); py = f"{ROOT}/models/own/.venv/bin/python"
+
+    def render(st):
+        nm = " ".join(f"{k}={v}" for k, v in st.items()) or "default"; out = f"{SWEEP}/{ident}/{sound} {nm}.wav"; lines = []; on = False; took = False
+        if os.path.exists(out): return nm, out
+        for l in open(f"{ROOT}/scores/grid.txt"):
+            q = re.sub(r"(^|\s)#.*", "", l).split(); ex = " ".join(f"{k}={v}" for k, v in st.items())
+            if not q: continue
+            if q[0] in ("bpm", "key", "voice", "body"): lines.append(" ".join(q))
+            elif q[0] == "sound": on = q[1] == sound; lines += [" ".join(q)] if on else []
+            elif on and q[0] == "take": lines.append(" ".join(q) + (" " + ex if not took else "")); took = True
+            elif on: lines += ([f"take body=ana {ex}"] if not took else []) + [" ".join(q)]; took = True
+        open(f"{SWEEP}/score.txt", "w").write("\n".join(lines) + "\n"); gate(); env = {k: v for k, v in os.environ.items() if k not in ("HF_HOME", "TORCH_HOME")}
+        env.update(OWN_ACOUSTIC="../../judge/sweep/ck/acoustic", OMP_NUM_THREADS="2", **({"OWN_PITCH": "../../judge/sweep/ck/pitch"} if os.path.exists(f"{SWEEP}/ck/pitch.pt") else {}))
+        try: r = subprocess.run(["nice", "-n", "10", py if os.path.exists(py) else "python3", f"{ROOT}/tools/own.py", "write", f"{SWEEP}/score.txt", "--out", "judge-sweep"], capture_output=True, text=True, env=env, timeout=900, cwd=ROOT); err = (r.stderr or r.stdout)[-300:] if r.returncode else ""
+        except subprocess.TimeoutExpired: err = "took more than 15 minutes"
+        got = f"{ROOT}/sounds/judge-sweep/{sound}-v1-1.wav"
+        if err or not os.path.exists(got): print(f"  {nm}: the render failed: {err}", file=sys.stderr, flush=True); return nm, None
+        shutil.move(got, out); print(f"  sung: {nm}", file=sys.stderr, flush=True); return nm, out
+
+    def table(R):
+        K3 = np.array([[R[n_]["d"].get("words") or 0, R[n_]["d"]["ends"] / R[n_]["d"]["ends_of"] if R[n_]["d"].get("ends_of") else 0, R[n_]["d"].get("clear") or 0] for n_ in R]); rk = sum(rankdata(-np.round(K3[:, j], 3)) for j in range(3))
+        return sorted(zip(rk, R), key=lambda q: (q[0], -R[q[1]]["judge"]))
+
+    done = dict(render(st) for st in [{}] + [{k: v} for k, vs in grid.items() for v in vs]); done = {k: v for k, v in done.items() if v}
+    if "default" not in done: shutil.rmtree(f"{ROOT}/sounds/judge-sweep", ignore_errors=True); sys.exit("the own model could not sing the line with its default settings: nothing to compare")
+    res = measure([(f, w) for f in done.values()]); R = {n_: _row(J, f, res[f], n_, "sweep") for n_, f in done.items()}; order = table(R); rank = {n_: r for r, n_ in order}; best = {}
+    for k, vs in grid.items():  # the best value of each setting on its own; together they are one more render
+        c = min([f"{k}={v}" for v in vs if f"{k}={v}" in rank], key=lambda n_: rank[n_], default=None)
+        if c and rank[c] < rank["default"]: best[k] = c.split("=")[1]
+    if len(best) >= 2:
+        n_, f = render(best)
+        if f: R[n_] = _row(J, f, measure([(f, w)])[f], n_, "sweep"); order = table(R)
+    shutil.rmtree(f"{ROOT}/sounds/judge-sweep", ignore_errors=True); ref = f"{ROOT}/sounds/grid/{sound}-v1-1.wav"; last = sorted([f for f in glob.glob(f"{ROOT}/auditions/own-model/*.wav") if written(f) == w and said(f)], key=os.path.getmtime)[-1:]
+    X = measure([(f, w) for f in [ref, *last] if os.path.exists(f)]); top = R[order[0][1]]
+    out = [f"## Render settings of the own model's current checkpoint (`judge.py sweep`, {time.strftime('%Y-%m-%d %H:%M')})", "",
+           f"Checkpoint: {'step %d' % step if step is not None else ident} of `models/own/ckpt/acoustic.pt`. Line: `{sound}` of `scores/grid.txt`, one seed. Each setting was moved alone away from the model's default"
+           + (", then the best of each were sung together" if len(best) >= 2 else "") + ". Best first: ordered by the sum of ranks on words heard, word endings and harmonics over gaps (mud).", "",
+           "| setting | words heard | word endings | pitch | timing | air | low-mid | harmonics over gaps | judge 1-5 | fools 0-100 | rank sum |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+    for rk, n_ in order: out.append("| " + " | ".join([f"`{n_}`", *_cells(R[n_])[:-1], f"{rk:.1f}"]) + " |")
+    for f in [ref, *last]:
+        if f in X: r = _row(J, f, X[f], "DiffSinger, the same line (the 4-star bar)" if f == ref else f"the last take of the own model the person rated ({os.path.basename(f)[:-4]}: {said(f):.0f} stars)", "ref"); out.append("| " + " | ".join([r["name"], *_cells(r)[:-1], ""]) + " |")
+    v = better(R["default"], top) if top["name"] != "default" else None; out += ["", f"Best setting: `{top['name']}` (file `{top['file']}`)." + (f" Against the default: {v[1]}." if v else " The default is not beaten by any single setting on the three together.")]
+    for f in last:
+        v = better(_row(J, f, X[f], "", "ref"), top)
+        if v: out.append(f"Against the last take the person rated on this line: {v[1]}. " + ("**Beats it on all three: this render is worth their ears.**" if v[0] else "Does not beat it on all three: not worth their ears yet."))
+    out += ["", "Read it with care: one seed per setting, so a difference of one word or one word ending between two settings is within chance; trust a setting only when it wins by more, or wins again on the next checkpoint. "
+            "How the columns are measured is under the progress table."]
+    txt = "\n".join(out); print(txt); _notes("sweep", txt); d = top["d"]
+    log(f"sweep of the own model's render settings (judge.py sweep), checkpoint {'step %d' % step if step is not None else ident}, {sound} of scores/grid.txt, {len(R)} settings: best `{top['name']}`: words {d['words']:.0%}, word endings {d.get('ends', '?')} of {d.get('ends_of', '?')}, "
+        f"mud {d['clear']:.0f} dB of harmonics over gaps, pitch {d['pitch']:.0f} cents, timing {('%+.0f ' % d['late']) if d.get('late') is not None else ''}±{d.get('spread', 0):.0f} ms, judge {top['judge']:.1f} of 5; default: words {R['default']['d']['words']:.0%}, "
+        f"word endings {R['default']['d'].get('ends', '?')} of {R['default']['d'].get('ends_of', '?')}, mud {R['default']['d']['clear']:.0f} dB. Table: research/voice/notes/judge.md")
 
 
 def short(path):
@@ -833,6 +988,7 @@ if __name__ == "__main__":
     elif a[0] == "calibrate": calibrate(judge())
     elif a[0] == "auditions": auditions(judge())
     elif a[0] == "progress": progress(judge())
+    elif a[0] == "sweep": sweep(judge(), a[1:])
     elif a[0] == "codas": coda_train(int(a[1]) if len(a) > 1 else 200)
     elif a[0] == "rank": show(judge(), a[1:], rank=True)
     else: show(judge(), a)

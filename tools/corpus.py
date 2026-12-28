@@ -204,14 +204,26 @@ def _truth_voices(rng, per=4):
         for g in G[:per]:
             items = sorted(by[g], key=lambda q: q[1]); a = int(rng.integers(0, max(1, len(items) - 2))); x = []; lab = []; t = 0.
             for it, w in items[a:]:
-                y = read(w, mono=True); pk = np.abs(y).max()
-                for p, d in zip(it["ph"], it["ph_durs"]): p = re.sub(r"\d|_en|[<>]", "", p); lab.append([p, round(t, 3), round(t + d, 3)]); t += d
-                t = sum(len(q) for q in x) / SR + len(y) / SR; x.append(y)
+                y = read(w, mono=True); t0 = t
+                for p, d in zip(it["ph"], it["ph_durs"]):
+                    p = re.sub(r"\d|_en|[<>]", "", p); lab.append([p, round(t, 3), round(t + d, 3)])
+                    if p == "SP" and d > .15: _hush(y, t - t0 + .04, t - t0 + d - .04)  # the room between phrases becomes true silence, so what a separator leaves there can be measured
+                    t += d
+                x += [y, np.zeros(int(1.2 * SR), "f4")]; t = sum(len(q) for q in x) / SR; lab.append(["SP", round(t - 1.2, 3), round(t, 3)])  # and a rest between lines, as in a house vocal
                 if t > 17: break
             if t > 9: V.append((f"gts-{s}-{len(V)}", np.concatenate(x)[:int(24 * SR)], [l for l in lab if l[2] <= 24]))
     for s in ["f1", "f4", "f7", "m1", "m4", "m9"]:
-        if os.path.exists(f"{ROOT}/singers/{s}.wav"): V.append((f"local-{s}", read(f"{ROOT}/singers/{s}.wav", mono=True), None))
+        if not os.path.exists(f"{ROOT}/singers/{s}.wav"): continue
+        y = read(f"{ROOT}/singers/{s}.wav", mono=True); lv = frame_db(y); q = np.convolve(lv < np.percentile(lv, 90) - 38, np.ones(7), "same") >= 7; e = np.flatnonzero(np.diff(np.concatenate([[0], q, [0]])))
+        for a, b in zip(e[::2], e[1::2]): _hush(y, a * 512 / SR + .03, b * 512 / SR)
+        V.append((f"local-{s}", y, None))
     return V
+
+
+def _hush(y, t0, t1, fade=.02):
+    a, b, k = int(t0 * SR), min(len(y), int(t1 * SR)), int(fade * SR)
+    if b - a < 2 * k: return
+    y[a:a + k] *= np.linspace(1, 0, k); y[b - k:b] *= np.linspace(0, 1, k); y[a + k:b - k] = 0
 
 
 def _truth_bands(rng):
@@ -267,7 +279,7 @@ def truth_measure(stem, voice, band, labels=None):
     s, v, b = stem.mean(1).astype("f8"), voice.mean(1).astype("f8"), band.mean(1).astype("f8"); n = min(len(s), len(v), len(b)); s, v, b = s[:n], v[:n], b[:n]
     D = decompose(s, v, b); hz = D["hz"]; pv = D["pv"].sum() + 1e-20; tb, hop = D["tb"], D["hop"]; Tn = len(D["pv"])
     lv = frame_db(v, hop, 2048); lv = np.pad(lv, (0, max(0, Tn * tb - len(lv))), constant_values=-200)[:Tn * tb]; top = np.percentile(lv[lv > lv.max() - 40], 80)
-    quiet = lv < top - 50; gapf = np.convolve(quiet, np.ones(9), "same") >= 9; gapb = gapf.reshape(Tn, tb).all(1); actb = (lv > top - 25).reshape(Tn, tb).any(1)
+    quiet = lv < top - 55; gapf = np.convolve(quiet, np.ones(9), "same") >= 9; gapb = gapf.reshape(Tn, tb).all(1); actb = (lv > top - 25).reshape(Tn, tb).any(1)
     m = dict(left=dB(D["leak"].sum() / pv), art=dB(D["art"].sum() / pv), lost=dB(D["lost"].sum() / pv))
     for k, (lo, hi) in BANDS.items(): m[f"left_{k}"] = dB(D["leak"][:, (hz >= lo) & (hz < hi)].sum() / pv)
     m["gap"] = dB(D["ps"][gapb].sum() / max(1, gapb.sum()) / (D["pv"][actb].sum() / max(1, actb.sum()))) if gapb.sum() >= 4 else None

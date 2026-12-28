@@ -344,6 +344,317 @@ def learn(per=900, hold=None, save=True, seed=1):
     return err, kind
 
 
+# ---------------------------------------------------------------- measuring a take against its score
+def spoken(w):
+    """A written word as speech sounds, split into syllables: [(consonants before, vowel, consonants after)]."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from phones import say, syllables
+    w = w.rstrip("!?"); return syllables(say(w.replace("_", " ") if w.startswith("{") else w))
+
+
+def expected(sc, sound):
+    """Every syllable of one sound in the order it is sung: its entry in the score (y), the second its vowel should open (t), the kinds of sound between the vowel before and this one (gap),
+    and the consonant right before the vowel (before; None after a silence)."""
+    S = sc.sounds().get(sound)
+    if not S: raise ValueError(f"{rel(sc.path)} has no sound '{sound}'. Sounds: {', '.join(sc.sounds())}")
+    late = float(S["takes"][0]["opts"].get("late", 0)) / 1000 if S["takes"] else 0.; out = []; prev = None
+    for r in sorted(S["lines"], key=lambda r: r["syl"][0]["edges"][0]):
+        i = 0; new = True
+        while i < len(r["syl"]):
+            g = r["syl"][i:i + r["syl"][i]["of"]]; ph = spoken(g[0]["word"]); i += len(g)
+            if len(ph) != len(g): raise ValueError(f"'{word(g[0]['word'])}' has {len(ph)} syllables: give it {len(ph)} notes and lengths separated by /")
+            for y, (on, v, co) in zip(g, ph):
+                rest = new or y["edges"][0] - prev[0]["edges"][-1] > .06 * sc.bpm / 60; new = False
+                gap = ({0} if rest else set()) | {KIND[c] for c in (prev[1] if prev else [])} | {KIND[c] for c in on}
+                out.append(dict(y=y, t=sc.sec(y["edges"][0]) + late, gap=gap, before=on[-1] if on else prev[1][-1] if prev and prev[1] and not rest else None, v=v, on=on, co=co, word=word(y["word"]))); prev = (y, co)
+    return out
+
+
+def measure(sc, sound, wav, plan=None, at=0.):
+    """Listen to a take: when each vowel opened against when the score wanted it (plus `plan`, ms per syllable, when the voice is meant to sit off the beat; `at`: the second of the file
+    where the score's beat 0 falls). Returns one dict per syllable: word, beat, want and got (seconds), ms (late +, early -), sure (0-1), soft (after l r w y h the start is gradual, so less exact)."""
+    import numpy as np, soundfile as sf
+    ex = expected(sc, sound); x, sr = sf.read(wav, dtype="float32"); L = hear(picture(x, sr)); W = ear(); T = [e["t"] + at + (plan[i] / 1000 if plan is not None else 0) for i, e in enumerate(ex)]
+    got, sure = onsets(L, T, [e["gap"] for e in ex] + [{0} | {KIND[c] for c in ex[-1]["co"]}]); rows = []
+    for e, t, g, s in zip(ex, T, got, sure):
+        k = KIND[e["before"]] if e["before"] else 0; ms = (g - t) * 1000 - float(W["bias"][k]) if np.isfinite(g) else float("nan")
+        rows.append(dict(word=e["word"], beat=e["y"]["edges"][0], want=t, got=t + ms / 1000, ms=ms, sure=float(s), ok=bool(np.isfinite(g) and s >= .67 and e["gap"]), soft=e["before"] in ("L", "R", "W", "Y", "HH"), before=e["before"]))
+    return rows
+
+
+def timing(rows):
+    """Mean, spread, mean miss and worst (ms) over the syllables that could be timed."""
+    import numpy as np
+    e = np.array([r["ms"] for r in rows if r["ok"]])
+    if not len(e): return None
+    w = max((r for r in rows if r["ok"]), key=lambda r: abs(r["ms"])); return dict(mean=float(e.mean()), spread=float(e.std()), miss=float(np.abs(e).mean()), worst=float(w["ms"]), word=w["word"], n=len(e), of=len(rows))
+
+
+def told(t, what="vowels open"):
+    return f"{what} {t['mean']:+.0f} ms from the beat on average, spread {t['spread']:.0f} ms, mean miss {t['miss']:.0f} ms, worst {t['worst']:+.0f} ms ('{t['word']}'); {t['n']} of {t['of']} timed" if t else "no vowel start could be timed"
+
+
+def pitches(x, sr, notes):
+    """How far each written note is sung off, in cents, from the settled middle of the note; and how many whole octaves the take sits from the score."""
+    import numpy as np, warnings
+    from scipy.signal import resample_poly
+    warnings.filterwarnings("ignore"); import pyworld
+    x = x.mean(1) if x.ndim > 1 else x; g = math.gcd(16000, int(sr)); y = resample_poly(x, 16000 // g, int(sr) // g).astype("f8"); f0, t = pyworld.harvest(y, 16000, f0_floor=60, f0_ceil=1200, frame_period=5); f0 = pyworld.stonemask(y, f0, t, 16000); out = []
+    for a, d, m in notes:
+        v = f0[(t > a + .3 * d) & (t < a + .9 * d)]; v = v[v > 0]; out.append(1200 * np.log2(np.median(v) / (440 * 2 ** ((m - 69) / 12))) if len(v) > 2 else np.nan)
+    out = np.array(out); oc = int(np.round(np.nanmedian(out) / 1200)) if np.isfinite(out).any() else 0; return out - 1200 * oc, oc
+
+
+def understood(x, sr, text):
+    """The share of the written words that speech-to-text gets back, and what it heard."""
+    import numpy as np
+    from scipy.signal import resample_poly
+    os.environ.setdefault("HF_HUB_OFFLINE", "1"); sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import vocal
+    if not getattr(vocal, "_w", None):
+        from faster_whisper import WhisperModel
+        vocal._w = WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=2)
+    x = x.mean(1) if x.ndim > 1 else x
+    if sr != 44100: g = math.gcd(44100, int(sr)); x = resample_poly(x, 44100 // g, int(sr) // g)
+    h = vocal.heard(x.astype("f4")); return vocal.match(text, h), h
+
+
+def check(path, st=None, only=None, song_path=None, tol=20., cents=30., words=True, each=False):
+    """A sung take against its score: timing of every vowel, pitch of every note, and the words. Returns the number of problems."""
+    import numpy as np, soundfile as sf
+    sc = Score(path); st = st or setname(path); S = sc.sounds(); bad = 0; G = song(song_path) if song_path else None
+    if only and only not in S: raise ValueError(f"{rel(path)} has no sound '{only}'. Sounds: {', '.join(S)}")
+    def warn(m):
+        nonlocal bad; bad += 1; print(f"! {m}")
+    if G:
+        if abs(G["bpm"] - sc.bpm) > .01: warn(f"the score is at {num(sc.bpm)} BPM and the song at {num(G['bpm'])}: the voice drifts off the beat. Fit it: steer.py fit {rel(path)} {rel(song_path)}")
+        if tonic(G["key"]) != tonic(sc.key) and set(scale(G["key"])) != set(scale(sc.key)): warn(f"the score is in {sc.key} and the song in {G['key']}. Fit it: steer.py fit {rel(path)} {rel(song_path)}")
+    for nm in [only] if only else list(S):
+        f = f"{ROOT}/sounds/{st}/{nm}-v1-1.wav"
+        if not os.path.exists(f): warn(f"sounds/{st}/{nm}-v1-1.wav is not there: sing the score first"); continue
+        rows = measure(sc, nm, f); x, sr = sf.read(f, dtype="float32"); late = float(S[nm]["takes"][0]["opts"].get("late", 0)) / 1000 if S[nm]["takes"] else 0.
+        notes = [(sc.sec(a) + late, sc.sec(b - a), m) for r in sorted(S[nm]["lines"], key=lambda r: r["syl"][0]["edges"][0]) for y in r["syl"] for m, a, b in zip(y["midi"], y["edges"], y["edges"][1:])]
+        cs, oc = pitches(x, sr, notes); owner = [word(y["word"]) for r in sorted(S[nm]["lines"], key=lambda r: r["syl"][0]["edges"][0]) for y in r["syl"] for _ in y["midi"]]; t = timing(rows)
+        print(f"{st}/{nm} against {rel(path)} ({num(sc.bpm)} BPM, {sc.key}): {len(rows)} syllables, {len(notes)} notes")
+        if each or only:
+            k = 0
+            for r, e in zip(rows, expected(sc, nm)):
+                c = cs[k:k + len(e["y"]["midi"])]; k += len(c)
+                print(f"  {r['word']:<10} beat {num(round(r['beat'], 3)):<7} " + (f"{r['ms']:+5.0f} ms" if r["ok"] else "   not timed" if not np.isfinite(r["ms"]) else f"{r['ms']:+5.0f} ms?") + ("  (gradual start)" if r["soft"] and r["ok"] else "") + "   " + " ".join(f"{note(m)} {v:+.0f}c" if np.isfinite(v) else f"{note(m)} ?" for m, v in zip(e["y"]["midi"], c)))
+        print(f"  timing  {told(t)}")
+        if t:
+            for r in rows:
+                if r["ok"] and abs(r["ms"]) > tol * (1.5 if r["soft"] else 1): warn(f"{nm}: '{r['word']}' on beat {num(round(r['beat'], 3))} opens {abs(r['ms']):.0f} ms {'late' if r['ms'] > 0 else 'early'} (allowed {tol * (1.5 if r['soft'] else 1):.0f} ms)")
+            if abs(t["mean"]) > tol / 2: warn(f"{nm}: the whole take sits {abs(t['mean']):.0f} ms {'behind' if t['mean'] > 0 else 'ahead of'} the beat")
+            if t["n"] < .6 * t["of"]: warn(f"{nm}: only {t['n']} of {t['of']} vowel starts were clear enough to time: the words may be mushy")
+        else: warn(f"{nm}: no vowel start could be timed: is this the take of this score?")
+        ok = np.isfinite(cs)
+        if ok.any():
+            print(f"  pitch   notes are {np.median(np.abs(cs[ok])):.0f} cents off typically, worst {np.abs(cs[ok]).max():.0f} ('{owner[int(np.nanargmax(np.abs(cs)))]}'); {int((np.abs(cs[ok]) <= cents).sum())} of {len(cs)} within {cents:.0f} cents" + (f"; the take sings {abs(oc)} octave{'s' * (abs(oc) > 1)} {'above' if oc > 0 else 'below'} the written notes" if oc else ""))
+            for c, w, (a, d, m) in zip(cs, owner, notes):
+                if np.isfinite(c) and abs(c) > cents: warn(f"{nm}: '{w}' ({note(m)}) is sung {abs(c):.0f} cents {'sharp' if c > 0 else 'flat'}")
+        else: warn(f"{nm}: no pitch could be heard")
+        if G:
+            ok_ = scale(G["key"]); out = sorted({f"{w} {note(m)}" for w, (a, d, m) in zip(owner, notes) if m % 12 not in ok_}); b = 60 / sc.bpm
+            if out: warn(f"{nm}: notes outside {G['key']}: {', '.join(out)}")
+            grid = [steptime(k, G["bpm"], G["swing"], G["groove"]) - steptime(0, G["bpm"], G["swing"], G["groove"]) for k in range(int(max(r["want"] for r in rows) / b * 4) + 8)]
+            d = [min(((r["got"] - g) * 1000 for g in grid), key=abs) for r in rows if r["ok"]]
+            if d: print(f"  song    against the 16th steps of {rel(song_path)} as its drums play them (swing {num(G['swing'])}, groove): {np.mean(d):+.0f} ms on average, mean miss {np.mean(np.abs(d)):.0f} ms, worst {max(d, key=abs):+.0f} ms")
+        if words:
+            text = " ".join(word(y["word"]) for r in sorted(S[nm]["lines"], key=lambda r: r["syl"][0]["edges"][0]) for y in r["syl"] if y["k"] == 0); r_, h = understood(x, sr, text)
+            print(f"  words   {r_:.0%} understood (heard: {h or 'nothing'})")
+            if r_ < .8: warn(f"{nm}: only {r_:.0%} of the words are understood")
+    return bad
+
+
+# ---------------------------------------------------------------- singing: the engines, run gently
+BOOT = "import sys,runpy,onnxruntime as o\nS=o.SessionOptions\ndef f():\n s=S();s.intra_op_num_threads=2;s.inter_op_num_threads=1;return s\no.SessionOptions=f;sys.argv=sys.argv[1:];runpy.run_path(sys.argv[0],run_name='__main__')"
+
+
+def room(least=30, wait=600):
+    """Wait while the computer is short of memory (macOS), so a render never pushes it over."""
+    import subprocess, time
+    t0 = time.time()
+    while True:
+        try: m = re.search(r"(\d+)%", subprocess.run(["memory_pressure"], capture_output=True, text=True, timeout=20).stdout.strip().splitlines()[-1])
+        except (OSError, IndexError, subprocess.SubprocessError): return
+        if not m or int(m[1]) >= least or time.time() - t0 > wait: return
+        print(f"  (waiting: only {m[1]}% of memory is free)", flush=True); time.sleep(20)
+
+
+def sing(engine, path, voice=None):
+    """Have a singer sing a score into sounds/SET/, where SET is the score's file name. One at a time, two threads, low priority."""
+    import subprocess
+    st = setname(path); own = f"{ROOT}/models/own/.venv/bin/python"
+    if engine == "own": c = [own if os.path.exists(own) else sys.executable, "tools/own.py", "write", path, "--out", st, *(["--voice", voice] if voice else [])]
+    elif engine == "neural": c = [f"{ROOT}/.venv/bin/python", "-c", BOOT, "tools/neural.py", "write", path, "tight=0", *(["--voice", voice] if voice else [])]  # tight=0: sung once, as the model timed it; the locking is done here
+    else: raise ValueError("singers: own (the studio's model), neural (DiffSinger voices)")
+    room(); r = subprocess.run(["nice", "-n", "10", *c], cwd=ROOT, capture_output=True, text=True, env=dict(os.environ, HF_HUB_OFFLINE="1"))
+    if r.returncode: raise ValueError(f"{engine} could not sing {rel(path)}: {((r.stderr or r.stdout).strip().splitlines() or ['no message'])[-1]}")
+    return r.stdout
+
+
+# ---------------------------------------------------------------- lock: sing, listen, correct, until the vowels are where they should be
+def lock(path, engine, tol=10., feel="", only=None, out=None, rounds=4, voice=None, seed=1):
+    """Closed loop. The score is sung; the start of every vowel is measured; each syllable's start is moved by what it was off (its end stays); it is sung again. Stops when the mean miss
+    is under `tol` ms or it stops getting better, and keeps the best round. feel: late=MS, early=MS, human=MS (each syllable off by a random amount of that size), joined with commas."""
+    import numpy as np
+    src = Score(path); names = [only] if only else list(src.sounds()); rng = np.random.default_rng(int(seed))
+    if only and only not in src.sounds(): raise ValueError(f"{rel(path)} has no sound '{only}'. Sounds: {', '.join(src.sounds())}")
+    out = out or f"{ROOT}/songs/{re.sub(r'[^A-Za-z0-9]+', '_', setname(path))}_lock.txt"; st = setname(out)
+    if os.path.abspath(out) == os.path.abspath(path): raise ValueError("that would overwrite the score: give another name with --out")
+    F = dict(p.split("=") for p in feel.split(",") if p)
+    if set(F) - {"late", "early", "human"}: raise ValueError("feel is late=MS, early=MS or human=MS")
+    push = float(F.get("late", 0)) - float(F.get("early", 0)); loose = float(F.get("human", 0)); plan = {}; shift = {}
+    for nm in names: n = len(expected(src, nm)); plan[nm] = push + (rng.normal(0, loose, n) if loose else np.zeros(n)); shift[nm] = np.zeros(n)
+    aim = "on the beat" if not feel else ", ".join(([f"{abs(push):.0f} ms {'behind' if push > 0 else 'ahead of'} the beat"] if push else []) + ([f"loosened by {loose:.0f} ms"] if loose else []))
+    print(f"{rel(path)} sung by {engine}{' as ' + voice if voice else ''}, aim: {aim}, until the mean miss is under {tol:.0f} ms"); best = None; first = None
+    for r in range(int(rounds) + 1):
+        sc = Score(path); sc.rows = [x for x in sc.rows if x.get("sound", x.get("name")) in (None, *names)]
+        for nm in names:
+            for e, s in zip(expected(sc, nm), shift[nm]): e["y"]["edges"][0] += s / 1000 * sc.bpm / 60
+        sc.save(out, [f"locked by tools/steer.py from {rel(path)} ({aim}): starts are moved so each vowel opens where it should, as measured on the {engine} singer. Edit the source and lock again"])
+        sing(engine, out, voice); got = {nm: measure(src, nm, f"{ROOT}/sounds/{st}/{nm}-v1-1.wav", plan[nm]) for nm in names}; rows = [x for nm in names for x in got[nm]]; t = timing(rows)
+        if not t: raise ValueError("no vowel start could be timed in what was sung")
+        print(f"  round {r}: {told(t, 'vowels open')}" + (" (as written)" if r == 0 else ""), flush=True); first = first or (t, rows)
+        if best is None or t["miss"] < best[0]["miss"] - .3: best = (t, r, open(out).read(), {nm: open(f"{ROOT}/sounds/{st}/{nm}-v1-1.wav", "rb").read() for nm in names}, rows)
+        if t["miss"] <= tol or r - best[1] >= 2 or r == int(rounds): break
+        for nm in names:
+            for i, x in enumerate(got[nm]):
+                if x["ok"] and abs(x["ms"]) > 2: shift[nm][i] = float(np.clip(shift[nm][i] - np.clip(x["ms"], -60, 60) * (.7 if x["soft"] else 1), -150, 150))
+    if best[1] != r:  # a later round was worse: put the best one back
+        open(out, "w").write(best[2])
+        for nm, b in best[3].items(): open(f"{ROOT}/sounds/{st}/{nm}-v1-1.wav", "wb").write(b)
+    a, b = first[0], best[0]
+    print(f"before  {told(a)}\nafter   {told(b)}  (round {best[1]})")
+    if feel:
+        e = np.array([x["ms"] + p for x, p in zip(best[4], np.concatenate([plan[nm] for nm in names])) if x["ok"]])
+        print(f"feel    against the beat itself the voice now sits {e.mean():+.0f} ms on average with {e.std():.0f} ms of spread (asked: {aim})")
+    if b["miss"] > tol: print(f"! the mean miss is still {b['miss']:.0f} ms (asked: under {tol:.0f}): the singer does not follow the score closely enough, or the starts are too soft to time")
+    print(f"wrote   {rel(out)} and sounds/{st}/ ({', '.join(names)})"); return out
+
+
+# ---------------------------------------------------------------- harmony, doubles, ad-libs
+def degree(m, steps, key):
+    """A note moved up or down the key by scale steps: how a harmony is sung."""
+    ok = sorted(scale(key)); ns = [o * 12 + s for o in range(11) for s in ok]; i = min(range(len(ns)), key=lambda i: abs(ns[i] - m)); return m + ns[i + steps] - ns[i]
+
+
+def pattern_notes(toks):
+    """The notes a pattern sounds on each 16th step ([] for silence), with held notes carried."""
+    out = []; last = None
+    for t in toks:
+        if t == "|": continue
+        m = re.fullmatch(r"(.+?)\*(\d+)", t); n = int(m[2]) if m else 1; t = m[1] if m else t
+        for _ in range(n):
+            if t == "_": out.append(list(last) if last else [])
+            elif t == ".": out.append([]); last = None
+            else: q = re.match(r"[A-G][#b]?-?\d(\+[A-G][#b]?-?\d)*", t); last = [midi(x) for x in q[0].split("+")] if q else None; out.append(list(last) if last else [])
+    return out
+
+
+def chords(S):
+    """{16th step of the song: the notes its chord and bass tracks sound there}. Tracks that play one high note at a time (leads, arps) are left out: they are tune, not harmony."""
+    P = {nm: pattern_notes(p["steps"]) for nm, p in S["patterns"].items() if S["tracks"].get(p["track"], {}).get("kind") in ("synth", "keys")}; use = set()
+    for nm, seq in P.items():
+        ns = [m for s in seq for m in s]
+        if ns and (any(len(s) > 1 for s in seq) or sorted(ns)[len(ns) // 2] < 50): use.add(nm)
+    out = {}; bar = 0
+    for sec in S["sections"]:
+        for u in sec["uses"]:
+            nm, _, ch = u.partition("["); seq = P.get(nm) if nm in (use or P) else None
+            if not seq: continue
+            o = dict(a.split("=", 1) for a in ch.rstrip("]").split(",") if "=" in a); on = o.get("on", "").split("/")
+            for s in range(sec["bars"] * 16):
+                b = s // 16 + 1
+                if b < float(o.get("from", 1)) or b > float(o.get("to", 1e9)) or (len(on) == 2 and (b - 1) % int(on[1]) != int(on[0]) - 1): continue
+                if seq[s % len(seq)]: out.setdefault(bar * 16 + s, set()).update(seq[s % len(seq)])
+        bar += sec["bars"]
+    return out
+
+
+def home(S, bar=None):
+    """The bar of the song where a vocal goes when none is named: the first bar of its first drop, else bar 1. Returns (bar, section name)."""
+    b = 1; sec = None
+    for s in S["sections"]:
+        if bar is None and "drop" in s["name"].lower() or bar is not None and b <= int(bar) < b + s["bars"]: return (b if bar is None else int(bar)), s["name"]
+        b += s["bars"]
+    if bar is not None: raise ValueError(f"the song has {b - 1} bars: bar {bar} is past its end")
+    return 1, S["sections"][0]["name"] if S["sections"] else ""
+
+
+BAND = dict(third=(2, 3, 5), fifth=(4, 6, 8), low=(-2, -5, -3), octave=(7, 12, 12))
+
+
+def harmony(path, sound, kind, song_path=None, bar=None, out=None, gain=-6.):
+    """A second line that follows the first: a third or a fifth above, an octave above, or a third below (low), moved by steps of the key. With a song, each long note is checked against
+    the chord sounding under it and moved to the nearest chord note in reach when it is not one."""
+    sc = Score(path); S = sc.sounds()
+    if sound not in S: raise ValueError(f"{rel(path)} has no sound '{sound}'. Sounds: {', '.join(S)}")
+    if kind not in BAND: raise ValueError("a harmony is third, fifth, octave or low")
+    G = song(song_path) if song_path else None; key = G["key"] if G else sc.key; C = chords(G) if G else {}; steps, lo, hi = BAND[kind]; ok = scale(key); moved = []; rub = []; pairs = []
+    b0, where = home(G, bar) if G else (1, ""); lines = [dict(syl=[dict(y, midi=list(y["midi"]), edges=list(y["edges"])) for y in r["syl"]], note="") for r in S[sound]["lines"]]
+    for r in lines:
+        for y in r["syl"]:
+            for k, m in enumerate(y["midi"]):
+                h = m + 12 if kind == "octave" else degree(m, steps, key); a, z = y["edges"][k], y["edges"][k + 1]
+                ch = [n for s in range(int(a * 4), max(int(a * 4) + 1, min(int(z * 4), int(a * 4) + 8))) for n in C.get((b0 - 1) * 16 + s, ())]; pcs = {n % 12 for n in ch if sum(x % 12 == n % 12 for x in ch) >= .3 * max(1, len({s for s in range(int(a * 4), max(int(a * 4) + 1, min(int(z * 4), int(a * 4) + 8))) if C.get((b0 - 1) * 16 + s)}))}
+                if pcs and kind != "octave" and z - a >= .5 and h % 12 not in pcs:
+                    alt = [m + d for d in range(lo, hi + 1) if (m + d) % 12 in ok and (m + d) % 12 in pcs]
+                    if alt: n = min(alt, key=lambda c: abs(c - h)); moved.append(f"{word(y['word'])} {note(h)}>{note(n)}"); h = n
+                    elif z - a >= 1 and any((h - p) % 12 in (1, 11) for p in pcs): rub.append(f"{word(y['word'])} {note(h)} over {' '.join(NAMES[p] for p in sorted(pcs))}")
+                pairs.append(f"{note(m)}>{note(h)}"); y["midi"][k] = h
+    t0 = dict(S[sound]["takes"][0]["opts"]) if S[sound]["takes"] else dict(body="ana"); t0.update(seed=str(int(float(t0.get("seed", 1))) + 10), gain=num(float(t0.get("gain", 0)) + gain)); new = f"{sound}{kind}"
+    sc.add(new, [t0], lines, f"harmony by tools/steer.py: {'an octave above' if kind == 'octave' else 'a third below' if kind == 'low' else 'a ' + kind + ' above'} {sound}, in {key}" + (f", over the chords of {rel(song_path)} from bar {b0} ({where})" if G else ""))
+    out = out or (path if rel(path).startswith("songs" + os.sep) else f"{ROOT}/songs/{re.sub(r'[^A-Za-z0-9]+', '_', setname(path))}_parts.txt"); sc.save(out); ms = [m for r in lines for y in r["syl"] for m in y["midi"]]
+    print(f"{new}: {'an octave above' if kind == 'octave' else 'a third below' if kind == 'low' else 'a ' + kind + ' above'} {sound}, in {key}; {len(ms)} notes, {note(min(ms))} to {note(max(ms))}, {num(gain)} dB under the lead\n  {' '.join(pairs)}")
+    if G: print(f"  chords  read from {rel(song_path)} from bar {b0} ({where}): {len(moved)} long notes moved onto a chord note" + (f" ({', '.join(moved)})" if moved else "") if C else f"  chords  {rel(song_path)} has no chord or bass notes to follow: the key alone was used")
+    for x in rub: print(f"! the harmony rubs against the chord: {x}. Change that note by hand, or leave the harmony out there")
+    off = sorted({note(m) for m in ms if m % 12 not in ok})
+    if off: print(f"! harmony notes outside {key}: {', '.join(off)} (the lead is outside the key there)")
+    print(f"wrote   {rel(out)}: sing it again to hear {new}"); return out
+
+
+def double(path, sound, wide=False, out=None, seed=None, loose=8.):
+    """A second take of a line, the way a producer doubles a hook: sung again (another seed, so pitch and tone differ as two takes of a person do), each syllable a few ms off, a touch late,
+    lower and to one side. --wide writes two, left and right."""
+    import numpy as np
+    sc = Score(path); S = sc.sounds()
+    if sound not in S: raise ValueError(f"{rel(path)} has no sound '{sound}'. Sounds: {', '.join(S)}")
+    t0 = dict(S[sound]["takes"][0]["opts"]) if S[sound]["takes"] else dict(body="ana"); s0 = int(float(t0.get("seed", 1))); made = []
+    for k, (tag, pan, late, gain) in enumerate([("left", -.7, 9, -8), ("right", .7, 14, -8)] if wide else [("double", .35, 10, -6)]):
+        rng = np.random.default_rng(int(seed or s0) * 100 + k + 7); lines = [dict(syl=[dict(y, midi=list(y["midi"]), edges=list(y["edges"])) for y in r["syl"]], note="") for r in S[sound]["lines"]]; mv = []
+        for r in lines:
+            for y in r["syl"]: d = float(np.clip(rng.normal(0, loose), -2.5 * loose, 2.5 * loose)); y["edges"][0] += d / 1000 * sc.bpm / 60; mv.append(d)
+        t = dict(t0, seed=str(s0 + k + 1), pan=num(pan), gain=num(float(t0.get("gain", 0)) + gain), late=num(float(t0.get("late", 0)) + late)); new = f"{sound}{tag}"; made.append(new)
+        sc.add(new, [t], lines, f"double by tools/steer.py: {sound} sung again (seed {t['seed']}), {late} ms late, starts {np.std(mv):.0f} ms loose, pan {num(pan)}, {gain} dB")
+        print(f"{new}: {sound} sung again with seed {t['seed']}: {late} ms behind the lead, each start {np.std(mv):.0f} ms loose (from {min(mv):+.0f} to {max(mv):+.0f} ms), pan {num(pan)}, {gain} dB under the lead")
+    out = out or (path if rel(path).startswith("songs" + os.sep) else f"{ROOT}/songs/{re.sub(r'[^A-Za-z0-9]+', '_', setname(path))}_parts.txt"); sc.save(out)
+    print(f"wrote   {rel(out)}: sing it again to hear {', '.join(made)}; `steer.py check` then gives the cents and ms each one really differs"); return out
+
+
+def adlibs(path, only=None, write=False, out=None, least=1.):
+    """The holes in a line where an ad-lib fits: a beat or more with nobody singing. --write adds a placeholder in each, to be rewritten with real words."""
+    sc = Score(path); S = sc.sounds(); names = [only] if only else [n for n in S if not re.search(r"(third|fifth|octave|low|double|left|right|adlib)$", n)]; made = []
+    if only and only not in S: raise ValueError(f"{rel(path)} has no sound '{only}'. Sounds: {', '.join(S)}")
+    for nm in names:
+        syl = sorted((y for r in S[nm]["lines"] for y in r["syl"]), key=lambda y: y["edges"][0]); end = math.ceil(syl[-1]["edges"][-1] / 4 - 1e-6) * 4; gaps = []; ok = scale(sc.key); r0 = tonic(sc.key)[0]
+        for a, b in zip(syl, syl[1:] + [None]):
+            g0 = a["edges"][-1]; g1 = b["edges"][0] if b else end
+            if g1 - g0 >= least - 1e-6: gaps.append((g0, g1, a, b))
+        pos = lambda x: f"bar {int(x // 4) + 1} beat {num(round(x % 4 + 1, 2))}"
+        print(f"{nm}: {len(gaps)} hole{'s' * (len(gaps) != 1)} of a beat or more" + (":" if gaps else ""))
+        for g0, g1, a, b in gaps: print(f"  {pos(g0)} to {pos(g1)}: {num(round(g1 - g0, 2))} beats ({sc.sec(g1 - g0):.2f} s) after '{word(a['word'])}'" + (f", before '{word(b['word'])}'" if b else ", to the end of the bar"))
+        if write and gaps:
+            lines = []
+            for k, (g0, g1, a, b) in enumerate(gaps):
+                st = g0 + (.5 if g1 - g0 >= 2 else .25); ln = min(g1 - st - .25, 1.5); m = min((a["midi"][-1] + d for d in range(-7, 8) if (a["midi"][-1] + d) % 12 in (r0, (r0 + 7) % 12)), key=lambda x: abs(x - a["midi"][-1] - 3))
+                lines.append(dict(syl=[dict(word=("oh?", "yeah?")[k % 2], k=0, of=1, midi=[m], edges=[st, st + ln], extra="", tied=False)], note=""))
+            t0 = dict(S[nm]["takes"][0]["opts"]) if S[nm]["takes"] else dict(body="ana"); t0.update(seed=str(int(float(t0.get("seed", 1))) + 20), gain=num(float(t0.get("gain", 0)) - 8), pan="-0.3")
+            sc.add(f"{nm}adlib", [t0], lines, f"ad-lib placeholders by tools/steer.py in the holes of {nm}: rewrite the words and notes"); made.append(f"{nm}adlib")
+    if made: out = out or (path if rel(path).startswith("songs" + os.sep) else f"{ROOT}/songs/{re.sub(r'[^A-Za-z0-9]+', '_', setname(path))}_parts.txt"); sc.save(out); print(f"wrote   {rel(out)} with placeholders ({', '.join(made)}): soft, 8 dB down, to one side. Rewrite their words before anyone hears them")
+    return out if made else None
+
+
 # ---------------------------------------------------------------- command line
 VALUED = ("--out", "--bpm", "--key", "--swing", "--range", "--song", "--tol", "--engine", "--feel", "--sound", "--bar", "--voice", "--write", "--seed", "--level", "--rounds", "--hold")
 
@@ -372,6 +683,13 @@ def main(a):
     if c == "fit" and pos:
         span = tuple(midi(x) for x in o["range"].split("-")) if o.get("range") else None
         fit(find(pos[0]), find(pos[1], ("songs", "starters")) if len(pos) > 1 else None, o.get("bpm"), o.get("key"), o.get("swing"), o.get("out"), bool(o.get("half")), bool(o.get("straight")), bool(o.get("snap")), span)
+    elif c == "check" and pos:
+        bad = check(find(pos[0]), pos[1] if len(pos) > 1 else None, pos[2] if len(pos) > 2 else None, find(o["song"], ("songs", "starters")) if o.get("song") else None, float(o.get("tol", 20)), words=not o.get("fast"), each=bool(o.get("each")))
+        print("nothing to fix" if not bad else f"{bad} thing{'s' * (bad != 1)} to fix")
+    elif c == "lock" and pos: lock(find(pos[0]), o.get("engine", "own"), float(o.get("tol", 10)), o.get("feel", "") if o.get("feel") is not True else "", o.get("sound"), o.get("out"), int(o.get("rounds", 4)), o.get("voice"), int(o.get("seed", 1)))
+    elif c == "harmony" and len(pos) >= 3: harmony(find(pos[0]), pos[1], pos[2], find(o["song"], ("songs", "starters")) if o.get("song") else None, o.get("bar"), o.get("out"))
+    elif c == "double" and len(pos) >= 2: double(find(pos[0]), pos[1], bool(o.get("wide")), o.get("out"), o.get("seed"))
+    elif c == "adlibs" and pos: adlibs(find(pos[0]), pos[1] if len(pos) > 1 else None, bool(o.get("write")), o.get("out"))
     elif c == "learn": learn(hold=o.get("hold"), save=not o.get("dry"))
     else: print(__doc__)
 

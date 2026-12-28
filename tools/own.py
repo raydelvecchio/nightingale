@@ -29,7 +29,7 @@ Voices
   and one word can set its own: hold:A4:2:energy=2,vibrato=0,breath=1,clarity=1,tech=falsetto (added to the voice's settings; vibrato multiplies).
 
 Making it better (repeatable; every run continues from the last checkpoint)
-  1. put more singing in models/own/data: GTSinger (any language folder with its processed metadata.json; `python models/own/src/dl_gts.py`), VocalSet (data/vocalset),
+  1. put more singing in TEMPORARY/own/data (training data is temporary: `own.py forget` empties it when training is over): GTSinger (any language folder with its processed metadata.json; `python models/own/src/dl_gts.py`), VocalSet (data/vocalset),
      or aligned recordings (the data contract is in research/voice/notes/own.md) as data/extra/SINGER/NAME.wav + NAME.json {"ph": [...ARPABET...], "ph_durs": [...seconds...], "notes": [...midi or 0...]}.
   2. `own.py prep` analyses whatever is new into data/feat (mel, pitch, breathiness, tilt, loudness per frame).
   3. `own.py train all --steps 20000` trains both models further (new singers get a new voice slot automatically); logs/train-*.log has the loss,
@@ -64,7 +64,8 @@ TECH = ["mix", "falsetto", "breathy", "pharyngeal", "vibrato", "glissando", "bel
 NSPK = 96
 LANGS = ["en", "it", "es", "de", "fr", "zh", "ja", "ko", "ru", "xx"]; SRCS = ["real", "teacher", "house"]  # also the styles a voice can be asked to sing in ("studio" = "real")
 GLANG = dict(English="en", Italian="it", Spanish="es", German="de", French="fr", Chinese="zh", Japanese="ja", Korean="ko", Russian="ru")
-FEAT = f"{OWN}/data/feat"; FEATX = f"{OWN}/data/featx"; CK = f"{OWN}/ckpt"  # featx: clips with non-English sounds (only models built for them read it)
+DATA = f"{ROOT}/TEMPORARY/own/data"  # every recording, altered copy and analysed feature: temporary by the studio's rule, emptied when training ends (own.py forget)
+FEAT = f"{DATA}/feat"; FEATX = f"{DATA}/featx"; CK = f"{OWN}/ckpt"  # featx: clips with non-English sounds (only models built for them read it)
 SPKM = f"{ROOT}/models/cast/spk/campplus.onnx"  # CAM++: 192 numbers that say whose voice a recording is
 SEM = dict(C=0, D=2, E=4, F=5, G=7, A=9, B=11)
 
@@ -208,9 +209,9 @@ def _prep_one(job):
 def jobs():
     """Every aligned recording on disk, from each kind of source."""
     J = []
-    for mf in glob.glob(f"{OWN}/data/dl/gts_*_meta.json") + glob.glob(f"{OWN}/data/gts/processed/*/metadata.json"):
+    for mf in glob.glob(f"{DATA}/dl/gts_*_meta.json") + glob.glob(f"{DATA}/gts/processed/*/metadata.json"):
         for it in json.load(open(mf)):
-            wav = f"{OWN}/data/gts/{it['wav_fn']}"
+            wav = f"{DATA}/gts/{it['wav_fn']}"
             if not os.path.exists(wav): continue
             ph = [norm_ph(p) for p in it["ph"]]
             if any(p not in PID for p in ph): continue
@@ -218,12 +219,12 @@ def jobs():
             tb = [sum(int(it.get(f"{t}_tech", [0] * len(ph))[i] or 0) << k for k, t in enumerate(TECH[:6])) for i in range(len(ph))]
             J.append((wav, f"{fd}/{it['singer']}/{it['item_name'].replace('#', '_').replace(' ', '-').replace('/', '_')}.npz", it["singer"], ph, it["ph_durs"], it["ep_pitches"], tb, it["ph2words"], "real", GLANG.get(it.get("language"), "xx")))
     VT = dict(belt="belt", breathy="breathy", vocal_fry="fry", straight="straight", vibrato="vibrato", trill="trill", trillo="trill"); VV = dict(a="AA", e="EH", i="IY", o="OW", u="UW")
-    for wav in glob.glob(f"{OWN}/data/vocalset/**/*.wav", recursive=True):  # VocalSet: 20 trained singers, each vowel on scales, arpeggios and long tones in many techniques
+    for wav in glob.glob(f"{DATA}/vocalset/**/*.wav", recursive=True):  # VocalSet: 20 trained singers, each vowel on scales, arpeggios and long tones in many techniques
         q = wav.split("/"); nm = os.path.basename(wav)[:-4]; v = nm.split("_")[-1]
         if "excerpts" in q or v not in VV or any(t in q for t in ("lip_trill", "inhaled", "spoken")): continue
         sg = "VS-" + nm.split("_")[0]; t = next((VT[x] for x in q if x in VT), None)
         J.append((wav, f"{FEAT}/{sg}/{nm}.npz", sg, ["@" + VV[v]], [], [], [1 << TECH.index(t) if t else 0], [], "real", "en"))
-    for js in glob.glob(f"{OWN}/data/extra/*/*.json") + glob.glob(f"{OWN}/data/house/*/*.json"):
+    for js in glob.glob(f"{DATA}/extra/*/*.json") + glob.glob(f"{DATA}/house/*/*.json"):
         it = json.load(open(js)); wav = js[:-5] + ".wav"; s = os.path.basename(os.path.dirname(js)); ph = [norm_ph(p) for p in it["ph"]]
         if not os.path.exists(wav) or any(p not in PID for p in ph): continue
         tb = [sum(1 << TECH.index(t) for t in it.get("tech", []))] * len(ph)
@@ -1116,7 +1117,7 @@ def setup():
     if not glob.glob(f"{OWN}/voc/**/config.json", recursive=True):
         u = "https://github.com/openvpi/vocoders/releases/download/pc-nsf-hifigan-44.1k-hop512-128bin-2025.02/pc_nsf_hifigan_44.1k_hop512_128bin_2025.02.zip"
         subprocess.check_call(["curl", "-L", "-o", f"{OWN}/voc/pc.zip", u]); subprocess.check_call(["unzip", "-o", "-q", f"{OWN}/voc/pc.zip", "-d", f"{OWN}/voc"])
-    print("ready. Next: put singing in models/own/data (see the top of tools/own.py), then own.py prep, own.py train all")
+    print("ready. Next: put singing in TEMPORARY/own/data (see the top of tools/own.py), then own.py prep, own.py train all")
 
 
 if __name__ == "__main__":
