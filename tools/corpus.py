@@ -1383,7 +1383,7 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
         for f in glob.glob(f"{d}/c[0-9]*"): os.remove(f)
         only = {int(os.path.basename(f)[6:9]) for f in glob.glob(f"{d}/voice-*-{chain_name.replace('&', 'and')}.flac")} if kind == "track" else None; most = None
         for k_ in ("regions_done", "sung_done", "rejected"): rec.pop(k_, None)
-    clips = []; rej = {}; t_sep = 0.; sung = 0.; todo = list(enumerate(rec["regions"])); done_r = set(rec.get("regions_done", []))
+    clips = []; rej = {}; t_sep = 0.; sung = 0.; todo = list(enumerate(rec["regions"])); done_r = set(rec.get("regions_done", [])); ly = _lyrics(rec.get("sha1")) if src == "web" else None; ly_ok = 0.; ly_n = 0
     stemf = lambda ri: f"{d}/voice-{ri:03d}-{chain_name.replace('&', 'and')}.flac"; pend = set(rec.get("stems", [])) - done_r
     if most:  # clearest first: the stretches where the voice-in-music model was surest
         todo = sorted(todo, key=lambda q: -(q[1][2] if len(q[1]) > 2 else 0)); acc = 0.; pick = []
@@ -1414,6 +1414,7 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
         tk = time.time(); sm = stem.mean(1); f0 = pitch_of(sm); tk = tick("pitch", tk)
         if (f0 > 0).mean() < .08: no("no sung pitch once the band was removed (a synth or an effect, not a voice)", b - a); continue
         W, lang, lp_ = align.hear(sm, (meta or {}).get("language") if (meta or {}).get("language") in LANGS else None)   # a language the source states is believed over a guess from singing
+        if ly: W, ly_ok, ly_n = align.mend(W, ly)   # the uploader wrote the lyrics down: the words heard are put right from them where the two run side by side
         tk = tick("words", tk)
         if not W: no("no words heard (a wordless voice, a chopped sample or a synth)", b - a); continue
         tune = tuning(f0); P = phrases(f0 > 0, W, b - a); used = 0.; L = Looker(stem, rest, f0); tk = tick("checks", tk); PR, gain = produced(stem, f0, P, ctx.get("bpm")); tk = tick("echo, fades, filters", tk); smc = sm if gain is None else sm * np.pad(gain, (0, max(0, len(sm) - len(gain))), constant_values=1.)[:len(sm)]
@@ -1427,7 +1428,7 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
                 if len(on) and on[-1] + int(.15 * SR) < len(y): y = y[:on[-1] + int(.15 * SR)]
             fc = f0[int(ca * FPS):int(ca * FPS) + int(len(y) / SR * FPS) + 1]; m = L.measure(ca, ca + len(y) / SR); wp = float(np.mean([q[3] for q in cw]))
             tier, why = grade(m, False, wp, lang, pr); cid = f"{key}-{n:03d}"; n += 1; used += cb - ca
-            c = dict(id=cid, src=src, origin=origin, track=key, region=ri, echo_on=ECHO_ON, at=round(a + ca, 3), seconds=round(len(y) / SR, 3), tier=tier, why=why, chain=chain_name if kind == "track" else "acapella", engine=ENGINE if kind == "track" else None, checks=m, prod=pr,
+            c = dict(id=cid, src=src, origin=origin, track=key, region=ri, echo_on=ECHO_ON, words_by="speech-to-text" + (f", put right from the uploader's lyrics ({ly_ok:.0%} of the words heard confirmed, {ly_n} changed)" if ly and ly_ok >= .4 else ""), at=round(a + ca, 3), seconds=round(len(y) / SR, 3), tier=tier, why=why, chain=chain_name if kind == "track" else "acapella", engine=ENGINE if kind == "track" else None, checks=m, prod=pr,
                      text=" ".join(q[0] for q in cw), heard=cw, words_sure=round(wp, 3), lang=lang, lang_sure=round(lp_, 2), tuning_cents=round(tune * 100), f0=[int(round(q)) for q in fc], labels="none", made=time.strftime("%Y-%m-%d %H:%M"))
             y = y.copy(); k = int(.008 * SR); y[:k] *= np.linspace(0, 1, k); y[-k:] *= np.linspace(1, 0, k); save(f"{d}/c{n - 1:03d}.wav", y)  # kept whatever the tier, so the bars can be moved without separating again
             c["room"], c["sung"] = room_of(c, y, sm[int(ca * SR):int(ca * SR) + len(y)])
@@ -1589,7 +1590,7 @@ def export(src="library", confirmed=None):
         sg = _singer_id(c, os.path.dirname(js), S, bar); o = f"{dst}/{sg}/{c['id']}"; os.makedirs(os.path.dirname(o), exist_ok=True)
         j = dict(ph=c["ph"], ph_durs=c["ph_durs"], notes=c["notes"], words=c["words"], source=c.get("style", "house"), origin="web" if str(c["origin"]).startswith("web") else "library", tier=c["tier"], lang=c["lang"], clip=c["id"], chain=c["chain"],
                  labels_by=c.get("labels_by", "aligner"), labels_ok=bool(c.get("labels_ok")))   # labels_ok false: the aligner was under its bar when it placed these sounds (the best available; fit for timing statistics, weak for tone)
-        for k in ("bpm", "beat0", "key", "first_bar", "lang_sure", "accent_hint", "why", "sure", "match"):
+        for k in ("bpm", "beat0", "key", "first_bar", "lang_sure", "accent_hint", "why", "sure", "match", "words_by"):
             if c.get(k) is not None: j[k] = c[k]
         if c.get("sex") in ("f", "m"): j["sex"] = "woman" if c["sex"] == "f" else "man"; j["sex_from"] = c.get("sex_from", "voiceprint")   # the source's word, or the voiceprint when it is clear (97% right on known voices)
         if c.get("accent") not in (None, "unknown", "not stated"): j["accent"] = c["accent"]   # only what a source states
@@ -1782,6 +1783,23 @@ def _web_rec(q):
     code = lambda t: "w" + hashlib.sha1(str(t).lower().encode()).hexdigest()[:10]
     return dict(key=q["sha1"][:12], path=q["path"] if os.path.isabs(q["path"]) else f"{ROOT}/{q['path']}", sha1=q["sha1"], seconds=q.get("seconds"), kind="track" if q["kind"] == "track" else "acapella", bpm=q.get("bpm"), status="new", found=time.strftime("%Y-%m-%d %H:%M"),
                 meta=dict(source=q.get("source"), dataset=q.get("dataset"), language=q.get("language"), sex=q.get("sex"), accent=q.get("accent"), accent_hint=q.get("accent_hint"), style_rank=q.get("style_rank"), who=code(q["who"]) if q.get("who") else None))
+
+
+_LY = {}
+
+
+def _lyrics(sha1):
+    """The words of the lyrics an uploader wrote in the notes of a ccMixter file (the collector's record marks which notes look like lyrics), or None."""
+    if not _LY:
+        _LY[""] = None
+        try:
+            for l in open(f"{REC}/ccmixter.jsonl"):
+                r = json.loads(l)
+                if r.get("lyrics_in_notes") == "likely" and r.get("notes") and r.get("sha1"): _LY[r["sha1"]] = r["notes"]
+        except FileNotFoundError: pass
+    import align
+    t = _LY.get(sha1); w = align.lyric_words(t) if t else None
+    return w if w and len(w) >= 8 else None
 
 
 def _web_closed(r): return str((r or {}).get("status", "new")).startswith(("skip", "failed", "done"))

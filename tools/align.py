@@ -215,6 +215,35 @@ def _pick(top, p_top, p_en):
     return "en", float(max(p_en, 1 - p_top) if top != "en" else p_top)
 
 
+def lyric_words(text):
+    """The words of a text that may hold lyrics among other things (an uploader's notes), in order, plain and lower case."""
+    t = re.sub(r"<[^>]+>|https?://\S+", " ", text or "").replace("’", "'")
+    return [w for w in (re.sub(r"[^a-z']", "", x.lower()).strip("'") for x in re.split(r"[\s/\-–—,.;:!?()\[\]\"]+", t)) if w]
+
+
+def mend(W, lyrics, least=.4):
+    """Words heard by speech-to-text, put right from written lyrics where the two clearly run side by side. W: [(text, start, end, probability)];
+    lyrics: list of words (lyric_words). A heard word the lyrics confirm keeps its time; a heard stretch between two confirmed ones takes the lyrics'
+    words for that place, spread over its time; words the lyrics have and nobody heard go in where there is room for them (0.2 s a word). Nothing is
+    changed unless 40% of the heard words are confirmed (else these are not the lyrics of this stretch).
+    Returns (words, share of the heard words confirmed, number of words changed or added)."""
+    import difflib
+    if not W or not lyrics: return list(W), 0., 0
+    nw = lambda w: re.sub(r"[^a-z']", "", w.lower().replace("’", "'")).strip("'")
+    H = [nw(w[0]) for w in W]; ops = difflib.SequenceMatcher(a=H, b=lyrics, autojunk=False).get_opcodes(); eq = sum(i2 - i1 for t, i1, i2, j1, j2 in ops if t == "equal")
+    if eq < max(2, least * len(H)): return list(W), eq / max(1, len(H)), 0
+    out = []; changed = 0
+    for k, (t, i1, i2, j1, j2) in enumerate(ops):
+        inner = 0 < k < len(ops) - 1; n = j2 - j1
+        if t == "equal": out += [(lyrics[j1 + d], W[i1 + d][1], W[i1 + d][2], max(W[i1 + d][3], .9)) for d in range(i2 - i1)]
+        elif t == "replace" and inner and n <= 2 * (i2 - i1) + 1 and W[i2 - 1][2] - W[i1][1] >= .15 * n:
+            a, b = W[i1][1], W[i2 - 1][2]; out += [(lyrics[j1 + d], a + (b - a) * d / n, a + (b - a) * (d + 1) / n, .5) for d in range(n)]; changed += n
+        elif t == "insert" and inner and out and i1 < len(W) and n <= 6 and W[i1][1] - out[-1][2] >= .2 * n:
+            a, b = out[-1][2], W[i1][1]; out += [(lyrics[j1 + d], a + (b - a) * d / n, a + (b - a) * (d + 1) / n, .5) for d in range(n)]; changed += n
+        elif t in ("replace", "delete"): out += [tuple(w) for w in W[i1:i2]]
+    return out, eq / max(1, len(H)), changed
+
+
 HEAR = dict(drop=os.environ.get("CORPUS_STT_DROP", "1") == "1", temps=(0.,), prompt=None)   # how speech-to-text is asked; set by measurement, see notes/data.md
 
 
