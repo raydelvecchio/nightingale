@@ -1843,6 +1843,7 @@ def export(src="library", confirmed=None):
 # set does not say London; Northern English has no slot and is handed over with `accent_said` alone.
 SPOKEN = f"{H}/spoken"; SPOKEN_REC = f"{REC}/corpus-spoken.jsonl"
 SLOT = {"Nigerian English": "westafrican", "Southern English (England)": "london", "Spanish first language, speaking English": "spanish"}
+ON_HOLD = {"L2-ARCTIC"}   # sets that stay out of training and out of every test until the listener has decided (the coordinator, 12-28 04:00: its official page may ask for a form)
 VOICED = set("IY IH EH AE AA AO UH UW AH ER EY AY OW AW OY M N NG L R W Y B D G V DH Z ZH JH".split())
 SPOKEN_MATCH = float(os.environ.get("CORPUS_SPOKEN_MATCH", "3.0"))   # the least fit of sounds to words for a spoken clip to be handed over (see `spoken status`)
 
@@ -1887,14 +1888,15 @@ def spoken(limit=None, only=None):
     if os.path.exists(SPOKEN_REC):
         for l in open(SPOKEN_REC):
             q = json.loads(l); done.update(q["files"]); nums[q["singer"]] = max(nums.get(q["singer"], -1), int(q["clip"].rsplit("-", 1)[1]))
-    T = _speech_text(); by = {}; notext = 0
+    T = _speech_text(); by = {}; notext = 0; held_ = 0
     for name in sorted(Q):
         r = Q[name]; p = r["path"] if os.path.isabs(r["path"]) else f"{ROOT}/{r['path']}"; st = name.rsplit(".", 1)[0]
+        if r.get("dataset") in ON_HOLD: held_ += 1; continue
         if name in done or not os.path.exists(p) or (only and only not in p): continue
         m = re.search(r"arctic_[ab]\d+", st); text = T.get(st) or (T.get(m.group(0)) if m else None)
         if not text and os.environ.get("CORPUS_SPOKEN_HEAR") != "1": notext += 1; continue   # a set that came without its text waits for it: speech-to-text mishears accents (two of the first four sentences)
         code = st.split("_")[0] if "arctic" in st else "".join(st.split("_")[:2]); by.setdefault(code, []).append((name, p, r, text))
-    log(f"speech sets: {sum(len(v) for v in by.values())} sentences of {len(by)} people to do ({len(done)} done before)" + (f"; {notext} sentences wait for their text (L2-ARCTIC came as sound only)" if notext else ""))
+    log(f"speech sets: {sum(len(v) for v in by.values())} sentences of {len(by)} people to do ({len(done)} done before)" + (f"; {notext} sentences wait for their text" if notext else "") + (f"; {held_} sentences of {', '.join(sorted(ON_HOLD))} are on hold and not touched" if held_ else ""))
     while by and not os.path.exists(STOP) and not (limit and n >= limit):
         for code in sorted(by):
             if os.path.exists(STOP) or (limit and n >= limit): break
