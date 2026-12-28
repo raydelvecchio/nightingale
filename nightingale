@@ -39,10 +39,20 @@ function engine() {
   }
   const c = run(["cc", "-O3", "-ffast-math", "-pthread", "engine/tt.c", "-o", "bin/tt", "-lm"]); if (!c.ok) fail(c.err);
 }
-function build(song: string, src: string, out: string, extra: string[] = []) {
+const SUNG = "1"; // the same number as SUNGV in tools/steer.py: raise both when a sung line would come out sounding different
+let waiting = false, took = { sung: "0.0", render: "0.0" }; const sec = (t: number) => ((Date.now() - t) / 1000).toFixed(1);
+// Sung lines (`sing NAME voice=V | @BEAT word:NOTE:BEATS ...`). Beside each sung file is the text it was made from, with the song's tempo, swing and groove.
+// A render with no sung line, or with none changed, starts nothing here; otherwise tools/steer.py sings the changed ones in one call. draft: a line waiting to be re-recorded as a real singer plays as sung first.
+function sung(song: string, src: string, draft = false) {
+  const t = read(src).split("\n").map(l => l.replace(/(^|\s)#.*/, "").trim().replace(/\s+/g, " ")), last = (k: string) => t.findLast(l => l.startsWith(k + " ")) ?? "", vox = `build/${song}/vox`; waiting = false;
+  if (!t.filter(l => l.startsWith("sing ")).some(l => { const p = `${vox}/${l.split(" ")[1]}`; return !existsSync(`${p}.wav`) || !existsSync(`${p}.txt`) || read(`${p}.txt`) !== [SUNG, l, last("bpm"), last("swing"), last("groove")].join("\n"); })) return;
+  const v = run([".venv/bin/python", "tools/steer.py", "lines", src, vox, ...(draft ? ["--draft"] : [])]); if (!v.ok) fail(v.err || v.out); if (v.out) console.log(v.out); waiting = /^draft /m.test(v.out);
+}
+function build(song: string, src: string, out: string, extra: string[] = [], draft = false) {
   engine(); for (const d of ["stems", "live"]) mkdirSync(`${out}/${d}`, { recursive: true }); mkdirSync(`build/${song}/vox`, { recursive: true });
   if (/^voice\s/m.test(read(src))) { const v = run([".venv/bin/python", "tools/voice.py", "vox", src, `build/${song}/vox`]); if (!v.ok) fail(v.err); }
-  const r = run(["bin/tt", src, out, `build/${song}/vox`, "--live", ...extra]); if (!r.ok) fail(r.err); return r.out;
+  let t0 = Date.now(); sung(song, src, draft); took.sung = sec(t0); t0 = Date.now();
+  const r = run(["bin/tt", src, out, `build/${song}/vox`, "--live", ...extra]); if (!r.ok) fail(r.err); took.render = sec(t0); return r.out;
 }
 const LIB = resolve(homedir(), "Music/Nightingale");
 // 24-bit AIFF with tags that DJ software reads
@@ -51,9 +61,9 @@ function aiff(src: string, out: string, song?: string, label?: string) {
   mkdirSync(dirname(out), { recursive: true }); const tmp = out.replace(/\.aiff$/, ".part.aiff"), r = run(["ffmpeg", "-v", "error", "-y", "-i", src, "-c:a", "pcm_s24be", ...tags, "-write_id3v2", "1", tmp]); if (!r.ok) fail(r.err); renameSync(tmp, out); return out;
 }
 const master = (s: string) => `${LIB}/${field(s, "title", s).replace(/[\/:]/g, "-")}.aiff`;
-async function render(song: string, note: string) {
+async function render(song: string, note: string, draft = false) {
   if (!existsSync(`songs/${song}.song`)) fail(`no song called '${song}'. Songs: ${names().join(", ")}`);
-  const line = build(song, `songs/${song}.song`, `build/${song}`); writeFileSync("build/current", song);
+  const line = build(song, `songs/${song}.song`, `build/${song}`, [], draft); writeFileSync("build/current", song);
   const dir = `build/${song}/versions`; mkdirSync(dir, { recursive: true }); const vs = versions(song), last = vs.at(-1); let n = last ? parseInt(last) : 0;
   if (!last || read(`${dir}/${last}`) !== read(`songs/${song}.song`)) { n++; copyFileSync(`songs/${song}.song`, `${dir}/${pad(n)}.song`); writeFileSync(`${dir}/${pad(n)}.txt`, note); }
   writeFileSync(`build/${song}/version`, String(n)); console.log(`v${n}  ${line}\n${aiff(`build/${song}/mix.wav`, master(song), song)}`); await send({ do: "load", song, version: n });
@@ -98,6 +108,7 @@ const C: Record<string, (...x: any[]) => any> = {
     copyFileSync(master(s), `${out}/${t}.aiff`); for (const f of ["midi", "sounds"]) if (existsSync(`${src}/${f}`)) cpSync(`${src}/${f}`, `${out}/${f}`, { recursive: true }); for (const f of [`${s}.song`, "settings.txt", "settings.json", "START HERE.txt"]) copyFileSync(`${src}/${f}`, `${out}/${f}`);
     for (const f of readdirSync(`${src}/stems`)) if (f.startsWith(`${t} - `)) { const r = run(["ffmpeg", "-v", "error", "-i", `${src}/stems/${f}`, "-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24", `${out}/stems/${f.replace(".aiff", ".flac")}`]); if (!r.ok) fail(r.err); }
     for (const k of new Set([...read(`songs/${s}.song`).matchAll(/\btake=(\S+)/g)].map(m => m[1]))) for (const d of ["takes", "people"]) for (const e of ["wav", "json"]) if (existsSync(`${d}/${k}.${e}`)) copyFileSync(`${d}/${k}.${e}`, `${out}/voices/${k}.${e}`);
+    for (const m of read(`songs/${s}.song`).matchAll(/^sing\s+(\w+)/gm)) if (existsSync(`build/${s}/vox/${m[1]}.wav`)) copyFileSync(`build/${s}/vox/${m[1]}.wav`, `${out}/voices/${m[1]}.wav`); // sung lines, as they play in this version
     if (a.length) writeFileSync(`${out}/NOTES.md`, `# ${t}, version ${n}\n\n${a.join(" ")}\n`); console.log(`${out}/`);
   },
   // ---- sounds ----
@@ -129,9 +140,13 @@ const C: Record<string, (...x: any[]) => any> = {
     const r = run([".venv/bin/python", "tools/people.py", ...a]); if (!r.ok) fail(r.err); console.log(r.out);
     if (what === "find") await send({ do: "pads", play: false, list: readdirSync("sounds/lab").filter(f => /^p\d+-/.test(f)).sort((p, q) => parseInt(p.slice(1)) - parseInt(q.slice(1))).map(f => ({ name: f.slice(1).split("-")[0], files: [`lab/${f}`] })) });
   },
-  async sing() { // fetch | who [SINGER] | SCORE
-    const [what, x] = a; if (!what) fail("sing fetch | who [SINGER] | scores/NAME.txt"); const w = what === "fetch" || what === "who", f = w ? "" : [what, `scores/${what}.txt`, `songs/${what}.txt`].find(p => p.endsWith(".txt") && existsSync(p)) ?? fail(`no score '${what}'`);
-    const r = run([".venv/bin/python", "tools/sing.py", ...(w ? [what, ...(x ? [x] : [])] : ["write", f])]); if (!r.ok) fail(r.err); console.log(r.out); if (!w) await C.hear(basename(f, ".txt"));
+  async sing() { // "WORDS" [--who "a deep man"] [--voice V] [--as SINGER] [--at SECTION | --bar N] [--name NAME] [--level -9] [--bars 2] [--feel chant|sung] [--seed N] [--once] [--quiet]
+    // words in, a sung line in the current song out: written to its tempo, key and swing, sung by the neural singer, put in front in the section asked for, rendered and played. The line stays in the song as text.
+    const s = current(); if (!a[0] || a[0].startsWith("--")) fail('sing "WORDS" [--who "a deep man"] [--as f1|f3|m1|m3] [--at SECTION | --bar N] [--name NAME] [--level -9] [--quiet]');
+    const t0 = Date.now(), quiet = a.includes("--quiet"), w = run([".venv/bin/python", "tools/steer.py", "line", `songs/${s}.song`, ...a.filter(x => x !== "--quiet")]); if (!w.ok) fail(w.err); console.log(w.out);
+    const bar = w.out.match(/^place\s+bar (\d+)/m)?.[1] ?? null, note = `sing: ${a[0]}`, hear = async () => { if (!quiet) await send({ do: "play", at: bar }); };
+    await render(s, note, true); await hear(); console.log(`heard after ${sec(t0)} s (singing ${took.sung} s, render ${took.render} s)`);
+    if (waiting) { const t1 = Date.now(); await render(s, note); await hear(); console.log(`re-recorded and heard after ${sec(t1)} s more (re-recording ${took.sung} s, render ${took.render} s)`); }
   },
   async audition() { // (open the page) | add GROUP FILE... [--line "text"] | about GROUP "Title" "what it is" [PLACE] | ratings | drop GROUP[/NAME] | shelve [GROUP[/NAME]...] | unshelve GROUP[/NAME]...
     const [what, ...r] = a, D = "auditions"; mkdirSync(D, { recursive: true }); const json = (f: string) => { try { return JSON.parse(read(f)); } catch { return {}; } };

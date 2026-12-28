@@ -1,15 +1,20 @@
 """Steering: makes a sung vocal follow a track, the way a producer places a voice. It works on score text, rendered takes and song files, so it serves every singer (own.py, neural.py).
-steer.py say "WORDS" [--who "a latina woman, soft and breathy"] [--song SONG [--bar N] | --bpm N --key "A minor"] [--bars 2] [--feel chant|sung] [--seed N] [--takes 3] [--once] [--rules] [--sing] [--out NAME]
-                                                            ask in words, get a line a singer can sing: rhythm on the grid, notes in the key, a voice cast from the description; --sing sings and checks it;
+steer.py say "WORDS" [--who "a deep man, warm"] [--engine neural|own] [--song SONG [--bar N] | --bpm N --key "A minor"] [--bars 2] [--feel chant|sung] [--seed N] [--takes 3] [--once] [--rules] [--sing] [--out NAME]
+                                                            ask in words, get a line a singer can sing: rhythm on the grid, notes in the key, a voice cast from the description; --sing sings and checks it. The singer is the neural one (DiffSinger voices, rated 4) unless --engine own;
                                                             what `study` learned is used by itself (and learned again when the labels have grown); --rules writes by rule alone
-steer.py cast "a low husky man"                             only the casting: which singer and settings, what is honoured, approximated or not possible yet
+steer.py line SONG.song "WORDS" [--who "a deep man"] [--voice tiger] [--as f1] [--at SECTION | --bar N] [--name NAME] [--level -9] [--bars 2] [--feel chant|sung] [--seed N] [--once]
+                                                            the same line written INTO a song, as `./nightingale sing` does: a `sing NAME voice=V [as=SINGER] | @BEAT word:NOTE:BEATS ...` statement,
+                                                            a vox track in front and a pattern in the section; the same name again replaces the line and keeps its place. Nothing is sung here
+steer.py lines SONG.song OUTDIR [--draft]                   what a render runs first: sings every `sing` statement that changed (all in one call of the neural singer, once, tight=0) into
+                                                            OUTDIR/NAME.wav and re-records the ones with as=SINGER in that real singer's voice; prints the seconds of each step
+steer.py cast "a low husky man"                             only the casting for the own model: which singer and settings, what is honoured, approximated or not possible yet
 steer.py study [LABELS]                                     learn how the listener's records place syllables and move between notes (counts only, never a line or a word of a record), from
                                                             TEMPORARY/steer/labels/library.jsonl; says how many clips each count rests on; safe to run again as the file grows
 steer.py fit SCORE SONG [--out NEW] [--half] [--straight] [--snap] [--range A3-E5]      a copy of the score on the song's tempo, key, swing and groove
 steer.py fit SCORE --bpm N --key "X minor" [--swing N]                                   the same without a song
 steer.py from AUDIO [--dry]                                 any track (wav, aiff, mp3): tempo, every beat and bar line, key, loud and quiet parts; writes the numbers and a score to start from
 steer.py check SCORE [SET] [SOUND] [--song SONG] [--tol 20] [--fast] [--each]           a sung take against its score: where every vowel opens against the beat (ms), every note (cents), the words heard
-steer.py lock SCORE [--engine own|neural] [--tol 10] [--feel late=12|early=8|human=15|learned] [--sound A,B] [--voice V] [--rounds 5]
+steer.py lock SCORE [--engine neural|own] [--tol 10] [--feel late=12|early=8|human=15|learned] [--sound A,B] [--voice V] [--rounds 5]
                                                             sing, measure, move each syllable's start (its end stays), sing again, until the vowels open on the beat; writes SCORE_lock
 steer.py harmony SCORE SOUND third|fifth|octave|low [--song SONG] [--bar N]             a second voice that follows the key, and the song's chords when a song is given
 steer.py double SCORE SOUND [--wide]                        the same line sung again a few ms and cents apart, to the side (--wide: one each side)
@@ -536,13 +541,13 @@ def room(least=30, wait=600):
         print(f"  (waiting: only {m[1]}% of memory is free)", flush=True); time.sleep(20)
 
 
-def sing(engine, path, voice=None):
+def sing(engine, path, voice=None, more=()):
     """Have a singer sing a score into sounds/SET/, where SET is the score's file name. One at a time, two threads, low priority."""
     import subprocess
     st = setname(path); own = f"{ROOT}/models/own/.venv/bin/python"
-    if engine == "own": c = [own if os.path.exists(own) else sys.executable, "tools/own.py", "write", path, "--out", st, *(["--voice", voice] if voice else [])]
-    elif engine == "neural": c = [f"{ROOT}/.venv/bin/python", "-c", BOOT, "tools/neural.py", "write", path, "tight=0", *(["--voice", voice] if voice else [])]  # tight=0: sung once, as the model timed it; the locking is done here
-    else: raise ValueError("singers: own (the studio's model), neural (DiffSinger voices)")
+    if engine == "own": c = [own if os.path.exists(own) else sys.executable, "tools/own.py", "write", path, "--out", st, *(["--voice", voice] if voice else []), *more]
+    elif engine == "neural": c = [f"{ROOT}/.venv/bin/python", "-c", BOOT, "tools/neural.py", "write", path, "tight=0", *(["--voice", voice] if voice else []), *more]  # tight=0: sung once, as the model timed it; the locking is done here
+    else: raise ValueError("singers: neural (DiffSinger voices, the default), own (the studio's model)")
     room(); r = subprocess.run(["nice", "-n", "10", *c], cwd=ROOT, capture_output=True, text=True, env=dict(os.environ, HF_HUB_OFFLINE="1"))
     if r.returncode: raise ValueError(f"{engine} could not sing {rel(path)}: {((r.stderr or r.stdout).strip().splitlines() or ['no message'])[-1]}")
     return r.stdout
@@ -1346,23 +1351,23 @@ def cast(who, info=None):
     return dict(singer=singer, sex=c["sex"], asked=sex, reg=reg, notes=notes_, range=c["range"], hz=c.get("hz"), what=S[singer].get("what") or (f"a {c['sex']}: a studio singer recorded on vowels and scales" if singer.startswith("VS-") else f"a real {c['sex']}"), voice=text, ok=ok, near=near, no=no, step=info["step"])
 
 
-def say(text, who="", song_path=None, bar=None, bpm=None, key=None, bars=2, feel=None, seed=1, takes=1, do_sing=False, out=None, once=False, rules=False):
+def say(text, who="", song_path=None, bar=None, bpm=None, key=None, bars=2, feel=None, seed=1, takes=1, do_sing=False, out=None, once=False, rules=False, engine="neural", voice=None):
     """Words in, a line a singer can sing out: a score in the studio's format with a rhythm on the grid, notes in the key, a voice cast from a description, the line answered by a varied
-    repeat. With do_sing the own model sings it and it is checked. Returns the numbers."""
+    repeat. engine: neural (the DiffSinger voices the listener rated 4; the default) or own (the studio's model). With do_sing that singer sings it and it is checked. Returns the numbers."""
     import numpy as np
-    G = song(song_path) if song_path else None; bpm = float(G["bpm"] if G else bpm or 128); key = G["key"] if G else key or "A minor"; who_ = cast(who); C = chords(G) if G else None; b0 = home(G, bar)[0] if G else 1
-    R = lines(text, bpm, key, bars, feel, seed, tuple(who_["range"]), who_["notes"], C, (b0 - 1) * 16, once=once, usual=69 + 12 * math.log2(who_["hz"] / 440) if who_["hz"] else None, rules=rules, around=who_["reg"] > 0 and not who_["notes"]); syl, cands, L = R["syl"], R["cands"][:max(1, int(takes))], 16 * R["bars"]
+    G = song(song_path) if song_path else None; bpm = float(G["bpm"] if G else bpm or 128); key = G["key"] if G else key or "A minor"; who_ = cast(who) if engine == "own" else ncast(who, voice); C = chords(G) if G else None; b0 = home(G, bar)[0] if G else 1
+    R = lines(text, bpm, key, bars, feel, seed, tuple(who_["range"]), who_["notes"], C, (b0 - 1) * 16, once=once, usual=69 + 12 * math.log2(who_["hz"] / 440) if who_["hz"] else None, rules=rules, around=who_.get("around", who_["reg"] > 0 and not who_["notes"])); syl, cands, L = R["syl"], R["cands"][:max(1, int(takes))], 16 * R["bars"]
     name = re.sub(r"[^a-z0-9]+", "_", " ".join(re.findall(r"[A-Za-z']+", text)[:4]).lower()).strip("_")[:28] or "line"; out = out or f"{ROOT}/songs/{name}.txt"; out = out if out.endswith(".txt") else f"{ROOT}/songs/{out}.txt"; st = setname(out)
     print(f"\"{text}\": {len(syl)} syllables as a {R['feel'] if R['feel'] == 'chant' else 'sung line'} over {R['bars']} bar{'s' * (R['bars'] != 1)} at {num(bpm)} BPM in {key}" + ("" if once else f", answered by a varied repeat ({2 * R['bars']} bars in all)") + (f"; made for bar {b0} of {rel(song_path)}" if G else ""))
     print(f"voice   {who_['what']} ({who_['singer']}), who sings {note(round(who_['range'][0]))} to {note(round(who_['range'][1]))}; the line sits around {note(R['home'])}, {R['homeis']}")
     for head, rows in (("honoured", who_["ok"]), ("approximated", who_["near"])):
         for r in rows: print(f"  {head:<13}{r}")
     for r in who_["no"]: print(f"! cannot yet    {r}")
-    if not who: print("  no description was given: the first English woman the model has learned sings")
+    if not who: print("  no description was given: " + ("the first English woman the model has learned sings" if engine == "own" else f"{who_['singer']} sings"))
     print(f"ranked  by a score out of 100: stress on strong or pushed places, every syllable long enough for its sounds, shape (held end, breath, start on the bar), tune" + (f". Half of stress is where the singers on the listener's records start stressed and weak syllables, and tunes are rated on their scale steps and moves too ({R['table']['read']} clips studied {R['table']['made']})" if R["learned"] else "; rules only" + (" (asked)" if rules else ", the listener's records are not studied yet")))
-    head = [f"written by tools/steer.py say for the words: {text}", f"voice asked for: {who or 'none'}. Sung by {who_['singer']} of the own model. Rhythm and notes were written by rule" + (" and the listener's records" if R["learned"] else "") + f", {R['feel']}, seed {seed}",
+    head = [f"written by tools/steer.py say for the words: {text}", f"voice asked for: {who or 'none'}. Sung by {who_['singer']} of {'the own model' if engine == 'own' else 'the neural singer (tools/neural.py)'}. Rhythm and notes were written by rule" + (" and the listener's records" if R["learned"] else "") + f", {R['feel']}, seed {seed}",
             "beat 4 is the first beat of the line, so the file starts one bar before it: place it one bar early"]
-    body = [f"bpm {num(bpm)}", f"key {key}", f"voice who {who_['voice']}"]; short = []
+    body = [f"bpm {num(bpm)}", f"key {key}", f"voice who {who_['voice']}" if engine == "own" else f"# neural who = {who_['voice']}"]; short = []
     for k, c in enumerate(cands):
         nm = "line" if k == 0 else f"line{k + 1}"; o = c["steps"]; ln = [(o[i + 1] - o[i]) * 15 / bpm for i in range(len(syl))]; ns = c["notes"] + (c["answer"] or [])
         print(f"{k + 1}. {nm}: {c['score']} of 100 ({', '.join(f'{a} {b}' for a, b in c['parts'].items())})\n   rhythm  {drawn(syl, o)}   (the last one held {num((o[-1] - o[-2]) / 4)} beat{'s' * (o[-1] - o[-2] != 4)})\n   tune    {c['shape']}: {SHAPES[c['shape']]}\n   notes   {' '.join(note(m) for m in c['notes'])}" + ("" if once else f"\n   answer  {' '.join(note(m) for m in c['answer'])}") + f"\n   range   {note(min(ns))} to {note(max(ns))}, {max(ns) - min(ns)} semitones")
@@ -1377,8 +1382,8 @@ def say(text, who="", song_path=None, bar=None, bpm=None, key=None, bars=2, feel
     for s in short: print(f"! tight: {s}; the singer will hurry it")
     tb = habits(fresh=False); res = dict(path=out, set=st, cast=who_, cands=cands, feel=R["feel"], syl=syl, near=[near_records(syl, c["steps"], tb) for c in cands] if tb else None)
     if not do_sing:
-        print(f"next    steer.py say ... --sing, or: python tools/own.py write {rel(out)} --out {st}; steer.py lock {rel(out)}" + (f"; steer.py place {rel(out)[:-4]}_lock.txt {rel(song_path)} --bar {max(1, b0 - 1)} --write NAME --short" if G else "")); return res
-    sing("own", out); import soundfile as sf, warnings
+        print(f"next    steer.py say ... --sing, or: python tools/{'own.py write ' + rel(out) + ' --out ' + st if engine == 'own' else 'neural.py write ' + rel(out)}; steer.py lock {rel(out)}{' --engine own' if engine == 'own' else ''}" + (f"; steer.py place {rel(out)[:-4]}_lock.txt {rel(song_path)} --bar {max(1, b0 - 1)} --write NAME --short" if G else "")); return res
+    sing(engine, out); import soundfile as sf, warnings
     warnings.filterwarnings("ignore"); import pyworld
     from scipy.signal import resample_poly
     bad = check(out, st, None, song_path); res["takes"] = {}
@@ -1496,8 +1501,215 @@ def study(path=None, quiet=False):
     return T
 
 
+# ---------------------------------------------------------------- a sung line inside a song
+# A song holds a sung line as one statement:  sing NAME voice=VOICE [as=SINGER] [controls] | @BEAT word:NOTE:BEATS ... @BEAT ...
+# NAME is played like a recording, by a vox track through a pattern. Beat 0 is the step where the pattern puts NAME; beats are plain musical beats, and the song's swing and groove are
+# applied when the line is sung. Before a render, `sung` makes build/SONG/vox/NAME.wav for each statement and sings again only what changed.
+SUNGV = "1"  # raise it when the same statement would come out sounding different, and raise SUNG in the `nightingale` command file with it: that file decides, without starting Python, whether a render has anything to sing
+BARLEAD = 4  # beats of the sung file before beat 0: room for the breath and the consonants that open the line (the renderer plays them early)
+NVOICES = dict(azure=("woman", 50, 83, 64), leona=("woman", 54, 71, 62), tiger=("man", 46, 65, 52), canary=("man", 45, 65, 52))  # sex, lowest and highest comfortable note (`neural.py range`), the note a line sits best around
+NCTL = "gender breath tension energy voicing speed expr tune vib air life rate push tight key keep steps depth pitch".split()  # the neural singer's controls a line may set; tools/neural.py says what each does
+NTONE = [("soft gentle quiet tender sweet", dict(energy=-2, tension=-.3), ""), ("breathy airy whispery whispered whisper sultry sexy intimate", dict(breath=5, tension=-.4, energy=-2), ""),
+         ("belting belt belted powerful strong loud big shouting", dict(tension=.5, energy=3), ""), ("husky raspy smoky gravelly hoarse", dict(breath=3, tension=-.3), "more air and a softer press: this singer has no rasp of its own"),
+         ("bright sharp young girlish boyish", dict(gender=-.3), "a smaller, brighter throat"), ("warm dark mellow smooth", dict(gender=.3), "a larger, darker throat"),
+         ("vibrato operatic", dict(vib=1.5), ""), ("straight deadpan flat", dict(vib=.3, life=.5), ""), ("lively energetic excited hype", dict(energy=1.5, life=1.3), ""), ("calm lazy relaxed chill", dict(energy=-1, life=.7), "")]
+REVOICE = dict(f1="a woman", f3="a woman", m1="a man", m3="a man")  # real singers a line can be re-recorded as (as=NAME): trained singers of VocalSet, from the sung clip in singers/NAME.wav. The person rated the re-recording 5 with f1 and m1, 4 with f3 and m3
+RV = ["seed-big", 30, .7, 0]  # the re-recording exactly as rated: Seed-VC through its own sound stage, 30 steps, guidance 0.7, seed 0 (tools/skin.py)
+
+
+def ncast(who, voice=None):
+    """A description in words -> one of the neural singer's voices (tools/neural.py), its controls, and what was honoured, approximated or left out: the shape cast() gives for the own
+    model. voice: a voice named outright (tiger, azure/02BELT); the description then only colours it."""
+    import glob, json
+    W = re.findall(r"[a-z]+", (who or "").lower()); used = set(); ok = []; near = []; no = []
+    def has(vocab):
+        hit = [w for w in W if w in vocab]; used.update(hit); return hit
+    have = [v for v in NVOICES if os.path.isdir(f"{ROOT}/models/svs/voices/{v}")]
+    if not have: raise ValueError("the neural singer has no voice installed (models/svs/voices)")
+    sex = next((k for k in ("woman", "man") if has(SEXW[k])), None); reg = -1 if has(REGW["low"]) else 1 if has(REGW["high"]) else 0
+    spec = voice or next((w for w in W if w in have), None); nm = (spec or "").partition("/")[0]; used.add(nm)
+    if nm and nm not in have: raise ValueError(f"no neural voice '{nm}'. Voices: {', '.join(have)}")
+    if not nm: nm = next((v for v in have if NVOICES[v][0] == (sex or "woman")), have[0])
+    vs, lo, hi, usual = NVOICES[nm]
+    for f in glob.glob(f"{ROOT}/models/svs/voices/{nm}/**/range.json", recursive=True)[:1]:
+        d = json.load(open(f)); lo, hi = d.get("low", lo), d.get("high", hi)
+    if sex == vs: ok.append(f"{sex}: {nm}, a voice recorded by a {vs}")
+    elif sex: no.append(f"{sex}: {nm} was recorded by a {vs}" + ("" if spec else f", and no {sex}'s voice is installed"))
+    V = {}; wide = nm == "azure"  # the one voice with controls for air, press and loudness; the others take a little throat size and nothing else
+    if reg < 0: V["gender"] = .15
+    for vocab, add, how in NTONE:
+        hit = has(vocab.split())
+        if not hit: continue
+        use = {k: v for k, v in add.items() if wide or k in ("gender", "vib", "life")}; lost = [k for k in add if k not in use]
+        for k, v in use.items(): V[k] = v if k in ("vib", "life") else round(V.get(k, 0) + v, 2)
+        if "gender" in V: V["gender"] = max(-1., min(1., V["gender"])) if wide else max(-.15, min(.15, V["gender"]))
+        said = f"{', '.join(hit)}: " + (how + " (" if how else "") + " ".join(f"{k}={num(V[k])}" for k in use) + (")" if how else "")
+        if not use: no.append(f"{', '.join(hit)}: {nm} has no control for that ({', '.join(lost)}); azure has")
+        elif lost or how: near.append(said + (f"; {nm} has no control for {', '.join(lost)}" if lost else ""))
+        else: ok.append(said)
+    if reg: ok.append(f"{', '.join(w for w in W if w in REGW['low'] + REGW['high'])}: the notes are written {'low' if reg < 0 else 'high'} in this voice's range" + (", and the throat is a little larger (gender)" if reg < 0 else ""))
+    left = [w for w in W if w not in used and w not in FILL]
+    if left: no.append(f"not understood, so not used: {', '.join(left)}")
+    return dict(singer=nm, spec=spec or nm, sex=vs, asked=sex, reg=reg, notes=reg, around=not reg, range=(float(lo), float(hi)), hz=440 * 2 ** ((usual - 69) / 12), what=f"the neural singer's voice {nm}, recorded by a {vs}",
+                voice=f"{spec or nm} " + " ".join(f"{k}={num(v)}" for k, v in dict(dict(gender=0, breath=0, tension=0), **V).items()), ctl=V, ok=ok, near=near, no=no, step=0)
+
+
+def sunglines(song_path):
+    """Every `sing` statement of a song, in order: name, voice, the real singer it is re-recorded as, seed, controls, and its phrases as text and as syllables."""
+    out = []
+    for no, raw in enumerate(open(song_path), 1):
+        l = re.sub(r"(^|\s)#.*", "", raw).strip()
+        if l.split()[:1] != ["sing"]: continue
+        head, bar_, body = l[4:].partition("|"); w = head.split()
+        try:
+            if not bar_ or not w: raise ValueError("write it as: sing NAME voice=VOICE | @0 word:NOTE:BEATS ...")
+            if not re.fullmatch(r"[A-Za-z]\w{0,23}", w[0]): raise ValueError(f"bad name '{w[0]}': a letter, then letters, numbers or _ (24 at most)")
+            if any(a.count("=") != 1 for a in w[1:]): raise ValueError("settings are written key=value, before the |")
+            o = dict(a.split("=") for a in w[1:]); voice = o.pop("voice", ""); as_ = o.pop("as", None); seed = int(o.pop("seed", 1))
+            if voice.partition("/")[0] not in NVOICES and not os.path.isdir(f"{ROOT}/models/svs/voices/{voice.partition('/')[0] or '-'}"): raise ValueError(f"voice= is one of the neural singer's voices: {', '.join(NVOICES)}")
+            if set(o) - set(NCTL): raise ValueError(f"unknown setting {', '.join(sorted(set(o) - set(NCTL)))}. A sung line has: voice, as, seed, {', '.join(NCTL)}")
+            for k, v in o.items(): k == "pitch" or float(v)
+            if as_ and not os.path.exists(f"{ROOT}/singers/{as_}.wav"): raise ValueError(f"as={as_}: no such singer. A line can be re-recorded as {', '.join(REVOICE)}")
+            cut = body.split("@"); ph = [("@" + p).split() for p in cut[1:]]
+            if cut[0].strip() or not ph: raise ValueError("after the | every phrase starts with @BEAT, as in @0.5 my:E3:0.5")
+            syl = [Score.read(float(p[0][1:]), p[1:]) for p in ph]
+        except (ValueError, IndexError) as e: raise ValueError(f"{rel(song_path)} line {no}: {e}")
+        if w[0] in {x["name"] for x in out}: raise ValueError(f"{rel(song_path)} line {no}: there are two sung lines called '{w[0]}'")
+        out.append(dict(name=w[0], voice=voice, as_=as_, seed=seed, ctl=o, phrases=[" ".join(p) for p in ph], syl=syl, no=no))
+    return out
+
+
+def sung(song_path, outdir, draft=False):
+    """Before a render: OUTDIR/NAME.wav for every `sing` statement of the song. A line whose words, notes, settings, tempo, swing or groove changed since it was last sung is sung again
+    (all such lines in one call of the neural singer); the others are left as they are. as=SINGER re-records the sung take in a real singer's voice; that result is kept under
+    build/revoiced/ by the sung sound, the singer and the settings, so it is never made twice. draft: a line still waiting for its re-recording plays as sung, and a line `draft NAME`
+    is printed, so the person hears something at once. Prints the seconds each step took."""
+    import hashlib, json, shutil, subprocess, time
+    L = sunglines(song_path)
+    if not L: return []
+    import numpy as np, soundfile as sf
+    G = song(song_path); os.makedirs(outdir, exist_ok=True); bpm, sw, gr = G["bpm"], G["swing"], G["groove"]; b = 60 / bpm; pending = []
+    warp = lambda x: (steptime(4 * x, bpm, sw, gr) - steptime(0, bpm, sw, gr)) / b
+    sha = lambda *a: hashlib.sha1(json.dumps(a).encode()).hexdigest(); was = lambda f: open(f).read() if os.path.exists(f) else ""
+    text = [" ".join(re.sub(r"(^|\s)#.*", "", l).split()) for l in open(song_path)]; last_ = lambda k: next((l for l in reversed(text) if l.startswith(k + " ")), "")
+    made = lambda no: "\n".join([SUNGV, text[no - 1], last_("bpm"), last_("swing"), last_("groove")])  # what NAME.txt holds beside a finished NAME.wav: the statement and the song's tempo, swing and groove, as text the command file can compare
+    for ln in L: ln["stamp"] = sha(SUNGV, ln["voice"], sorted(ln["ctl"].items()), ln["seed"], ln["phrases"], bpm, sw, gr)
+    stale = [ln for ln in L if not os.path.exists(f"{outdir}/{ln['name']}.sung.wav") or was(f"{outdir}/{ln['name']}.sung.txt") != ln["stamp"]]
+    if stale:
+        st = "sung_" + re.sub(r"[^A-Za-z0-9]+", "_", setname(song_path)); sc = f"{outdir}/{st}.txt"
+        rows = [f"# made by tools/steer.py from {rel(song_path)}: the sung lines that changed, as the singer reads them (one bar of lead, the song's swing and groove). Edit the song, not this file", f"bpm {num(bpm)}", f"key {G['key']}"]
+        for ln in stale:
+            if (BARLEAD + warp(min(s[0]["edges"][0] for s in ln["syl"]))) * b < .7: raise ValueError(f"{rel(song_path)} line {ln['no']}: '{ln['name']}' starts too long before its bar for the singer to breathe in: start it later, or put it a bar earlier and add 4 to its beats")
+            c = dict(dict(tight=0), **ln["ctl"]); rows += [f"# neural b_{ln['name']} = {ln['voice']} gender=0 breath=0 tension=0", f"sound {ln['name']}", f"take body=b_{ln['name']} seed={ln['seed']}"]
+            for s in ln["syl"]:
+                s = copy.deepcopy(s)
+                for y in s: y["edges"] = [BARLEAD + warp(e) for e in y["edges"]]
+                rows.append(Score.text(dict(syl=s, note="")) + "  # " + " ".join(f"{k}={v}" for k, v in c.items()))
+        open(sc, "w").write("\n".join(rows) + "\n"); t0 = time.time(); said = sing("neural", sc)
+        for ln in stale:
+            x, sr = sf.read(f"{ROOT}/sounds/{st}/{ln['name']}-v1-1.wav", dtype="float32"); x = x.mean(1) if x.ndim > 1 else x
+            sf.write(f"{outdir}/{ln['name']}.sung.wav", x, sr, subtype="PCM_24"); open(f"{outdir}/{ln['name']}.sung.txt", "w").write(ln["stamp"])
+        shutil.rmtree(f"{ROOT}/sounds/{st}", ignore_errors=True)
+        for l in said.splitlines():
+            m = re.match(rf"{st}/(\w+): .*?([\d.]+) s to sing ([\d.]+) s; (.*)", l)
+            if m: print(f"sung    {m[1]}: {m[3]} s of singing in {m[2]} s; {m[4]}")
+            elif l.startswith("!"): print(l.replace(f"{st}/", ""))
+        print(f"sung    {len(stale)} line{'s' * (len(stale) != 1)} ({', '.join(ln['name'] for ln in stale)}) in {time.time() - t0:.1f} s, singer loaded once; {len(L) - len(stale)} played from what was already sung")
+    for ln in L:
+        nm = ln["name"]; wav = f"{outdir}/{nm}.wav"; src = f"{outdir}/{nm}.sung.wav"; tag = made(ln["no"])
+        if os.path.exists(wav) and was(f"{outdir}/{nm}.txt") == tag: continue
+        if ln["as_"]:
+            ref = f"{ROOT}/singers/{ln['as_']}.wav"; key = sha(hashlib.sha1(open(src, "rb").read()).hexdigest(), ln["as_"], os.path.getsize(ref), RV); keep = f"{ROOT}/build/revoiced/{key}.wav"
+            if ln["as_"] not in REVOICE: print(f"! {nm}: the person has not rated a line re-recorded as {ln['as_']} yet: put it on the auditions page before it goes in a track")
+            if not os.path.exists(keep) and draft: pending.append(nm); print(f"draft   {nm}: plays as sung for now; the re-recording as {ln['as_']} takes about {max(20, 3.5 * sf.info(src).duration):.0f} s more")
+            elif not os.path.exists(keep):
+                os.makedirs(os.path.dirname(keep), exist_ok=True); t0 = time.time(); room(35); py = f"{ROOT}/models/skin/.venv/bin/python"; tmp = keep[:-4] + ".part.wav"
+                r = subprocess.run(["nice", "-n", "10", py if os.path.exists(py) else sys.executable, "tools/skin.py", "render", src, tmp, "--voice", ref, "--method", RV[0], "--steps", str(RV[1]), "--cfg", str(RV[2]), "--seed", str(RV[3])], cwd=ROOT, capture_output=True, text=True, env=dict(os.environ, HF_HUB_OFFLINE="1", OMP_NUM_THREADS="4"))
+                if r.returncode or not os.path.exists(tmp): raise ValueError(f"'{nm}' could not be re-recorded as {ln['as_']}: {((r.stderr or r.stdout).strip().splitlines() or ['no message'])[-1]}")
+                os.replace(tmp, keep); print(f"voiced  {nm} as {ln['as_']} ({REVOICE.get(ln['as_'], 'a real singer')}, from a sung clip): {sf.info(src).duration:.1f} s of singing in {time.time() - t0:.1f} s; kept, so this line is not re-recorded again until it changes")
+            else: print(f"voiced  {nm} as {ln['as_']}: taken from what was kept (0 s)")
+            if os.path.exists(keep): src = keep
+        x, sr = sf.read(src, dtype="float32"); x = x.mean(1) if x.ndim > 1 else x; n0 = len(sf.read(f"{outdir}/{nm}.sung.wav")[0]); x = np.pad(x, (0, max(0, n0 - len(x))))[:n0]
+        sf.write(wav, x, sr, subtype="PCM_16"); open(f"{outdir}/{nm}.lead", "w").write(str(int(round(BARLEAD * b * sr)))); open(f"{outdir}/{nm}.txt", "w").write("draft" if nm in pending else tag)
+    return pending
+
+
+def placed(G, name):
+    """Where a sung line plays: [(which section line, section name, its first bar, pattern, bars into the section)] for every pattern on the line's track that a section uses."""
+    out = []
+    for sn, first, bars, k in spans(G):
+        for u in G["sections"][k]["uses"]:
+            pn = u.split("[")[0]; p = G["patterns"].get(pn)
+            if not p or p["track"] != name: continue
+            off = 0
+            for t in p["steps"]:
+                if t.split("%")[0].split("/")[0] == name: break
+                off += int(t.split("*")[1]) if t.startswith(".*") else 0 if t == "|" else 1
+            out.append((k, sn, first, pn, off // 16))
+    return out
+
+
+def line(song_path, text, who="", as_=None, at=None, bar=None, name=None, level=None, voice=None, bars=2, feel=None, seed=1, once=False, rules=False):
+    """Words in, a sung line in the song out: the words get a rhythm on the grid and notes in the song's key (as `say` writes them), one of the neural singer's voices is cast from the
+    description, and the song gets the `sing` statement, a vox track in front and a pattern in the section asked for (--at SECTION, --bar N, or the first drop). The same name again
+    replaces the line and keeps its place, its voice and its track unless they are given anew. Nothing is sung here: the render does that."""
+    import time
+    t0 = time.time(); G = song(song_path); have = {l["name"]: l for l in sunglines(song_path)}
+    name = name or re.sub(r"[^a-z0-9]+", "_", " ".join(re.findall(r"[A-Za-z']+", text)[:3]).lower()).strip("_")[:20] or "line"
+    if not re.fullmatch(r"[A-Za-z]\w{0,23}", name): raise ValueError(f"bad name '{name}': a letter, then letters, numbers or _ (24 at most)")
+    old = have.get(name); was = placed(G, name) if old else []
+    if name in G["tracks"] and not (old and G["tracks"][name]["kind"] == "vox"): raise ValueError(f"the song already has a track called '{name}': give the line another name with --name")
+    S = spans(G)
+    if at:
+        hit = [x for x in S if x[0] == at]
+        if not hit: raise ValueError(f"no section '{at}'. Sections: {', '.join(x[0] for x in S)}")
+        b0 = hit[0][1]
+    elif bar: b0 = home(G, bar)[0]
+    elif was: b0 = was[0][2] + was[0][4]
+    else: b0 = home(G)[0]
+    if old and not who and not voice: who_ = ncast("", old["voice"]); ctl = dict(old["ctl"])
+    else: who_ = ncast(who, voice); ctl = {k: num(v) for k, v in who_["ctl"].items()}
+    as_ = None if as_ in ("off", "none", "no") else as_ or (old["as_"] if old else None)
+    if as_ and not os.path.exists(f"{ROOT}/singers/{as_}.wav"): raise ValueError(f"no singer '{as_}'. A line can be re-recorded as {', '.join(f'{k} ({v})' for k, v in REVOICE.items())}")
+    R = lines(text, G["bpm"], G["key"], bars, feel, seed, who_["range"], who_["notes"], chords(G), (b0 - 1) * 16, once=once, usual=69 + 12 * math.log2(who_["hz"] / 440), rules=rules, around=who_["around"])
+    c = R["cands"][0]; syl = R["syl"]; nb = R["bars"]; ph = [phrase(syl, c["steps"], c["notes"], 0, R["feel"])] + ([] if once else [phrase(syl, c["steps"], c["answer"], 4 * nb, R["feel"])]); need = nb * (1 if once else 2)
+    stmt = f"sing {name} voice={who_['spec']}" + (f" as={as_}" if as_ else "") + "".join(f" {k}={v}" for k, v in ctl.items()) + (f" seed={int(seed)}" if int(seed) != 1 else "") + " | " + " ".join(ph)
+    T = open(song_path).read().rstrip("\n").split("\n"); body = lambda l: re.sub(r"(^|\s)#.*", "", l); find_ = lambda w, n=None: [i for i, l in enumerate(T) if body(l).split()[:1] == [w] and (n is None or body(l).split()[1:2] == [n])]
+    if old: T[find_("sing", name)[0]] = stmt
+    if name in G["tracks"]:
+        if level is not None: i = find_("track", name)[0]; T[i] = re.sub(r"\s+(level|gain)=\S+", "", T[i]) + f" level={num(float(level))}"
+    else:
+        i = (find_("sing", name) or [max(find_("track"))])[0]; new = ([] if old else [stmt]) + [f"track {name} vox lead=1 level={num(float(level if level is not None else -9))}"]
+        if not old and not have: new.insert(0, "# ---- sung lines: change a word, a note (word:NOTE:BEATS), a start (@BEAT) or a setting and render; only a line that changed is sung again ----")
+        T[i + 1:i + 1] = new
+    if not was or at or bar:
+        for k, sn, first, pn, off in was:  # it moves: the old place goes
+            T = [l for l in T if body(l).split()[:2] != ["pattern", pn]]; si = find_("section")
+            T[si[k]] = re.sub(rf"\s{re.escape(pn)}(\[[^\]\s]*\])?(?=\s|$)", "", T[si[k]])
+        sn, first, sb, k = next(x for x in S if x[1] <= b0 < x[1] + x[2]); off = b0 - first
+        if sb > 64: raise ValueError(f"section {sn} is {sb} bars: a pattern can be 64 bars at most. Put the line in a shorter section")
+        names_ = set(song_names(T)); pn = next(n for n in [f"{name}_{sn}"[:31], *[f"{name}_{sn}"[:28] + str(i) for i in range(2, 99)]] if n not in names_)
+        steps = ([f".*{off * 16}"] if off else []) + [name] + ([f".*{sb * 16 - off * 16 - 1}"] if sb * 16 - off * 16 - 1 else [])
+        pi = max(find_("pattern") or find_("track")); T[pi + 1:pi + 1] = [f"pattern {pn} {name} {' '.join(steps)}"]; si = find_("section"); m = re.search(r"(^|\s)#.*", T[si[k]]); cut = m.start() if m else len(T[si[k]])
+        T[si[k]] = T[si[k]][:cut].rstrip() + f" {pn}" + T[si[k]][cut:]
+        where = f"bar {b0}, " + (f"the first bar of {sn}" if not off else f"bar {off + 1} of {sn}") + f" ({sb} bars)" + (f"; the line lasts {need} bars and rings {off + need - sb} into the next section" if off + need > sb else "")
+    else: where = f"bar {b0}, where it was"
+    open(song_path, "w").write("\n".join(T) + "\n")
+    print(f"\"{text}\": {len(syl)} syllables as a {R['feel'] if R['feel'] == 'chant' else 'sung line'} over {nb} bar{'s' * (nb != 1)} at {num(G['bpm'])} BPM in {G['key']}" + ("" if once else f", answered by a varied repeat ({2 * nb} bars in all)") + f"; rhythm and notes scored {c['score']} of 100")
+    print(f"voice   {who_['what']}; the line sits around {note(R['home'])}, {R['homeis']}" + (f"; re-recorded as {as_} ({REVOICE.get(as_, 'a real singer nobody has rated yet')})" if as_ else ""))
+    for head, rows in (("honoured", who_["ok"]), ("approximated", who_["near"])):
+        for r in rows: print(f"  {head:<13}{r}")
+    for r in who_["no"]: print(f"! cannot       {r}")
+    print(f"place   {where}; track {name}" + (f" at level {num(float(level))}" if level is not None else "") + f"\nwrote   {rel(song_path)} in {time.time() - t0:.1f} s:\n  {stmt}"); return dict(name=name, bar=b0, text=stmt)
+
+
+def song_names(T):
+    """Every pattern name in a song's lines."""
+    return [l.split()[1] for l in T if re.sub(r"(^|\s)#.*", "", l).split()[:1] == ["pattern"] and len(l.split()) > 1]
+
+
 # ---------------------------------------------------------------- command line
-VALUED = ("--out", "--bpm", "--key", "--swing", "--range", "--song", "--tol", "--engine", "--feel", "--sound", "--bar", "--voice", "--write", "--seed", "--level", "--rounds", "--hold", "--back", "--oct", "--lines", "--takes", "--who", "--bars")
+VALUED = ("--out", "--bpm", "--key", "--swing", "--range", "--song", "--tol", "--engine", "--feel", "--sound", "--bar", "--voice", "--write", "--seed", "--level", "--rounds", "--hold", "--back", "--oct", "--lines", "--takes", "--who", "--bars", "--as", "--at", "--name")
 
 
 def args(a):
@@ -1527,7 +1739,7 @@ def main(a):
     elif c == "check" and pos:
         bad = check(find(pos[0]), pos[1] if len(pos) > 1 else None, pos[2] if len(pos) > 2 else None, find(o["song"], ("songs", "starters")) if o.get("song") else None, float(o.get("tol", 20)), words=not o.get("fast"), each=bool(o.get("each")))
         print("nothing to fix" if not bad else f"{bad} thing{'s' * (bad != 1)} to fix")
-    elif c == "lock" and pos: lock(find(pos[0]), o.get("engine", "own"), float(o.get("tol", 10)), o.get("feel", "") if o.get("feel") is not True else "", o.get("sound"), o.get("out"), int(o.get("rounds", 5)), o.get("voice"), int(o.get("seed", 1)))
+    elif c == "lock" and pos: lock(find(pos[0]), o.get("engine", "neural"), float(o.get("tol", 10)), o.get("feel", "") if o.get("feel") is not True else "", o.get("sound"), o.get("out"), int(o.get("rounds", 5)), o.get("voice"), int(o.get("seed", 1)))
     elif c == "harmony" and len(pos) >= 3: harmony(find(pos[0]), pos[1], pos[2], find(o["song"], ("songs", "starters")) if o.get("song") else None, o.get("bar"), o.get("out"))
     elif c == "double" and len(pos) >= 2: double(find(pos[0]), pos[1], bool(o.get("wide")), o.get("out"), o.get("seed"))
     elif c == "adlibs" and pos: adlibs(find(pos[0]), pos[1] if len(pos) > 1 else None, bool(o.get("write")), o.get("out"))
@@ -1535,7 +1747,9 @@ def main(a):
     elif c == "from" and pos: track(pos[0] if os.path.exists(pos[0]) else f"{ROOT}/{pos[0]}", o.get("out"), not o.get("dry"))
     elif c == "click" and len(pos) >= 4: click(find(pos[0]), pos[1], pos[2], pos[3], find(o["song"], ("songs", "starters")) if o.get("song") else None)
     elif c == "prove": prove(pos[0] if pos else "own", o.get("voice"), tuple(int(b) for b in o.get("bpm", "128,140").split(",")), int(o.get("oct", 0)), int(o["lines"]) if o.get("lines") else None, int(o.get("takes", 1)))
-    elif c == "say" and pos: say(pos[0], o.get("who") or "", find(o["song"], ("songs", "starters")) if o.get("song") else None, o.get("bar"), o.get("bpm"), o.get("key"), int(o.get("bars", 2)), o.get("feel") if o.get("feel") is not True else None, int(o.get("seed", 1)), int(o.get("takes", 3)), bool(o.get("sing")), o.get("out"), bool(o.get("once")), bool(o.get("rules")))
+    elif c == "say" and pos: say(pos[0], o.get("who") or "", find(o["song"], ("songs", "starters")) if o.get("song") else None, o.get("bar"), o.get("bpm"), o.get("key"), int(o.get("bars", 2)), o.get("feel") if o.get("feel") is not True else None, int(o.get("seed", 1)), int(o.get("takes", 3)), bool(o.get("sing")), o.get("out"), bool(o.get("once")), bool(o.get("rules")), o.get("engine", "neural"), o.get("voice"))
+    elif c == "line" and len(pos) >= 2: line(find(pos[0], ("songs",)), pos[1], o.get("who") or "", o.get("as"), o.get("at"), o.get("bar"), o.get("name"), o.get("level"), o.get("voice"), int(o.get("bars", 2)), o.get("feel") if o.get("feel") is not True else None, int(o.get("seed", 1)), bool(o.get("once")), bool(o.get("rules")))
+    elif c == "lines" and len(pos) >= 2: sung(pos[0], pos[1], bool(o.get("draft")))
     elif c == "cast" and pos:
         w = cast(pos[0]); print(f"{w['what']} ({w['singer']}), who sings {note(round(w['range'][0]))} to {note(round(w['range'][1]))}; model at step {w['step']}\n  voice who {w['voice']}")
         for h, rows in (("  honoured     ", w["ok"]), ("  approximated ", w["near"]), ("! cannot yet    ", w["no"])):

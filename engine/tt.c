@@ -225,7 +225,8 @@ static void parse(const char *fn) {
             Opts o = {0}; for (char *t = strtok(p, " \t"); t; t = strtok(0, " \t")) addkv(&o, t);
             known(&o, " loud drive tone "); loud = num(&o, "loud", loud); { const char *q = get(&o, "tone"); tone = -1; if (q) { for (int i = 0; i < NTONE; i++) if (!strcmp(q, TONES[i].name)) tone = i; if (tone < 0) die("tone is house, techno, melodic or heavy"); } } mdrive = num(&o, "drive", mdrive);
             if (!(loud >= -24 && loud <= -5)) die("loud must be -24 to -5"); if (!(mdrive >= .1f && mdrive <= 6)) die("drive must be 0.1-6");
-        } else if (!strcmp(w, "voice")) { char *t = strtok(p, " \t"); if (!t) die("voice needs a name"); if (findv(t) >= 0) die("duplicate voice '%s'", t); loadvox(t); }
+        } else if (!strcmp(w, "voice") || !strcmp(w, "sing")) { // a recording of a person, or a line sung from the text after the | (the command file makes both into vox_dir/NAME.wav before the render)
+            char *t = strtok(p, " \t"); if (!t) die("%s needs a name", w); if (findv(t) >= 0) die("duplicate voice '%s'", t); loadvox(t); }
         else if (!strcmp(w, "track")) {
             if (nT == MAXT) die("too many tracks");
             Track *t = &T[nT]; t->line = lineno; name(t->name, strtok(p, " \t")); if (findt(t->name) >= 0) die("duplicate track '%s'", t->name);
