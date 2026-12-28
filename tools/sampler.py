@@ -1,6 +1,6 @@
 """The sampler: a singer assembled in the spectrogram from pieces of real singers' sung recordings. It reads the same scores as own.py and vocal.py.
 sampler.py write scores/NAME.txt [--who SINGER[:W,SINGER:W]] [--set key=value,...] [--out SET] [--only SOUND] | line "word:NOTE:BEATS ..." OUT.wav [--bpm N] [--who S] [--set ...]
-           | reach SINGER [N] | singers | bank [SINGER ...] | recipe SET SOUND
+           | reach SINGER [N] | singers | outline real SINGER [N] | outline take SET SOUND [SINGER] | outline file WAV SCORE SOUND SECONDS_OF_BEAT_0 [SINGER]
 
 What it is (nothing here is learned by us, and nothing is a hand-set formant)
   1. A bank: every syllable an openly published studio singer sang (TEMPORARY/own/data/feat/SINGER: the 128-band spectrogram, the pitch curve and the
@@ -28,10 +28,12 @@ Dials (each a number; --set key=value,... or `set key=value` lines are not neede
     push     ms the whole line sits behind (+) or ahead of (-) the beat;   late  SYLLABLE:MS/SYLLABLE:MS  per syllable (0 = the first), e.g. late=2:15/5:-10
     oct      whole octaves added to every note;   seed  another choice of pieces and another performance of the pitch
     best     N: put the line together N times (seed, seed+1, ...) and keep the take speech-to-text understands best
+    lock     N: after singing, hear where every vowel opened (steer.py's timing ruler) and move each syllable by what it missed, N times (write only)
     keep     0..1   how much of each piece's own pitch is kept where the piece is long enough (1 = the singer's own curve moved to the note; 0 = the performance model's curve everywhere)
     curve    model | notes;   tune  0..1 how exactly notes are centred (performance model);   wander  semitones the performance model's curve may sit from the written path (default .7);   reach  semitones a piece may be moved (default 4);
     stretch  how far a vowel may be lengthened (default 1.3);   level  0..1 how much the loudness of whole pieces is evened (default .8);
-    even     0..1 how much of the slow loudness movement inside each vowel is taken out (default .7; the flutter stays, and the last note of a phrase keeps its dying away);
+    even     0..1 how much of each piece's own slow loudness is replaced by one line for the whole phrase (default 1; the flutter stays, and the last note of a phrase keeps its dying away);
+    arc      dB the phrase's loudness line falls from its first note to its last (default 1.5);   match  0..1 how far each piece's brightness is moved to that singer's usual for that vowel (default .7);
     alike    how strongly pieces must be alike in effort and brightness (default 1);   fit  how strongly a piece must have been sung about as long as the note (default 1);
     tone     0..1 how much tone is matched where two pieces meet inside a vowel;   join  what an unrelated join costs against a worse-fitting piece;
     vary     how much chance enters the choice of pieces (default .3; `best` raises it take by take)
@@ -53,7 +55,7 @@ BANK = f"{ROOT}/models/sampler"  # the index of pieces (made from TEMPORARY, whi
 STOPS = own.RELS; DB = math.log(10) / 20; FLOOR = -11.5; DIPS = ("EY", "AY", "OW", "AW", "OY")
 AVOID = sum(1 << own.TECH.index(t) for t in ("falsetto", "breathy", "pharyngeal", "glissando", "fry", "trill")); AIRY = 1 << own.TECH.index("breathy")
 DIALS = dict(who="EN-Alto-1", bright=0., breath=0., size=0., vib=1., rate=1., attack=0., release=0., push=0., late="", oct=0., seed=1., curve="model", tune=.7,
-             best=1., vary=.3, even=.7, alike=1., fit=1., wander=.7, keep=1., split=3., reach=4., stretch=1.3, level=.8, tone=1., join=1., plain=1., wide=40., wpitch=.5)
+             best=1., lock=0., vary=.3, even=1., arc=1.5, match=.7, alike=1., fit=1., wander=.7, keep=1., split=3., reach=4., stretch=1.3, level=.8, tone=1., join=1., plain=1., wide=40., wpitch=.5)
 kind = lambda p: "sil" if p in ("SP", "AP") else "vowel" if p in VOWS else CON[p]["kind"] if p in CON else "other"
 allowed = lambda s: not s.startswith(("H-", "WET-", "T-", "SP-", "VS-")) and "~" not in s
 
@@ -103,8 +105,8 @@ def bank(singer):
         if os.path.exists(p): B = pickle.load(open(p, "rb"))
         else: B = build(singer); os.makedirs(os.path.dirname(p), exist_ok=True); pickle.dump(B, open(p, "wb"))
         B.update(head={}, tail={}, vow={}, con={}); by = {}
-        for u in B["U"]: by.setdefault(u["v"], []).append((u["lev"], u["ti"]))
-        B["levv"] = {v: float(np.median([a for a, _ in x])) for v, x in by.items()}; B["tiv"] = {v: float(np.median([b for _, b in x])) for v, x in by.items()}  # each vowel's usual loudness and brightness in this singer: an ee is quieter than an ah at the same effort
+        for u in B["U"]: by.setdefault(u["v"], []).append((u["lev"], u["ti"], u["br"]))
+        B["levv"] = {v: float(np.median([a[0] for a in x])) for v, x in by.items()}; B["tiv"] = {v: float(np.median([a[1] for a in x])) for v, x in by.items()}; B["brv"] = {v: float(np.median([a[2] for a in x])) for v, x in by.items()}  # each vowel's usual loudness and brightness in this singer: an ee is quieter than an ah at the same effort
         for i, u in enumerate(B["U"]):
             B["head"].setdefault((u["on"], u["v"]), []).append(i); B["tail"].setdefault((u["v"], u["co"]), []).append(i); B["vow"].setdefault(u["v"], []).append(i)
             for w in ("on", "co"):
@@ -152,7 +154,7 @@ def cands(B, t, side, D, rng):
         else: c += ctx(u["co"][0] if u["co"] else u["nx"], t["co"][0] if t["co"] else t["nx"], wa) + ctx(u["nx"], t["nx"], 2.5 if t["nx"] == "SP" else .5)
         if len(t["notes"]) == 1: c += .6 * max(0., u["sp"] - 1.5) + 2. * (u["nn"] > 1)
         c += .12 * max(0, sum(z - a for a, z in (u["ons"][len(u["ons"]) - n_own:] if side == "H" else u["cos"][:n_own])) - (t["room_on"] if side == "H" else t["room_co"]))  # consonants longer than the line has room for would have to be squeezed
-        c += 1.5 * bool(u["tech"] & avoid & ~(AIRY if D["breath"] > 0 else 0)) + D["alike"] * (.2 * abs(u["lev"] - B["levv"][u["v"]]) + .1 * abs(u["ti"] - B["tiv"][u["v"]]) + .06 * abs(u["br"] - B["br0"])) - .25 * D["breath"] * float(np.clip(u["br"] - B["br0"], -6, 6))
+        c += 1.5 * bool(u["tech"] & avoid & ~(AIRY if D["breath"] > 0 else 0)) + D["alike"] * (.2 * abs(u["lev"] - B["levv"][u["v"]]) + .15 * abs(u["ti"] - B["tiv"][u["v"]]) + .15 * abs(u["br"] - B["brv"][u["v"]])) - .25 * D["breath"] * float(np.clip(u["br"] - B["brv"][u["v"]], -6, 6))
         if t["L"] >= 40 and D["vib"] > 0: c += 2. * float(np.clip(1 - u["vd"] / (.2 * min(D["vib"], 1.5)), 0, 1))  # a held note: a piece whose pitch really moved (vibrato, drift), not a straight tone
         if side == "T" and t["rest"] and t["co"] and t["co"][-1] in STOPS and n_own == len(t["co"]): c += 1.5 * (not u["rel"])  # a word that ends a phrase on a stop: a piece whose stop was really released
         out.append((c + rng.random() * D["vary"], i, n_own))
@@ -161,7 +163,7 @@ def cands(B, t, side, D, rng):
 
 def choose(B, T, D, rng):
     """The cheapest chain of pieces for the whole line (heads and tails in turn)."""
-    U = B["U"]; S = [cands(B, t, s, D, rng) for t in T for s in "HT"]; td = lambda a, b: float(np.sqrt(((a["tim"] - b["tim"]) ** 2).mean())); rl = lambda u: u["lev"] - B["levv"][u["v"]]; rt = lambda u: u["ti"] - B["tiv"][u["v"]]
+    U = B["U"]; S = [cands(B, t, s, D, rng) for t in T for s in "HT"]; td = lambda a, b: float(np.sqrt(((a["tim"] - b["tim"]) ** 2).mean())); rl = lambda u: u["lev"] - B["levv"][u["v"]]; rt = lambda u: u["ti"] - B["tiv"][u["v"]]; rb = lambda u: u["br"] - B["brv"][u["v"]]
     def length(have, need):
         if have >= need: return D["fit"] * math.log2(have / need)  # a note wants a piece that was sung about that long: a short one cut from a long held note carries the long note's slow swell and its dying away
         r = need / max(have, 1); return 3 * math.log2(r) + (60. if r > D["stretch"] else 0.) + (4. if need >= 40 else 0.)  # a held note wants a piece that was really held
@@ -172,7 +174,7 @@ def choose(B, T, D, rng):
     def outer(a, b, t, t1):
         e, h = U[a[1]], U[b[1]]
         if e["c"] == h["c"] and h["q0"] == e["q1"] and a[2] == len(e["co"]) == len(t["co"]) and b[2] == len(h["on"]) == len(t1["on"]) and not t["rest"]: return 0.  # they followed each other in the recording
-        return D["join"] * (.2 if t["rest"] else 1.) + .12 * abs((t["m"] - e["st"]) - (t1["m"] - h["st"])) + D["alike"] * (.12 * abs(rl(e) - rl(h)) + .08 * abs(rt(e) - rt(h)))  # neighbours alike in effort and brightness, each against what is usual for its vowel
+        return D["join"] * (.2 if t["rest"] else 1.) + .12 * abs((t["m"] - e["st"]) - (t1["m"] - h["st"])) + D["alike"] * (.12 * abs(rl(e) - rl(h)) + .08 * abs(rt(e) - rt(h)) + .1 * abs(rb(e) - rb(h)))  # neighbours alike in effort and brightness, each against what is usual for its vowel
     best = np.array([c[0] for c in S[0]]); back = []
     for i in range(1, len(S)):
         t = T[i // 2]; tr = np.array([[inner(a, b, t) if i % 2 else outer(a, b, T[i // 2 - 1], t) for b in S[i]] for a in S[i - 1]]); tot = best[:, None] + tr
@@ -267,13 +269,14 @@ def layout(B, T, plan, D, lead, fixed=None):
         if not p and u["pv"] not in ("SP", "AP"): s["fade"] = len(s["P"]) if s["ph"] == "HH" else min(len(s["P"]), max(3, len(s["P"]) // 2) if s["w"] == "on" else 3)  # a phrase begins on a piece that did not begin one: its first frames still carry the end of the sound before it, so it fades in
         if not q and u["nx"] in ("SP", "AP") and s["P"][-1] >= (u["cos"][-1][1] if u["cos"] else u["ve"]) - 1: s["hi"] = min(u["n"] - 1, s["hi"] + 6)
         s["g"] = DB * (D["level"] * float(np.clip(B["levv"][u["v"]] - u["lev"], -9, 9)) + 2. * T[s["k"]]["vel"]); s["lv0"] = B["levv"][u["v"]] + 2. * T[s["k"]]["vel"]; s["end"] = u["nx"] in ("SP", "AP")
+        s["tilt"] = D["match"] * float(np.clip(B["tiv"][u["v"]] - u["ti"], -8, 8)) if s["w"] == "v" or s["ph"] in VOICED else 0.  # brightness: this piece's highs against its lows, moved toward the singer's usual for that vowel, so neighbours do not switch tone
     run = []  # syllable k runs on into k+1 as it did in the recording, over the same interval: the singer's real move between the two notes can be kept
     for k in range(N - 1):
         e, h = plan[k][1], plan[k + 1][0]; ue, uh = U[e[0]], U[h[0]]
         run.append(ue["c"] == uh["c"] and uh["q0"] == ue["q1"] and e[1] == len(ue["co"]) == len(T[k]["co"]) and h[1] == len(uh["on"]) == len(T[k + 1]["on"]) and not T[k]["rest"] and abs((uh["st"] - ue["st"]) - (T[k + 1]["m"] - T[k]["m"])) <= .5)
     for s in segs:  # the piece's own pitch is kept (moved to the written note) inside a vowel that is long enough and sung on one note, and across real runs; elsewhere the line's curve comes from the performance model
         k = s["k"]; t = T[k]; hu = U[plan[k][0][0]]; tu = U[plan[k][1][0]]
-        if s["w"] == "v": ok = Ve[k] - Vs[k] >= 10 and len(t["notes"]) == 1 and U[s["u"]]["nn"] == 1 and (Ve[k] - Vs[k] >= 24 or U[s["u"]]["sp"] <= 1.2); s["ctr"] = U[s["u"]]["st"]  # a short piece that was sliding between two notes of its own song does not keep that slide
+        if s["w"] == "v": ok = Ve[k] - Vs[k] >= 10 and len(t["notes"]) == 1 and U[s["u"]]["nn"] == 1 and (Ve[k] - Vs[k] >= 24 or U[s["u"]]["sp"] <= 1.2) and (Ve[k] - Vs[k] >= 40 or U[s["u"]]["L"] <= 1.6 * (Ve[k] - Vs[k])); s["ctr"] = U[s["u"]]["st"]  # not a short piece that was sliding between two notes of its own song, and not a short note cut out of a long held one (it would carry the long note's slow way in and its fall)
         elif s["w"] == "on": ok = k > 0 and run[k - 1] and s["u"] == plan[k][0][0]; s["ctr"] = hu["st"]
         else: ok = k < N - 1 and run[k] and s["u"] == plan[k][1][0]; s["ctr"] = tu["st"]
         s["pw"] = float(ok); s["shift"] = t["m"] - s["ctr"]
@@ -292,6 +295,7 @@ def lay(B, segs, n, D):
         if i1 <= i0: continue
         lo = np.floor(ext).astype(int); hi = np.minimum(lo + 1, len(C["mel"]) - 1); fr = (ext - lo)[:, None].astype("f4"); m = np.asarray(C["mel"][lo], "f4") * (1 - fr) + np.asarray(C["mel"][hi], "f4") * fr + s["g"]
         if s.get("tone") is not None: m[xl:xl + len(P)] += s["tone"][1][:, None] * s["tone"][0][None]
+        if s["tilt"]: m += DB * s["tilt"] * TILT()[None]
         if s.get("fade"): m[:xl + s["fade"]] += DB * np.linspace(-40 if s["ph"] == "HH" else -30, 0, xl + s["fade"], endpoint=False)[:, None]
         pf = ext if s["w"] != "v" or D["rate"] == 1 else np.clip(P[0] + (ext - P[0]) * D["rate"], s["lo"], s["hi"]); f = np.interp(pf, np.arange(len(C["fast"])), C["fast"])
         q = np.stack([np.interp(ext, np.arange(len(C["slow"])), C["slow"]), f, np.full(len(ext), s["shift"]), np.full(len(ext), s["pw"]), np.interp(ext, np.arange(len(C["en"])), C["en"]) + s["g"] / DB - s["lv0"], np.full(len(ext), float(s["end"]))]) * w[None]
@@ -299,6 +303,11 @@ def lay(B, segs, n, D):
         a = max(0, s["A"]); z = min(n, s["A"] + len(P)); lab[a:z] = dict(on=1, v=2, co=3)[s["w"]]; syl[a:z] = s["k"]
     mel = np.where(ws[:, None] >= 1, mel / np.maximum(ws[:, None], 1e-6), mel + (1 - np.minimum(ws[:, None], 1)) * FLOOR); P4 = P4 / np.maximum(ws, 1e-6)[None]; sung = ws > .5
     P4[2] = np.interp(np.arange(n), np.flatnonzero(sung), P4[2][sung]); P4[3] *= sung; return mel, P4, lab, syl
+
+
+def TILT():
+    """What moves the highs (2 to 6 kHz) against the lows (0.1 to 1.5 kHz) by 1 dB: nothing under 600 Hz, 1 dB from 3.5 kHz, a straight line on the octave scale between."""
+    return np.clip(np.log2(bands() / 600) / np.log2(3500 / 600), 0, 1.2).astype("f4")
 
 
 _fc = None
@@ -322,14 +331,22 @@ def dials(mel, lab, syl, T, D, f0=220., lv=None):
         from scipy.ndimage import maximum_filter1d
         top = maximum_filter1d(mel, 7, axis=1); g = np.clip((np.log2(fc / 1500)) / 1.0, 0, 1)[None] * min(1., .45 * D["breath"])
         mel = np.where((lab == 2)[:, None], mel + g * (top - mel) + DB * 2. * D["breath"] * np.clip(np.log2(fc / 3000), 0, 2)[None] - DB * 1.5 * D["breath"], mel).astype("f4")
-    if D["even"] and lv is not None:  # the slow loudness inside every vowel is brought toward that singer's usual level for that vowel: pieces come from notes of every length and loudness
-        g = np.zeros(len(mel), "f4")
+    if D["even"] and lv is not None:
+        # ONE loudness line for the phrase. Every piece brings the swell and the fall of the note it was cut from; a singer keeps one line of sound. So
+        # each vowel's own slow loudness is taken off it, frame by frame (what moves faster than about 60 ms, the flutter of a voice, stays), and the
+        # phrase's line is put on: that singer's usual level for that vowel, falling by `arc` dB from the first note of the phrase to the last.
+        # Consonants keep their own shape and move with their vowel. The last note of a phrase keeps its real dying away, or is given one.
+        lev = 10 * np.log10(np.exp(2 * mel).sum(1) + 1e-12); sm = box(lev, 5); g = np.zeros(len(mel), "f4"); F = {k: np.flatnonzero((syl == k) & (lab == 2)) for k in range(len(T))}; F = {k: f for k, f in F.items() if len(f) >= 2}
+        mid = {k: float(np.median(lev[f[len(f) // 4:max(len(f) // 4 + 1, len(f) - len(f) // 4)]])) for k, f in F.items()}; C = float(np.median([mid[k] - T[k]["lv0"] for k in F])) if F else 0.; k0 = 0
         for k, t in enumerate(T):
-            f = np.flatnonzero((syl == k) & (lab == 2))
-            if len(f) < 2: continue
-            gg = np.clip(-D["even"] * lv[0][f], -9, 6); keep = int(.6 * len(f)) if t["rest"] and lv[1][f[-1]] > .5 else len(f); gg[keep:] = gg[keep - 1]  # the last note of a phrase, from a piece that ended a phrase, dies away as it did
-            g[f] = gg; c = np.flatnonzero((syl == k) & (lab == 1)); g[c] = gg[0] * .5; c = np.flatnonzero((syl == k) & (lab == 3)); g[c] = gg[-1] * .5
-        mel = mel + DB * box(g, 5)[:, None]
+            if not t["rest"]: continue
+            ks = [q for q in range(k0, k + 1) if q in F]; a0 = F[ks[0]][0] if ks else 0; z0 = F[ks[-1]][-1] if ks else 1; k0 = k + 1
+            for q in ks:
+                f = F[q]; gg = np.clip(C + T[q]["lv0"] - D["arc"] * (f.mean() - a0) / max(1, z0 - a0) - sm[f], -12, 9) * D["even"]
+                if q == k and lv[1][f[-1]] > .5: keep = max(1, int(.6 * len(f))); gg[keep:] = gg[keep - 1]  # from a piece that ended a phrase: it dies away as it did
+                elif q == k and not ((syl == q) & (lab == 3)).any(): m_ = min(8, len(f)); gg[-m_:] -= np.linspace(0, 10, m_)  # an open vowel before a rest that did not end a phrase when it was sung: let go over 90 ms, not cut
+                g[f] = gg; g[(syl == q) & (lab != 2)] = float(np.median(gg))
+        mel = mel + DB * box(g, 3)[:, None]
     if D["attack"] or D["release"]:
         g = np.zeros(len(mel), "f4")
         for k, t in enumerate(T):
@@ -374,7 +391,9 @@ def sing(syl, D, quiet=True):
     D = dict(DIALS, **D); rng = np.random.default_rng(int(D["seed"])); who = [(x.partition(":")[0], float(x.partition(":")[2] or 1)) for x in str(D["who"]).split(",")]; tot = sum(w for _, w in who)
     syl = [dict(s, notes=[(m + 12 * int(D["oct"]), d) for m, d in s["notes"]]) for s in syl]; lead = .6; T = targets(syl, lead); mels = []; fasts = []; fixed = None; rec = []
     for name, w in who:
-        B = bank(name); plan, cost = choose(B, T, D, rng); segs, Vs, Ve, lens = layout(B, T, plan, D, lead, fixed); fixed = fixed or lens
+        B = bank(name)
+        for t in T: t.setdefault("lv0", B["levv"].get(t["v"], B["lev0"]) + 2. * t["vel"])
+        plan, cost = choose(B, T, D, rng); segs, Vs, Ve, lens = layout(B, T, plan, D, lead, fixed); fixed = fixed or lens
         n = int(max(max(s["A"] + len(s["P"]) for s in segs) + .5 * FPS, (lead + T[-1]["t"] + T[-1]["d"] + .4) * FPS)); mel, P4, lab, sylno = lay(B, segs, n, D); mels.append((mel, w / tot, n)); fasts.append(P4 * w / tot); U = B["U"]
         for k, (t, (h, e)) in enumerate(zip(T, plan)):
             uh, ut = U[h[0]], U[e[0]]; pk = k and plan[k - 1][1]; run = bool(k and U[pk[0]]["c"] == uh["c"] and U[pk[0]]["q1"] == uh["q0"] and not T[k - 1]["rest"] and pk[1] == len(U[pk[0]]["co"]) and h[1] == len(uh["on"]))
@@ -393,7 +412,7 @@ def sing(syl, D, quiet=True):
     if not quiet:
         whole = sum(r["whole"] for r in rec); runs = sum(r["follows_previous_in_recording"] for r in rec); mv = [abs(r[h]["moved"]) for r in rec for h in ("head", "tail")]
         print(f"  {len(T)} syllables by {D['who']}: {whole} whole pieces, {len(rec) - whole} joined inside the vowel, {runs} follow their neighbour in the recording; moved {np.mean(mv):.1f} semitones on average, most {max(mv):.1f}")
-    return own.vocode(mel, hz), lead, dict(pieces=rec, mel=mel, hz=hz, lab=lab, Vs=Vs, Ve=Ve)
+    return own.vocode(mel, hz), lead, dict(pieces=rec, mel=mel, hz=hz, lab=lab, Vs=Vs, Ve=Ve, T=T)
 
 
 def best(syl, D, words):
@@ -402,11 +421,11 @@ def best(syl, D, words):
     n = int(D.get("best", 1)); top = None
     for i in range(n):
         d = dict(D, seed=D.get("seed", 1) + i, vary=D.get("vary", DIALS["vary"]) + .6 * i); x, lead, R = sing(syl, d, quiet=n == 1)
-        if n == 1: return x, lead, R
+        if n == 1: R["dials"] = d; return x, lead, R
         import steer; sh, heard = steer.understood(own.polish(x), SR, words); print(f"    seed {int(d['seed'])}: {sh:.0%} of the words heard ({heard})")
         if top is None or sh > top[0]: top = (sh, x, lead, R, d)
         if sh >= 1: break
-    print(f"  kept seed {int(top[4]['seed'])} ({top[0]:.0%})"); return top[1:4]
+    print(f"  kept seed {int(top[4]['seed'])} ({top[0]:.0%})"); top[3]["dials"] = top[4]; return top[1:4]
 
 
 # ---------------------------------------------------------------- scores and files
@@ -426,12 +445,24 @@ def write(path, D, out=None, only=None):
         if os.path.exists(f"{ROOT}/sounds/{st}/{f}.json"): (words if f == "words" else notes).update(json.load(open(f"{ROOT}/sounds/{st}/{f}.json")))
     for nm, lines in S.items():
         if only and nm != only: continue
-        L = max(at + s[-1]["t"] + s[-1]["d"] for at, s, _ in lines) + 1.2; y = np.zeros(int(L * SR)); rec = []; notes[nm] = []; print(f"{st}/{nm}:")
-        for j, (at, syl, _) in enumerate(lines):
-            x, lead, R = best(syl, dict(D, seed=D.get("seed", 1) + j * 7), _); x = own.polish(x); i = int((at - lead) * SR); x = x[max(0, -i):]; i = max(i, 0); x = x[:len(y) - i]; y[i:i + len(x)] += x
-            rec += R["pieces"]; notes[nm] += [[at + s["t"] + sum(d for _, d in s["notes"][:q]), d, m + 12 * int(D.get("oct", 0))] for s in syl for q, (m, d) in enumerate(s["notes"])]
-        words[nm] = " ".join(t for _, _, t in lines); y *= .8 / max(.8, np.abs(y).max()); sf.write(f"{ROOT}/sounds/{st}/{nm}-v1-1.wav", np.stack([y, y], 1), SR, subtype="PCM_24")
-        json.dump(dict(dials={k: v for k, v in dict(DIALS, **D).items()}, pieces=rec), open(f"{ROOT}/sounds/{st}/{nm}.recipe.json", "w"), indent=1)
+        L = max(at + s[-1]["t"] + s[-1]["d"] for at, s, _ in lines) + 1.2; kept = {}; print(f"{st}/{nm}:")
+        for rnd in range(1 + int(D.get("lock", DIALS["lock"]))):
+            y = np.zeros(int(L * SR)); rec = []; notes[nm] = []; vow = []; btw = []; rst = []; vn = []
+            for j, (at, syl, _) in enumerate(lines):
+                x, lead, R = best(syl, kept.get(j) or dict(D, seed=D.get("seed", 1) + j * 7), _); kept[j] = dict(R["dials"], best=1); x = own.polish(x); i = int((at - lead) * SR); x = x[max(0, -i):]; i = max(i, 0); x = x[:len(y) - i]; y[i:i + len(x)] += x
+                rec += R["pieces"]; notes[nm] += [[at + s["t"] + sum(d for _, d in s["notes"][:q]), d, m + 12 * int(D.get("oct", 0))] for s in syl for q, (m, d) in enumerate(s["notes"])]
+                vow += [[at - lead + a / FPS, at - lead + z / FPS] for a, z in zip(R["Vs"], R["Ve"])]; btw += [between(tuple(s["co"]) + tuple(syl[k + 1]["on"])) if k + 1 < len(syl) else "voiced" for k, s in enumerate(syl)]; rst += [t["rest"] for t in R["T"]]; vn += [t["v"] for t in R["T"]]
+            words[nm] = " ".join(t for _, _, t in lines); y *= .8 / max(.8, np.abs(y).max()); sf.write(f"{ROOT}/sounds/{st}/{nm}-v1-1.wav", np.stack([y, y], 1), SR, subtype="PCM_24")
+            if rnd < int(D.get("lock", DIALS["lock"])):  # `lock`: hear where every vowel opened (the steering layer's timing ruler) and move each syllable by what it missed, up to 70 ms; pieces stay the same
+                import steer; rows = steer.measure(steer.intent(path)[0], nm, f"{ROOT}/sounds/{st}/{nm}-v1-1.wav"); k0 = 0; moved = []
+                for j, (at, syl, _) in enumerate(lines):
+                    late = dict((int(a), float(b)) for a, b in (x.split(":") for x in str(kept[j].get("late", "")).split("/") if x))
+                    for k in range(len(syl)):
+                        r = rows[k0 + k]
+                        if r["ok"] and abs(r["ms"]) > 8: late[k] = late.get(k, 0.) - float(np.clip(r["ms"], -70, 70)) * (.5 if r["soft"] else 1.); moved.append(f"{r['word']} {-np.clip(r['ms'], -70, 70) * (.5 if r['soft'] else 1.):+.0f}")
+                    kept[j]["late"] = "/".join(f"{a}:{b:.0f}" for a, b in late.items()); k0 += len(syl)
+                print(f"  lock round {rnd + 1}: moved (ms) {', '.join(moved) or 'nothing'}")
+        json.dump(dict(dials=[{k: v for k, v in dict(DIALS, **kept[j]).items()} for j in sorted(kept)], pieces=rec, vowels=vow, between=btw, rest=rst, vowel_names=vn), open(f"{ROOT}/sounds/{st}/{nm}.recipe.json", "w"), indent=1)
     json.dump(words, open(f"{ROOT}/sounds/{st}/words.json", "w")); json.dump(notes, open(f"{ROOT}/sounds/{st}/notes.json", "w"))
 
 
@@ -472,6 +503,64 @@ def reach(singer, N=12, out=None):
     return rows
 
 
+# ---------------------------------------------------------------- does a line hold together? (the listener's "super choppy / fading in and out", as numbers)
+VOICED = ("M", "N", "NG", "L", "R", "W", "Y", "V", "DH", "Z", "ZH")
+between = lambda cons: "voiced" if all(c in VOICED for c in cons) else "stop" if any(c in STOPS for c in cons) else "hiss"
+OUT = dict(dip_voiced="dip at a join through voiced sound only", dip_hiss="dip at a join through a hiss (s f sh th h)", dip_stop="dip at a join through a stop (p t k b d g)", swell="a vowel starts this far under its own middle",
+           fall="a vowel ends this far under its own middle", step="loudness step between neighbouring vowels", bright="brightness step between neighbours (each against its vowel's usual)", air="step in air between neighbours (each against its vowel's usual)")
+
+
+def held(en, ti, br, V, kinds, rests, R=None, usual=None):
+    """One phrase's line of sound, from loudness, brightness and noise per frame (11.6 ms) and where its vowels are. Per join inside the phrase: how far
+    the loudness falls under the quieter of the two vowels either side, by what lies between them. Per vowel of 90 ms or more: how far under its own
+    middle it starts and ends (a piece that brings its own swell and fall shows here). Between neighbours: the steps in loudness, brightness and air."""
+    R = R if R is not None else {k: [] for k in OUT}; mid = lambda a, z: slice(a + (z - a) // 4, max(a + (z - a) // 4 + 1, z - (z - a) // 4)); med = lambda v: float(np.nanmedian(v)) if np.isfinite(v).any() else float("nan")
+    L = [med(en[mid(a, z)]) for a, z in V]
+    for k, (a, z) in enumerate(V):
+        if z - a >= 8:
+            if k and not rests[k - 1]: R["swell"].append(L[k] - med(en[a:a + 2]))
+            if not rests[k]: R["fall"].append(L[k] - med(en[z - 2:z]))
+        if k + 1 < len(V) and not rests[k]:
+            a2, z2 = V[k + 1]; c = (a + z) // 2; R["dip_" + kinds[k]].append(min(L[k], L[k + 1]) - float(en[c:max((a2 + z2) // 2, c + 1)].min())); R["step"].append(abs(L[k] - L[k + 1]))
+            u0, u1 = (usual[k], usual[k + 1]) if usual else ((0, 0), (0, 0))  # each vowel against what is usual for that vowel in this singer: an oh is 10 dB darker than an ee in anyone
+            R["bright"].append(abs(med(ti[mid(a, z)]) - u0[0] - med(ti[mid(a2, z2)]) + u1[0])); R["air"].append(abs(med(br[mid(a, z)]) - u0[1] - med(br[mid(a2, z2)]) + u1[1]))
+    return R
+
+
+def real_range(singer, N=200):
+    """The same measure on real phrases of this singer: runs of three or more syllables sung without a rest, from N of the singer's recordings."""
+    B = bank(singer); U = B["U"]; rng = np.random.default_rng(3); by = {}
+    for u in U: by.setdefault(u["c"], []).append(u)
+    R = {k: [] for k in OUT}; cl = list(by); rng.shuffle(cl); n = 0
+    for c in cl[:N]:
+        us = sorted(by[c], key=lambda u: u["q0"]); z = np.load(f"{own.FEAT}/{B['clips'][c]}.npz"); run = [us[0]]
+        for u in us[1:] + [None]:
+            if u is not None and u["q0"] == run[-1]["q1"]: run.append(u); continue
+            if len(run) >= 3: held(z["en"], z["tilt"], z["br"], [(q["va"], q["ve"]) for q in run], [between(a["co"] + b["on"]) for a, b in zip(run, run[1:])] + ["voiced"], [False] * (len(run) - 1) + [True], R, [(B["tiv"][q["v"]], B["brv"][q["v"]]) for q in run]); n += 1
+            run = [u] if u is not None else []
+    return R, n
+
+
+def told(R, ref=None):
+    for k, what in OUT.items():
+        v = np.array([x for x in R[k] if np.isfinite(x)])
+        if not len(v): print(f"  {what:<58} none"); continue
+        t = f"  {what:<58} median {np.median(v):5.1f} dB, a tenth above {np.percentile(v, 90):5.1f}" + (f", over 3 dB: {int((v > 3).sum())} of {len(v)} ({(v > 3).mean():.0%})" if k.startswith("dip") or k in ("swell", "fall", "step") else f"   ({len(v)})")
+        if ref is not None and len(ref[k]): r = np.array([x for x in ref[k] if np.isfinite(x)]); t += f"   | real: median {np.median(r):.1f}, a tenth above {np.percentile(r, 90):.1f}" + (f", over 3 dB {(r > 3).mean():.0%}" if k.startswith("dip") or k in ("swell", "fall", "step") else "") + ("   OUTSIDE" if np.median(v) > np.percentile(r, 75) or np.percentile(v, 90) > 1.5 * np.percentile(r, 90) + 1 else "")
+        print(t)
+
+
+def outline(a):
+    """outline real SINGER [N] | outline take SET SOUND [SINGER] | outline file WAV SCORE SOUND SECONDS_OF_BEAT_0 [SINGER]: the measure, with the real range beside it when a singer is named."""
+    if a[0] == "real": R, n = real_range(a[1], int(a[2]) if len(a) > 2 else 200); print(f"{a[1]}: {n} real phrases"); told(R); return R
+    if a[0] == "take":
+        J = json.load(open(f"{ROOT}/sounds/{a[1]}/{a[2]}.recipe.json")); wav = f"{ROOT}/sounds/{a[1]}/{a[2]}-v1-1.wav"; V = [(int(round(x * FPS)), int(round(y * FPS))) for x, y in J["vowels"]]; kinds = J["between"]; rests = J["rest"]; who = a[3] if len(a) > 3 else None; vs = J["vowel_names"]
+    else:
+        import steer; rows = steer.measure(steer.intent(a[2])[0], a[3], a[1], at=float(a[4])); ex = steer.expected(steer.intent(a[2])[0], a[3]); wav = a[1]; who = a[5] if len(a) > 5 else None
+        V = [(int(round(r["vowel"][0] * FPS)), int(round(max(r["vowel"][1], r["vowel"][0] + .035) * FPS))) for r in rows]; rests = [k + 1 == len(ex) or 0 in ex[k + 1]["gap"] for k in range(len(ex))]; kinds = [between(tuple(ex[k]["co"]) + tuple(ex[k + 1]["on"])) if k + 1 < len(ex) else "voiced" for k in range(len(ex))]; vs = [e["v"] for e in ex]
+    x, sr = sf.read(wav); x = x.mean(1) if x.ndim > 1 else x; mel, f0, en, br, ti = own.analyse(x.astype("f4")); R = held(en, ti, br, V, kinds, rests, None, [(bank(who)["tiv"][v], bank(who)["brv"][v]) for v in vs] if who else None); print(f"{os.path.basename(wav)}: {len(V)} syllables"); told(R, real_range(who)[0] if who else None); return R
+
+
 def singers():
     for d in sorted(glob.glob(f"{own.FEAT}/*")):
         s = os.path.basename(d)
@@ -491,6 +580,7 @@ if __name__ == "__main__":
         if a[:1] == ["write"]: write(a[1], D, opt.get("out"), opt.get("only"))
         elif a[:1] == ["line"]: line(a[1], a[2], D, float(opt.get("bpm", 128)))
         elif a[:1] == ["singers"]: singers()
+        elif a[:1] == ["outline"]: outline(a[1:])
         elif a[:1] == ["reach"]: reach(a[1], int(a[2]) if len(a) > 2 else 12)
         else: print(__doc__)
     except ValueError as e: print(f"! {e}"); sys.exit(1)
