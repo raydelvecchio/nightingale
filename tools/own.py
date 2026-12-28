@@ -88,13 +88,18 @@ def melspec(y, key=0., speed=1.):
 
 
 PEOPLE = 2  # invented people made from each real singer
-def person(name):
-    """What makes an invented person (SINGER~1, SINGER~2 ...) differ from the singer they are made from; always the same for the same name.
-    form: semitones the formants move (a longer or shorter throat) while the notes stay; tilt: dB per octave darker or brighter; vib: vibrato depth scale.
-    All small: within what real voices of one kind span, so it stays a believable person."""
+def person(name, low=False):
+    """What makes an invented person (SINGER~1, SINGER~2 ...) differ from the singer they are made from; always the same for the same name. One formant
+    scale alone is either not heard or turns a woman into a child (the listener's first round), so several small things move together, as they do between
+    real voices: the register (reg), the throat with low and high formants moved separately and following the register only partly (lo, hi), brightness
+    (tilt), ring (pres), air (breath) and vibrato depth (vib). Odd numbers are lower voices, even ones higher. A woman's formants never go up by more than
+    one semitone (that is where 'child' starts); a man's (low=True) may, toward a lighter voice. See alter()."""
     import zlib
-    k = int(name.rpartition("~")[2]); r = np.random.default_rng(zlib.crc32(name.encode())); big = k <= 2
-    return dict(form=(1 if k % 2 else -1) * (r.uniform(1.3, 2.3) if big else r.uniform(.6, 1.2)), tilt=float(r.uniform(-.6, .6)), vib=float(r.uniform(.75, 1.3)))
+    k = int(name.rpartition("~")[2]); r = np.random.default_rng(zlib.crc32(name.encode())); u = r.uniform
+    if k % 2: P = dict(reg=-u(2.5, 4.5), lo=-u(1., 2.6), hi=-u(1., 2.6), tilt=u(-.6, .5), pres=u(-2, 3))
+    elif low: P = dict(reg=u(2., 4.), lo=u(.5, 2.), hi=u(.5, 2.), tilt=u(-.5, .6), pres=u(-2, 2.5))
+    else: P = dict(reg=u(2.5, 4.), lo=u(.3, 1.), hi=-u(1.2, 2.4), tilt=u(-.7, .3), pres=u(-3, -1))
+    return dict(P, breath=float(r.choice([0., 0., u(.1, .3)])), vib=float(u(.8, 1.25)))
 
 
 def alter(y, f0, P):
@@ -103,7 +108,9 @@ def alter(y, f0, P):
     lo, hi semitones the low formants (under 800 Hz) and the high ones (over 2.5 kHz) move: a longer or shorter throat, shaped differently
     form   both at once (lo = hi)            tilt   dB per octave darker (-) or brighter (+)      pres   dB of ring around 3 kHz
     breath 0..1 of air added to the tone     vib    vibrato depth scale
-    The altered spectrum is sung again by the vocoder on the (moved) pitch, so words, timing and the performance stay. Returns the audio and its pitch."""
+    The line is first analysed at the new register (every harmonic lands where the moved pitch puts it), then only the smooth outline of the spectrum
+    (the throat) is slid to where lo and hi ask, so harmonics and pitch always agree; the vocoder sings the result on the moved pitch. Words, timing and
+    the performance stay. Returns the audio and its pitch."""
     import librosa
     from scipy.signal import stft, istft
     lo = P.get("lo", P.get("form", 0.)); hi = P.get("hi", P.get("form", 0.)); y = np.asarray(y, "f4")
@@ -111,10 +118,13 @@ def alter(y, f0, P):
         _, _, Z = stft(y, SR, nperseg=1024, noverlap=768); fz = np.arange(Z.shape[0]) * SR / 1024; rng = np.random.default_rng(len(y))
         _, nz = istft(np.abs(Z) * np.exp(2j * np.pi * rng.random(Z.shape)) * np.clip((fz - 1500) / 1500, 0, 1)[:, None], SR, nperseg=1024, noverlap=768)
         y = y + P["breath"] * np.pad(nz, (0, max(0, len(y) - len(nz))))[:len(y)].astype("f4")
-    mel, S = melspec(y); S = S.T; fb = np.arange(S.shape[0]) * SR / NFFT
-    if lo or hi:  # every frequency moves by a factor that glides from the low-formant one to the high-formant one
-        g = np.linspace(0, SR / 2, 4096); st = lo + (hi - lo) * np.clip(np.log2(np.maximum(g, 1) / 800) / np.log2(2500 / 800), 0, 1); src = np.interp(fb, g * 2 ** (st / 12), g) / (SR / NFFT)
-        i0 = np.clip(src.astype(int), 0, S.shape[0] - 2); t = (src - i0)[:, None]; S = np.where((src < S.shape[0] - 1)[:, None], S[i0] * (1 - t) + S[i0 + 1] * t, 0.)
+    reg = P.get("reg", 0.); mel, S = melspec(y, reg); S = S.T; fb = np.arange(S.shape[0]) * SR / NFFT; dl = lo - reg; dh = hi - reg
+    if dl or dh:
+        vv = np.asarray(f0, "f4"); vv = np.pad(vv, (0, max(0, S.shape[1] - len(vv))))[:S.shape[1]]  # the outline: what in the spectrum is slower than the harmonics, frame by frame
+        q = np.where(vv > 0, np.clip(.45 * SR / (np.maximum(vv, 50) * 2 ** (reg / 12)), 14, 110), 40.)[None]; c = np.fft.irfft(np.log(np.maximum(S, 1e-7)), axis=0); m = np.arange(len(c)); m = np.minimum(m, len(c) - m)[:, None]
+        E = np.fft.rfft(c * np.clip((1.6 * q - m) / (.6 * q), 0, 1), axis=0).real
+        g = np.linspace(0, SR / 2, 4096); st = dl + (dh - dl) * np.clip(np.log2(np.maximum(g, 1) / 800) / np.log2(2500 / 800), 0, 1); src = np.clip(np.interp(fb, g * 2 ** (st / 12), g) / (SR / NFFT), 0, S.shape[0] - 1)
+        i0 = np.clip(src.astype(int), 0, S.shape[0] - 2); t = (src - i0)[:, None]; S = S * np.exp(np.clip(E[i0] * (1 - t) + E[i0 + 1] * t - E, -3, 3))
     fr = librosa.mel_frequencies(n_mels=NMEL, fmin=FMIN, fmax=FMAX); mel = np.log(np.clip(_mb @ S, 1e-5, None)).T
     mel = mel + (P.get("tilt", 0.) * np.log2(np.clip(fr, 150, 9000) / 1000) + P.get("pres", 0.) * np.exp(-.5 * (np.log2(fr / 3000) / .5) ** 2))[None] * math.log(10) / 20; n = len(mel); f0 = np.asarray(f0[:n], "f4")
     v = f0 > 0; st = 12 * np.log2(interp_f0(f0)); sm = box(st, 21); f2 = np.where(v, 2 ** ((sm + P.get("vib", 1.) * (st - sm) + P.get("reg", 0.)) / 12), 0).astype("f4")
@@ -253,12 +263,12 @@ def _invent_one(job):
     try:
         o2, nm = invpath(out, singer); b = o2[:-4]
         if os.path.exists(o2) or not os.path.exists(out): return 0
-        z = dict(np.load(out)); z.pop("mel", None); n = len(z["ph"]); P = person(nm); x, f2 = alter(_audio(wav), z["f0"], P); mel, _, en, br, tilt = analyse(x, f2)
+        z = dict(np.load(out)); z.pop("mel", None); n = len(z["ph"]); vf = z["f0"][z["f0"] > 0]; P = person(nm, len(vf) > 0 and float(np.median(vf)) < 200); x, f2 = alter(_audio(wav), z["f0"], P); mel, _, en, br, tilt = analyse(x, f2)
         if abs(len(mel) - n) > 3: return 0
         fit = lambda a: np.pad(a, [(0, max(0, n - len(a)))] + [(0, 0)] * (a.ndim - 1), mode="edge")[:n]
         os.makedirs(os.path.dirname(o2), exist_ok=True); _save(b + ".mel.npy", fit(mel).astype("f2")); e = embed(x); _save(b + ".emb.npy", e if e is not None else np.zeros(192, "f4"))
         _save(b + ".alt.npy", melspec(x, *altp(o2))[0].astype("f2"))
-        z.update(f0=fit(f2), en=fit(en), br=fit(br), tilt=fit(tilt), singer=nm, made=json.dumps(dict(of=singer, **P)))
+        z.update(f0=fit(f2), en=fit(en), br=fit(br), tilt=fit(tilt), note=np.where(z["note"] > 0, z["note"] + P["reg"], 0).astype("f4"), singer=nm, made=json.dumps(dict(of=singer, **P)))
         np.savez(o2 + ".tmp.npz", **z); os.replace(o2 + ".tmp.npz", o2); return 1
     except Exception as e:
         print("skip", wav, repr(e)[:200], flush=True); return 0
@@ -343,7 +353,7 @@ def record():
             key, sp = altp(out); R["altered"][cid + "@alt"] = dict(id=cid + "@alt", kind="second analysis at another key and speed (same singer)", made_from=cid, settings=dict(key_semitones=round(key, 2), speed=round(sp, 3)))
         c2 = "/".join(o2.split("/")[-2:])[:-4]
         if os.path.exists(o2) and c2 not in R["altered"]:
-            R["altered"][c2] = dict(id=c2, kind="invented person: formants moved, tilt changed, re-sung by the vocoder on the pitch that was sung", made_from=cid, singer=nm, settings={a: round(float(v), 3) for a, v in person(nm).items()},
+            R["altered"][c2] = dict(id=c2, kind="invented person: formants moved, tilt changed, re-sung by the vocoder on the pitch that was sung", made_from=cid, singer=nm, settings=json.loads(str(np.load(o2)["made"])),
                                     made=time.strftime("%F", time.localtime(os.path.getmtime(o2))))
     for k, d in R.items():
         if d:
@@ -1353,17 +1363,24 @@ def snap(tag, stage="net", dl=False):
     open(f"{OWN}/logs/renders.log", "a").write("\n".join(out) + "\n")
 
 
-def people_check(wav, dl=False):
-    """Hear and measure the alteration that invents people: one real line, and the same line as three other people. Prints how different each voice is
-    (speaker-embedding similarity: 1 = the same voice) and whether anything else moved (words, pitch, breath, noise floor)."""
+ROUND2 = [("a lower voice with a longer throat", dict(reg=-4., lo=-2.4, hi=-2., tilt=-.5, pres=-1., vib=.85)), ("a higher, fuller voice with some air", dict(reg=3.5, lo=.8, hi=-2.2, tilt=-.6, pres=-2.5, breath=.3, vib=1.15)),
+          ("a lower voice with a darker top and more ring", dict(reg=-3., lo=-1., hi=-2.6, tilt=.4, pres=3.))]
+def people_check(wav, dl=False, singer=None):
+    """Hear and measure the alteration that invents people: one real line, and the same line as three other adults. Prints how far each voice is from
+    the original singer (speaker-embedding similarity to that singer's OTHER recordings, against the yardstick: two real singers of the same kind)
+    and whether anything else moved (words, pitch, breath, noise floor)."""
     y = load_wav(wav); y = y / max(1e-9, np.abs(y).max()) * .7; mel, f0, en, br, tilt = analyse(y); e0 = embed(y); out = os.path.expanduser("~/Downloads") if dl else f"{OWN}/renders"; os.makedirs(out, exist_ok=True)
-    floor = lambda x: float(np.percentile(melspec(x)[0].mean(1), 5)); w0 = heard(y); print(f"1 original: heard '{w0}'")
-    sf.write(f"{out}/own model - invented people check 1 (original).wav", np.stack([y, y], 1), SR, subtype="PCM_24")
-    for i, (P, lab) in enumerate([(person("X~1"), "altered recording"), (person("X~2"), "altered recording"), (dict(form=-3., tilt=-.4, vib=.85), "altered recording, further")]):
-        x, f2 = alter(y, f0, P); x = x / max(1e-9, np.abs(x).max()) * .7; e = embed(x); g = pitch(x, len(f0)); v = (g > 0) & (f2 > 0); _, _, _, br2, _ = analyse(x)
-        print(f"{i + 2} formants {P['form']:+.1f} semitones, tilt {P['tilt']:+.1f} dB/octave, vibrato x{P['vib']:.2f}: voice similarity to the original {float(e @ e0):.2f}; words {match(w0, heard(x)):.0%} the same; "
-              f"pitch {np.median(np.abs(1200 * np.log2(g[v] / f2[v]))):.0f} cents from what was sung; breath {np.nanmedian(br2) - np.nanmedian(br):+.1f} dB; noise floor {(floor(x) - floor(y)) * 8.7:+.1f} dB")
-        sf.write(f"{out}/own model - invented people check {i + 2} ({lab}).wav", np.stack([x, x], 1), SR, subtype="PCM_24")
+    singer = singer or next((q for q in wav.split("/") if os.path.isdir(f"{FEAT}/{q}")), None); E = {os.path.basename(d): np.stack([np.load(f) for f in sorted(glob.glob(f"{d}/*.emb.npy"))[::6]]) for d in glob.glob(f"{FEAT}/*") if "~" not in d and len(glob.glob(f"{d}/*.emb.npy")) > 60}
+    med = lambda s, e: float(np.median(E[s] @ e)); mean = {s: v.mean(0) / np.linalg.norm(v.mean(0)) for s, v in E.items()}
+    near = max((s for s in E if s != singer), key=lambda s: float(mean[s] @ mean[singer])) if singer in E and len(E) > 1 else None  # the real singer most like this one: the yardstick
+    floor = lambda x: float(np.percentile(melspec(x)[0].mean(1), 5)); w0 = heard(y); print(f"1 original ({singer}): heard '{w0}'")
+    if near: print(f"   yardstick: this clip against {singer}'s other recordings {med(singer, e0):.2f}; against {near}, the most similar other real singer, {med(near, e0):.2f}. An invented person should read at or below the second number.")
+    sf.write(f"{out}/own model - invented people round 2 - 1 (original).wav", np.stack([y, y], 1), SR, subtype="PCM_24")
+    for i, (lab, P) in enumerate(ROUND2):
+        x, f2 = alter(y, f0, P); x = x / max(1e-9, np.abs(x).max()) * .7; e = embed(x); g = pitch(x, len(f0)); v = (g > 0) & (f2 > 0); _, _, _, br2, _ = analyse(x, f2)
+        print(f"{i + 2} {lab} ({', '.join(f'{k} {v_:+g}' for k, v_ in P.items())}): similarity to {singer}'s other recordings {med(singer, e) if near else float('nan'):.2f}; words {match(w0, heard(x)):.0%} the same; "
+              f"pitch {np.median(np.abs(1200 * np.log2(g[v] / f2[v]))):.0f} cents from where it was moved to; breath {np.nanmedian(br2) - np.nanmedian(br):+.1f} dB; noise floor {(floor(x) - floor(y)) * 8.7:+.1f} dB")
+        sf.write(f"{out}/own model - invented people round 2 - {i + 2} (altered recording).wav", np.stack([x, x], 1), SR, subtype="PCM_24")
 
 
 def setup():

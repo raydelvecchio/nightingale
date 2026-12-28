@@ -1,10 +1,24 @@
 {
+ "neural-singer/diffsinger-azure-held-notes-after-life-1-3": {
+  "at": "2026-12-27 23:17",
+  "evidence": 1.12,
+  "judge": "2026-12-27 22:47",
+  "score": 73.4,
+  "stars": 3.52
+ },
  "neural-singer/diffsinger-azure-hold-me-close-tonight": {
   "at": "2026-12-27 20:33",
   "evidence": 0.7,
   "judge": "2026-12-27 18:53",
   "score": 64.0,
   "stars": 2.64
+ },
+ "neural-singer/diffsinger-azure-hook-128bpm": {
+  "at": "2026-12-27 23:17",
+  "evidence": 1.87,
+  "judge": "2026-12-27 22:47",
+  "score": 85.7,
+  "stars": 3.76
  },
  "neural-singer/diffsinger-canary-life-is-but-a-dream": {
   "at": "2026-12-27 20:33",
@@ -26,6 +40,27 @@
   "judge": "2026-12-27 18:53",
   "score": 35.1,
   "stars": 2.15
+ },
+ "neural-singer/diffsinger-leona-hook-128bpm-2": {
+  "at": "2026-12-27 23:17",
+  "evidence": 1.82,
+  "judge": "2026-12-27 22:47",
+  "score": 85.4,
+  "stars": 3.99
+ },
+ "neural-singer/diffsinger-tiger-dream-after-life-1-3": {
+  "at": "2026-12-27 23:17",
+  "evidence": 1.52,
+  "judge": "2026-12-27 22:47",
+  "score": 81.8,
+  "stars": 3.3
+ },
+ "neural-singer/diffsinger-tiger-held-notes-after-life-1-3": {
+  "at": "2026-12-27 23:17",
+  "evidence": 2.12,
+  "judge": "2026-12-27 22:47",
+  "score": 88.0,
+  "stars": 4.07
  },
  "neural-singer/diffsinger-tiger-hold-me-close-tonight": {
   "at": "2026-12-27 20:33",
@@ -156,6 +191,16 @@
  "song-model/voice-only-ace-step-1-5-turbo-take-2-whole-20-s-separate": {
   "at": "2026-12-27 22:40",
   "evidence": 1.04,
+  "history": [
+   [
+    "2026-12-27 22:31",
+    3.96
+   ],
+   [
+    "2026-12-27 22:47",
+    3.64
+   ]
+  ],
   "judge": "2026-12-27 22:31",
   "score": 71.1,
   "stars": 3.96

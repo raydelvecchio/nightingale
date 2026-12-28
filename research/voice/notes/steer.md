@@ -1,24 +1,88 @@
 # Steering sung vocals (`tools/steer.py`)
 
-Running notes. A fresh agent can continue from this file alone. Last update: 2026-12-27 22:40.
+Running notes. A fresh agent can continue from this file alone. Last update: 2026-12-27 23:30.
 
 ## What this is for
 
-The person asked for vocals that are steerable and sit in a track: on the song's tempo, key, swing and groove, with the voice placed where a producer would place it. `tools/steer.py` works on score text, rendered audio and song files, so it serves every engine (`tools/neural.py`, `tools/own.py`). It never edits those files.
+The person asked for vocals that are steerable and sit in a track: on the song's tempo, key, swing and groove, with the voice placed where a producer would place it. `tools/steer.py` works on score text, rendered audio and song files, so it serves every engine. The target is the studio's own model (`tools/own.py`); the neural singer is only a stand-in to test the measuring. It never edits `tools/own.py`, `tools/neural.py` or `tools/vocal.py`.
 
-## Limits on this computer (set by the person, 22:36)
+## Limits on this computer (set by the person)
 
-- One compute process at a time, at most 2 CPU threads, `nice -n 10`, under 3 GB of memory.
-- Short renders only (a 4-bar hook, not whole songs). Before launching anything: `memory_pressure | tail -1`, wait if free memory is under 30%.
-- Speech-to-text only when a check needs it, never in a loop.
-- The hand-built formant voice (`./nightingale vocal`) and the song model are ended: the engines are neural (the bar) and own (the main bet).
+- One compute process at a time, at most 2 CPU threads, `nice -n 10`, under 3 GB of memory. Before launching anything: `memory_pressure | tail -1`, wait if free memory is under 30% (`steer.py` does this itself before it sings or renders).
+- Short renders only (a 4-bar hook, not whole songs). Speech-to-text only when a check needs it (`check` without `--fast`), never in a loop.
+- Every learning action is one appended line in `research/voice/LOG.md` (`printf '%s\n' '- MM-DD HH:MM [steering] ...' >> research/voice/LOG.md`). Caches derived from recordings go under `TEMPORARY/steer/`; small learned tables stay in `models/steer/`.
+- No listening files from the neural singer. "steer test - ..." files only from the own model, and only once they measure well.
 
-`steer.py` caps its own threads at 2 and runs the engines capped as well.
+## Commands (run from the repo root, all with `nice -n 10 .venv/bin/python tools/steer.py ...`)
 
-## State
+    fit SCORE SONG [--out NEW] [--half] [--straight] [--snap] [--range A3-E5]   score on the song's tempo, key, swing, groove
+    fit SCORE --bpm N --key "X minor" [--swing N]
+    from AUDIO [--dry]                         tempo, beats, bar lines, key, loud parts of any track -> songs/NAME.track.json + songs/NAME_vocal.txt
+    check SCORE [SET] [SOUND] [--song SONG] [--tol 20] [--fast] [--each]        vowel starts vs beat (ms), notes (cents), words heard
+    lock SCORE [--engine own|neural] [--tol 10] [--feel late=12|early=8|human=15] [--sound S] [--voice V] [--rounds 4]
+    harmony SCORE SOUND third|fifth|octave|low [--song SONG] [--bar N]
+    double SCORE SOUND [--wide]
+    adlibs SCORE [SOUND] [--write]
+    place SCORE SONG [--bar N] [--write NAME] [--short] [--level -11] [--back A,B]
+    click SCORE SET SOUND OUT.wav [--song SONG]
+    prove [own|neural] [--voice V] [--bpm 128,140] [--lines 12] [--takes 2]     which sounds make a vowel early or late
+    learn [--hold SINGER] [--dry]              teach and test the timing ruler (needs the hand-marked singers in TEMPORARY)
 
-Being built. Sections below are filled in as each command is proven.
+Derived scores and songs are written to `songs/` (stays on this computer). Set names use letters, numbers and `_` only, because song files and `./nightingale hear` need that.
+
+## The timing ruler (the "ear"), and how far to trust it
+
+Both engines put the vowel on the written beat in what they feed their model, so what is measured is the model's own drift plus the ruler's error. The ruler therefore had to be proven first.
+
+- What it is: a small network (numpy only at run time) that names each 5 ms of sound as one of 8 kinds (pause, vowel, nasal, glide, buzz, hiss, stop, plosive), then a search for the vowel starts that best fit the score, within 150 ms of where each is written. It knows from the score which sounds stand before each vowel. Weights: `models/steer/ear.npz` (not committed; `steer.py learn` rebuilds them in about a minute).
+- Learned from the hand-marked English singing set in `TEMPORARY/own/data` (3 real singers, 2,700 clips, about 7.3 hours). It is never taught on engine output, so it stays an independent reference.
+- On songs it never saw (3,642 vowel starts): half within 6.5 ms, 82% within 20 ms, mean miss 15.8 ms. After p t k b d g, m n, z v: 90% within 10 to 13 ms. After l r w y h ("gradual starts"): half within 10 to 12 ms, with rare misses over 100 ms; these are marked `(gradual start)`, get a wider tolerance (30 ms) and move less in `lock`. A start the ruler is unsure of is printed with `?` and left out of the averages.
+- Against the neural singer's own fed boundaries (167 vowel starts, 3 voices, 128 and 140 BPM): -4 ms mean, half within 7 ms; nasals +1 ± 10, stops -3 ± 7, plosives -1 ± 6, glides -6 ± 30, h -16 ± 19.
+- Consequence: a mean miss under about 10 ms is at the ruler's floor. `lock` cannot honestly claim better than that.
+
+## For the own model (timing measured at acoustic step about 6,000, 23:25)
+
+`steer.py prove own --takes 2`: 12 test lines, 2 takes each, at 128 and 140 BPM, 576 vowel starts; the vowel start heard by the ruler against the boundary `own.timeline` fed (= the written beat). + is late.
+
+| | 128 BPM | 140 BPM |
+| --- | --- | --- |
+| all vowels | +3 ms, spread 23, mean miss 13 (265 timed, 23 unclear) | -0 ms, spread 20, mean miss 11 (259 timed, 29 unclear) |
+| sharp starts (p t k b d g s f m n ...) | +3 ms, spread 16, mean miss 10 | +0 ms, spread 18, mean miss 9 |
+| gradual starts (l r w y h) | +4 ms, spread 38, mean miss 24 | -2 ms, spread 26, mean miss 18 |
+
+- The model sings on the beat to within what the ruler can tell. There is no overall early or late lean to fix.
+- One sound is consistently late: the vowel after CH opens +17 ms (128 BPM, 10 cases) and +28 ms (140 BPM, 9 cases) after the fed boundary. CH is fed 126 to 130 ms long; shortening it by about 20 ms, or starting it earlier, would centre it.
+- Loose but not leaning: after R (+20 ± 44 at 128, 0 ± 25 at 140), L (-4 ± 38, -9 ± 35), Y (0 ± 58 at 128), and at 140 BPM after D (-11 ± 30) and DH (-7 ± 36). Part of this is the ruler (gradual starts), part is the model blurring a short consonant into the vowel. DH is fed only 47 ms long.
+- Everything else is within ±8 ms on average at both tempos (S, F, K, T, B, G, M, N, V, Z, SH, W, HH).
+- About 9% of vowel starts were too unclear to time (8% at 128, 10% at 140): where the consonant before the vowel is not audible as a separate sound. Worth comparing with the word-ending numbers in `judge.py`.
+- An older render (`sounds/grid-own/hook`, early checkpoint) measured -6 ms, spread 31, with 2 of 11 unclear; the new checkpoint is tighter.
+
+## What works, with numbers
+
+- `fit`: grid.txt 128 -> 130 BPM house (key unchanged, starts move 0 to 2 ms with the groove); -> techno 136 BPM F minor (every note 4 semitones down, range C3 to C5); `--bpm 174 --key "C major"` keeps the notes (relative key) and warns on short syllables; fitting back to 128 A minor gives the original score exactly.
+- `check`: on the neural stand-in's hook: +0 ms mean, spread 7, mean miss 5, 11 of 11 timed. Pitch is read inside each vowel only (consonants are often already on the next note).
+- `from` on three rendered songs whose truth is in their song files: tempo 130.00, 140.00, 144.00 BPM (all exact); key right on 2 of 3 (A minor, F minor; the third was heard as E minor instead of A minor, the neighbouring key a fifth up, which shares 6 of 7 notes); bar line right on 2 of 3 (one was 2 beats off). So: tempo can be trusted, key and bar line need the `!` close-call warnings and a listen. Takes about 2 seconds and 0.6 GB per track.
+- `prove`: see "For the own model".
+
+## Not proven yet (next steps, in order)
+
+1. `lock --engine own` on a 4-bar hook: before and after numbers. Expect little gain, since the model already sits near the ruler's floor; the use is `--feel` and fixing single syllables.
+2. `place --write NAME --short`: render through `bin/tt`, check the stem. The recipe `lead=1 level=-11` was rated 4 of 5 by the person.
+3. `harmony`, `double`, `adlibs`: written, not yet run end to end.
+4. The whole chain once (grid.txt fitted to a starter in another tempo and key, sung by the own model, locked, harmonised, placed, rendered), then two "steer test - ..." files to Downloads if the numbers are good.
+5. Swing and groove: `fit` moves syllables by the same formula the renderer uses (`steptime`), but this is only checked on paper; `place` prints the renderer's own start step against it.
+
+## Plan: timing feel learned from real house acapellas
+
+When the data agent has labelled the house acapellas, `steer.py` should learn a small table, `models/steer/feel-house.json`, instead of using rules:
+
+- by position in the bar (16 steps) and by the kind of sound before the vowel: how many ms early or late real singers land, and the spread;
+- phrase lengths in beats, where phrases start in the bar, how long the gaps are and where breaths go, how often a line repeats.
+
+`lock --feel learned` would aim each syllable at the table's offset instead of 0, and `fit` and `adlibs` would use the phrase numbers to warn when a line is longer than singers go without a breath or starts where toplines rarely start. The table is numbers only, so it can stay in `models/steer/`.
 
 ## Requests
 
-(none yet)
+- Data agent: for each acapella, one JSON line per file under `TEMPORARY/steer/labels/`, with `bpm`, `first_bar` (seconds of the first bar line), and `syllables`: a list of `[vowel_start_seconds, end_seconds, "sound before the vowel" or "", midi or null]`. Vowel starts can come from `steer.measure` if words and rough times are known; tell me if you want me to run the ruler over your alignments instead. No track or artist names in the file names.
+- Own model agent: see "For the own model" (CH late by 17 to 28 ms; DH very short). Nothing else needed: `own.timeline` and `own.perform` already give what `prove` uses.
+- Coordinator: decide whether `models/steer/ear.npz` (about 1 MB of weights learned from a non-commercial singing set) may be committed. Until then a fresh checkout needs `steer.py learn` once, which needs that set in `TEMPORARY/`.

@@ -388,15 +388,17 @@ def look(stem, rest=None, f0=None, n=4096):
             lk = np.zeros(nb); lkg = np.zeros(nb); PRx = np.abs(Rx) ** 2; Xr = (Sc[:nb * tb] * np.conj(Rx)).real
             for a_, b_ in zip(e[:-1], e[1:]):
                 f_ = fb[:, a_:b_]; num = (Xr[:, a_:b_] * f_).reshape(nb, -1).sum(1); den = (PRx[:, a_:b_] * f_).reshape(nb, -1).sum(1)
-                h = np.clip(np.convolve(num, ker, "same") / (np.convolve(den, ker, "same") + 1e-20), 0, 1)  # the band's gain in the stem, averaged over about 3 s so chance agreement cancels
-                lk += h ** 2 * PRx[:, a_:b_].reshape(nb, -1).sum(1); lkg += h ** 2 * (PRx[:, a_:b_] * gb).reshape(nb, -1).sum(1)
+                allp = PRx[:, a_:b_].reshape(nb, -1).sum(1)
+                # the band's gain in the stem, averaged over about 3 s so chance agreement cancels; where little of the band falls outside the voice the gain is pulled to zero, not guessed
+                h = np.clip(np.convolve(num, ker, "same") / (np.convolve(den, ker, "same") + .1 * np.convolve(allp, ker, "same") + 1e-20), 0, 1)
+                lk += h ** 2 * allp; lkg += h ** 2 * (PRx[:, a_:b_] * gb).reshape(nb, -1).sum(1)
             return lk, lkg
         lk, lkg = est(Rc[:nb * tb])
         # the same measurement against the rest moved in time, where nothing can truly agree: what chance alone gives. Only what stands above it counts
-        null = [est(np.roll(Rc[:nb * tb], k, 0)) for k in (14, 23, 39)]; lk0 = np.median([q[0] for q in null], 0); lkg0 = np.median([q[1] for q in null], 0)
+        null = [est(np.roll(Rc[:nb * tb], k, 0)) for k in (-61, -37, -17, 13, 29, 53)]; lk0 = np.sort([q[0].sum() for q in null])[-2]; lkg0 = np.sort([q[1].sum() for q in null])[-2]
         vb = v[:nb * tb].reshape(nb, tb).sum(1) > 0; pv_ = pt[:nb * tb].reshape(nb, tb)[vb].sum() + 1e-20
-        m["leak"] = dB(max(0., lk[vb].sum() - lk0[vb].sum()) / pv_ + 1e-9); m["leak_floor"] = dB(lk0[vb].sum() / pv_)
-        if gap.sum() > 20: m["leak_gap"] = dB(max(0., lkg.sum() - lkg0.sum()) / gap[:nb * tb].sum() / act + 1e-9); m["leak_gap_floor"] = dB(lkg0.sum() / gap[:nb * tb].sum() / act)
+        m["leak"] = dB(max(0., lk.sum() - lk0) / pv_ + 1e-9); m["leak_floor"] = dB(lk0 / pv_)
+        if gap.sum() > 20: m["leak_gap"] = dB(max(0., lkg.sum() - lkg0) / gap[:nb * tb].sum() / act + 1e-9); m["leak_gap_floor"] = dB(lkg0 / gap[:nb * tb].sum() / act)
         m["rest_level"] = dB(PR[v].sum(1).mean() / act) if v.sum() else None
     # how the sound rings after a phrase ends
     lv = 10 * np.log10(pt + 1e-20); tails = []

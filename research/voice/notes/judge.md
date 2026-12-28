@@ -232,19 +232,30 @@ The scratch scripts that ran these were lost in a restart; the hooks in `tools/j
 4. After every batch of ratings: `train`, `auditions`, and read the forecast line.
 
 <!-- sweep -->
-## Render settings of the own model's current checkpoint (`judge.py sweep`, 2026-12-27 23:09)
+## Render settings of the own model's current checkpoint (`judge.py sweep`, 2026-12-27 23:17)
 
-Checkpoint: step 5000 of `models/own/ckpt/acoustic.pt`. Line: `hook` of `scores/grid.txt`, one seed. Each setting was moved alone away from the model's default. Best first: ordered by the sum of ranks on words heard, word endings and harmonics over gaps (mud).
+Checkpoint: step 6000 of `models/own/ckpt/acoustic.pt` (a copy taken at 23:10). Line: `hook` of `scores/grid.txt`, each setting sung with 3 seeds and averaged (words heard also shows the lowest and highest seed). Each setting was moved alone away from the model's default, then the best of each were sung together. Best first: ordered by the sum of ranks on words heard, word endings and harmonics over gaps (mud).
 
 | setting | words heard | word endings | pitch | timing | air | low-mid | harmonics over gaps | judge 1-5 | fools 0-100 | rank sum |
 |---|---|---|---|---|---|---|---|---|---|---|
-| `default` | 60% | 2 of 6 | 15 cents, 91% in tune | -65 ms, ±81 ms | -34 | 8 | 35 | 3.2 | 53 | 4.5 |
-| `depth=0.3` | 90% | 2 of 6 | 16 cents, 91% in tune | -42 ms, ±62 ms | -35 | 8 | 33 | 3.0 | 42 | 4.5 |
+| `sharp=2.5` | 81% (64% to 90%) | 2.67 of 6 | 16 cents, 91% in tune | -51 ms, ±73 ms | -33 | 4 | 38 | 3.6 | 65 | 7.0 |
+| `depth=0` | 90% (90% to 90%) | 2.33 of 6 | 14 cents, 91% in tune | -54 ms, ±73 ms | -35 | 6 | 37 | 3.3 | 44 | 17.5 |
+| `depth=0 sharp=2.5` | 90% (90% to 90%) | 2.33 of 6 | 14 cents, 91% in tune | -54 ms, ±73 ms | -35 | 6 | 37 | 3.3 | 44 | 17.5 |
+| `default` | 80% (73% to 90%) | 2.33 of 6 | 15 cents, 91% in tune | -58 ms, ±77 ms | -34 | 6 | 37 | 3.5 | 63 | 18.0 |
+| `depth=0.7` | 36% (22% to 60%) | 2.33 of 6 | 15 cents, 91% in tune | -53 ms, ±78 ms | -33 | 5 | 39 | 3.7 | 71 | 20.0 |
+| `life=1.5` | 72% (48% to 90%) | 2.33 of 6 | 15 cents, 88% in tune | -57 ms, ±78 ms | -33 | 6 | 37 | 3.6 | 64 | 20.0 |
+| `sharp=1.5` | 74% (60% to 90%) | 2.33 of 6 | 15 cents, 91% in tune | -54 ms, ±78 ms | -33 | 5 | 37 | 3.5 | 65 | 20.0 |
+| `depth=0.3` | 90% (90% to 90%) | 2.33 of 6 | 15 cents, 91% in tune | -50 ms, ±72 ms | -35 | 6 | 36 | 3.3 | 53 | 20.0 |
+| `steps=12` | 63% (40% to 90%) | 2.33 of 6 | 15 cents, 91% in tune | -58 ms, ±77 ms | -34 | 6 | 37 | 3.5 | 63 | 21.0 |
+| `steps=48` | 74% (60% to 90%) | 2.33 of 6 | 15 cents, 91% in tune | -58 ms, ±77 ms | -34 | 6 | 37 | 3.5 | 63 | 21.5 |
+| `life=0.5` | 80% (73% to 90%) | 2.33 of 6 | 13 cents, 88% in tune | -48 ms, ±61 ms | -35 | 6 | 36 | 3.4 | 62 | 22.5 |
+| `clarity=1.5` | 65% (48% to 74%) | 2.33 of 6 | 12 cents, 88% in tune | -58 ms, ±67 ms | -33 | 6 | 36 | 3.7 | 64 | 29.0 |
+| `clarity=3` | 25% (0% to 56%) | 1.33 of 6 | 12 cents, 88% in tune | -72 ms, ±65 ms | -33 | 7 | 34 | 3.5 | 60 | 39.0 |
 | DiffSinger, the same line (the 4-star bar) | 100% | 4 of 6 | 10 cents, 91% in tune | -48 ms, ±64 ms | -27 | 7 | 45 | 3.7 | 85 |  |
 | the last take of the own model the person rated (early-alto-hook-12k-steps: 2 stars) | 73% | 3 of 6 | 6 cents, 100% in tune | -65 ms, ±82 ms | -35 | 7 | 37 | 2.2 | 36 |  |
 
-Best setting: `default` (file `models/judge/sweep/step5000/hook default.wav`). The default is not beaten by any single setting on the three together.
-Against the last take the person rated on this line: words heard 73% to 60% (worse); word endings 3 of 6 to 2 of 6 (worse); mud (harmonics over the gaps) 37 to 35 dB (worse). Does not beat it on all three: not worth their ears yet.
+Best setting: `sharp=2.5` (its best-understood render: `models/judge/sweep/step6000/hook sharp=2.5 seed2.wav`). Against the default: words heard 80% to 81% (better); word endings 2.33 of 6 to 2.67 of 6 (better); mud (harmonics over the gaps) 37 to 38 dB (the same).
+Against the last take the person rated on this line: words heard 73% to 81% (better); word endings 3 of 6 to 2.67 of 6 (worse); mud (harmonics over the gaps) 37 to 38 dB (the same). Does not beat it on all three: not worth their ears yet.
 
-Read it with care: one seed per setting, so a difference of one word or one word ending between two settings is within chance; trust a setting only when it wins by more, or wins again on the next checkpoint. How the columns are measured is under the progress table.
+Read it with care: 3 seeds per setting. The same checkpoint and settings give 'words heard' anywhere in the range shown, so a difference smaller than that range between two settings is chance; trust a setting only when it wins by more, or wins again on the next checkpoint. How the columns are measured is under the progress table.
 <!-- /sweep -->
