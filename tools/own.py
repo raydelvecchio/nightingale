@@ -30,7 +30,15 @@ Voices
     temp     0..1    how large the chance is that the flow decoder starts from (1 = as trained; lower = steadier loudness inside held notes, the decoder's detail and the word endings kept; default .6, where the flutter equals a real alto's)
     apart    0..1    how much further than learned the voice is moved from the average of all voices (0 = as learned): more of what makes this singer different
     room     0..1.5  the room the voice is in (a model with the room input): 0 = a dry studio (default), 1 = the reverb of a typical house record
-    accent   american | southern | london | caribbean | westafrican | spanish | native, with an optional amount (london:0.7): how the words are pronounced (version 3, once that accent has been heard)
+    endlift  0..6    decibels the release of every word-final stop is raised above about 2 kHz (a producer's consonant lift; 0 = as sung; about 2.5 brings the model's endings level with real singers')
+    ends     0..1    depth by sound: the depth at which the last consonant of every word is drawn while the rest is drawn at `depth` (0 = off; .3 = endings from the smooth picture, as at depth .3)
+    cdepth   0..1    the same for every consonant (0 = off)
+    likeness 1..2    how far the voice is pushed toward the named singer and away from "no singer named" (1 = off; 1.5 raises likeness; three passes a step instead of two)
+    even     0..1    how much of the slow loudness wander inside held vowels is taken out (0 = as sung; a note's own rise, fall and swell stay)
+    sharpto  0..1    `sharp` is applied only up to this point of the way from noise to sound (1 = all the way): the push stays on the voice and the words, the finish is left unsharpened
+    lang     en | it | es | de | fr | zh | ja | ko | ru   the language the model is told the line is in (default: English)
+    accent   american | southern | england | caribbean | westafrican | spanish | native, with an optional amount (england:0.7): how the words are pronounced (version 3, once that accent has been heard).
+             england = standard southern English speech (the slot the clips label `london`; they are not London voices); westafrican = Nigerian English
   Any singer the model learned is a voice by its own id (--voice ES-Soprano-1); `own.py cast` sings the same lines in a list of clearly different real singers.
   A render sings with the checkpoints named in models/own/ckpt/use.json when it holds any (`own.py use`), else with the newest; OWN_ACOUSTIC / OWN_PITCH name one outright.
   In a score, `take body=NAME` picks the voice (ana, leo, nox, wisp, belt exist, so every vocal.py score sings unchanged), and a take may override
@@ -81,6 +89,7 @@ NSPK = 96
 # How the words are pronounced, apart from which language they are and who sings: a table of its own (16 slots, the rest spare). "any" = not known
 # or not asked for; "native" = a language sung by its own speakers. An accent is learned from people who sing or talk that way, never made by bending sound.
 ACCENTS = ["any", "native", "american", "southern", "london", "caribbean", "westafrican", "spanish"]; NACC = 16
+ACCENT_AKA = dict(england="london", nigerian="westafrican")  # `london` is the label the Southern English speech set came with: standard southern voices of England, not London voices, so it is asked for as `england`
 LANGS = ["en", "it", "es", "de", "fr", "zh", "ja", "ko", "ru", "xx"]; SRCS = ["real", "teacher", "house", "song", "spoken"]  # also the styles a voice can be asked to sing in ("studio" = "real")
 GLANG = dict(English="en", Italian="it", Spanish="es", German="de", French="fr", Chinese="zh", Japanese="ja", Korean="ko", Russian="ru")
 DATA = f"{ROOT}/TEMPORARY/own/data"  # every recording, altered copy and analysed feature: temporary by the studio's rule, emptied when training ends (own.py forget)
@@ -618,6 +627,10 @@ class Data:
         a = str(z["accent"]) if "accent" in z.files else ""; acc = ACCENTS.index(a) if a in ACCENTS else ACCENTS.index("native") if lang and src == 0 else 0
         wet = bool(z["wet"]) if "wet" in z.files else False; rv = fl = None; side = _side(f) if src in (1, 2) else {}
         tk = side.get("teacher") if src == 1 else None; ahead = isinstance(tk, dict) and tk.get("kind") in AHEAD  # a teacher line of a kind that is drawn ahead of the ordinary ones
+        if isinstance(tk, dict) and tk.get("kind") == "house" and float(tk.get("keep") or 0) >= .5: return None  # the first, half-rule house lines release 22% of their final stops (other kinds 46 to 66%): not a lesson
+        nofin = None
+        if src == 1 and os.environ.get("OWN_TEACHENDS", "0") != "1":  # the teacher's word endings are not a lesson (its released endings stand 10 dB under the vowel, people's level with it): those frames weigh nothing
+            sq = z["seq"]; wd = z["word"]; fin_ = [i for i, p_ in enumerate(sq) if PH[int(p_)] in RELS and (i + 1 >= len(sq) or wd[i + 1] != wd[i] or int(sq[i + 1]) in (PID["SP"], PID["AP"]))]; nofin = np.isin(z["idx"][:n], fin_)
         if src == 2 and not side: return None  # a house clip whose recording and sidecar are gone: the data work withdrew or re-cut it, so its analysis is not a lesson
         # A house clip may teach a singer's tone and never the sounds of words when its labels were made under the aligner's bar, or when it is wet: the
         # room proof (12-28) found singers learned from wet lessons sang 44% of the words against 87% learned dry.
@@ -627,7 +640,7 @@ class Data:
             if t is None:  # the data agent's numbers: its tail is against the phrase's last 0.1 s, about 10 dB under the loud level; else from how fast the sound falls
                 t = rm_["tail_db"] - 10. if rm_.get("tail_db") is not None else max(-45., -18. / rm_["decay_s"] - 10.) if (rm_.get("decay_s") or 0) > .05 else float(z["rtail"]) - 10. if "rtail" in z.files and np.isfinite(z["rtail"]) else None
             rv = roomvec(t, bool(rm_.get("echo")) if rm_ else bool(z["recho"]) if "recho" in z.files else False, rm_.get("band_db") if rm_ else float(z["rband"]) if "rband" in z.files else None); fl = wetfloor(m, g0)
-        return dict(f=f, nm=nm, inv="~" in nm, emb=emb, src=src, lang=lang, acc=acc, wet=wet, room=rv, floor=fl, tone=tone, ahead=ahead, cat=_cat(src, str(z["origin"]) if "origin" in z.files else "", lang, nm.startswith("VS-")), bpm=float(z["bpm"]) if "bpm" in z.files else 0.,
+        return dict(f=f, nm=nm, inv="~" in nm, emb=emb, src=src, lang=lang, acc=acc, wet=wet, room=rv, floor=fl, tone=tone, ahead=ahead, nofin=nofin, cat=_cat(src, str(z["origin"]) if "origin" in z.files else "", lang, nm.startswith("VS-")), bpm=float(z["bpm"]) if "bpm" in z.files else 0.,
                     f0=fi, uv=(f0 <= 0), ph=ph.astype("u1"), note=note.astype("f2"), noteok=noteok, tech=z["tech"], n=n, alt=os.path.exists(f[:-4] + ".alt.npy"), fast=False,
                     raw=(z["en"][:n], z["br"][:n], z["tilt"][:n], z["idx"][:n], z["seq"], z["dur"], z["word"], st))
 
@@ -803,19 +816,23 @@ class Flow(nn.Module):
         e = (s(xt, t, c, v) - (x1 - x0)) ** 2; return ((e * w).sum() if w.dim() == 3 else (e.mean(-1) * w).sum()) / w.sum().clamp_min(1.)  # w per frame, or per frame and band
 
     @torch.no_grad()
-    def sample(s, c, dim, steps=24, x1=None, start=0., gen=None, g=1., v=None, c0=None, gv=1.):
+    def sample(s, c, dim, steps=24, x1=None, start=0., gen=None, g=1., v=None, c0=None, gv=1., gto=1., fs=None):
         if isinstance(gen, np.ndarray): x = torch.as_tensor(gen[:c.shape[1]], device=c.device)[None].expand(c.shape[0], -1, -1).clone()  # noise made by `anchored`
         elif isinstance(gen, int): x = torch.as_tensor(np.random.default_rng(gen).standard_normal((c.shape[1], dim), dtype="f4"), device=c.device)[None].expand(c.shape[0], -1, -1).clone()  # frame by frame, in order
         else: x = torch.randn(c.shape[0], c.shape[1], dim, device=c.device, generator=gen)
-        if x1 is not None and start > 0: x = start * x1 + (1 - start) * x
+        x0 = x
+        if x1 is not None and start > 0: x = start * x1 + (1 - start) * x0
         ts = torch.linspace(start, 1, steps + 1, device=c.device)
+        # fs: per frame, the time at which the flow takes over from the smooth picture (depth by sound). Until then a frame is the smooth picture noised to the current time
+        hold = (lambda y, t: y) if fs is None or x1 is None else (lambda y, t: torch.where((fs > t)[..., None], t * x1 + (1 - t) * x0, y))
+        x = hold(x, ts[0])
         def vel(x, t):  # g: away from "no instructions at all" (sharp); gv: away from the same line with no voice named (likeness; c0 is that line's conditioning)
             tt = t.expand(len(x)); o = s(x, tt, c, v)
-            if g != 1: u = s(x, tt, torch.zeros_like(c), None if v is None else torch.zeros_like(v)); o = u + g * (o - u)
+            if g != 1 and float(t) < gto: u = s(x, tt, torch.zeros_like(c), None if v is None else torch.zeros_like(v)); o = u + g * (o - u)  # gto: guidance only in the first part of the way (the last steps finish the sound unpushed)
             if gv != 1 and c0 is not None: u = s(x, tt, c0, None if v is None else torch.zeros_like(v)); o = u + gv * (o - u)
             return o
         for a, b in zip(ts[:-1], ts[1:]):  # midpoint rule: half as many errors as plain Euler for the same cost x2
-            xm = x + (b - a) / 2 * vel(x, a); x = x + (b - a) * vel(xm, (a + b) / 2)
+            xm = hold(x + (b - a) / 2 * vel(x, a), (a + b) / 2); x = hold(x + (b - a) * vel(xm, (a + b) / 2), b)
         return x
 
 
@@ -855,12 +872,12 @@ class Acoustic(nn.Module):
         return (((aux - x).abs() * w).sum() if w.dim() == 3 else ((aux - x).abs().mean(-1) * w).sum()) / w.sum().clamp_min(1.), s.flow.loss(x, c, w, FLOWT, s.cfg["drop"], s._voice if s.cfg.get("film") else None)
 
     @torch.no_grad()
-    def sing(s, *a, steps=24, start=.5, gen=None, aux_only=False, g=1., gv=1.):
+    def sing(s, *a, steps=24, start=.5, gen=None, aux_only=False, g=1., gv=1., gto=1., fs=None):
         c, aux = s.cond(*a); v = s._voice if s.cfg.get("film") else None; c0 = None
         if gv != 1 and s.cfg.get("vdrop"):  # likeness: the same line with no voice named is the answer to push away from, in the smooth picture and in the flow
             a0 = list(a); a0[2] = torch.zeros_like(s._voice); c0, aux0 = s.cond(*a0); aux = aux0 + gv * (aux - aux0)
         if aux_only: return aux * MSD + MMU
-        return s.flow.sample(c, NMEL, steps, aux, start, gen, g if s.cfg["drop"] else 1., v, c0, gv) * MSD + MMU
+        return s.flow.sample(c, NMEL, steps, aux, start, gen, g if s.cfg["drop"] else 1., v, c0, gv, gto, fs) * MSD + MMU
 
 
 PSC = 2.  # pitch is trained as semitones away from the written note, / PSC
@@ -1055,6 +1072,7 @@ def batch_ac(D, B, T, rng):
             n2 = len(q[0]); a = rng.integers(0, max(1, n2 - T + 1)); L = min(n2, a + T) - a; ix = np.minimum(q[0][a:a + L], len(m) - 1); ph = it["ph"][ix]; X["mel"][b, :L] = m[ix]
         else: n2 = min(len(m), int(n / sp)); a = rng.integers(0, max(1, n2 - T + 1)); L = min(n2, a + T) - a; ix = np.clip(np.round(np.arange(a, a + L) * sp).astype(int), 0, n - 1); ph = it["ph"][ix]; X["mel"][b, :L] = m[a:a + L]
         w = np.where(ph >= REL0, RW, np.where(ISC[ph], CW, 1.)); X["ph"][b, :L] = ph
+        if it.get("nofin") is not None: w = np.where(it["nofin"][ix], 0., w)  # a teacher's word-final stops: no lesson
         if not D.room: X["w"][b, :L] = w
         elif it.get("room") is None: X["w"][b, :L] = w[:, None]; X["room"][b] = DRY if rv is None else rv if rng.random() > .1 else 0.
         else:  # a wet clip is trusted where the voice is: not between its phrases (ring and leftover band), and less in the bands where those sit
@@ -1285,7 +1303,7 @@ def timeline(syl, durs, lead=.45, tail=.4):
 
 
 # ---------------------------------------------------------------- voices
-VKEYS = dict(mix="", pitch="", breath=0., tension=0., energy=0., vibrato=1., tech="", oct=0., steps=24., depth=.3, life=1., clarity=0., sharp=1., tune=.7, style="", like="", ref="", size=0., ending=0., accent="", temp=.6, room=0., apart=0., likeness=1., lang="", even=0.)
+VKEYS = dict(mix="", pitch="", breath=0., tension=0., energy=0., vibrato=1., tech="", oct=0., steps=24., depth=.3, life=1., clarity=0., sharp=1., tune=.7, style="", like="", ref="", size=0., ending=0., accent="", temp=.6, room=0., apart=0., likeness=1., lang="", even=0., sharpto=1., ends=0., cdepth=0., endlift=0.)
 # Settings are the ones measured to keep the words (models/own/src/range_test.py, 12-28): belt was tension 1.5, energy 1.5, tech mix, which an accented word
 # pushed past where words survive (0 to 10% heard); wisp was breath 1.5, tension -1 (78%; now 96% at the same darkness of tone).
 BUILTIN = dict(  # the names vocal.py scores already use, sung by learned singers; replaced by better ones as more singers are trained
@@ -1356,7 +1374,7 @@ ACCENT_RULES = dict(spanish=dict(
 
 def accent_rule(V, net=None):
     """(rules, amount) when the voice asks for an accent that is made by rule: one the model has a table for and has not learned from labelled people."""
-    nm, _, k = V.get("accent", "").partition(":")
+    nm, _, k = V.get("accent", "").partition(":"); nm = ACCENT_AKA.get(nm, nm)
     if nm not in ACCENT_RULES: return None, 0.
     acc = getattr(net, "acc", None) if net is not None else None
     if acc is not None and nm in ACCENTS and float(acc.weight[ACCENTS.index(nm)].abs().max()) > 0: return None, 0.  # learned from people: the learned input is used instead
@@ -1499,10 +1517,10 @@ def sing_pitch(tl, V, seed, own=None):
 
 
 def _accent(V, net):
-    """accent=london, accent=spanish:0.7: the accent as a direction with an amount, for a model that has the input (version 3) and has heard that accent."""
-    nm, _, k = V.get("accent", "").partition(":")
+    """accent=england, accent=spanish:0.7: the accent as a direction with an amount, for a model that has the input (version 3) and has heard that accent."""
+    nm, _, k = V.get("accent", "").partition(":"); nm = ACCENT_AKA.get(nm, nm)
     if not nm or not getattr(net, "acc", None): return None
-    if nm not in ACCENTS: raise ValueError(f"an accent is one of: {', '.join(ACCENTS[1:])}, with an optional amount as in london:0.7 (not '{V['accent']}')")
+    if nm not in ACCENTS: raise ValueError(f"an accent is one of: {', '.join('england' if a == 'london' else a for a in ACCENTS[1:])}, with an optional amount as in england:0.7 (not '{V['accent']}')")
     if float(net.acc.weight[ACCENTS.index(nm)].abs().max()) == 0 and nm in ACCENT_RULES: return None  # not learned from people yet: made by rule (accented)
     if float(net.acc.weight[ACCENTS.index(nm)].abs().max()) == 0: raise ValueError(f"this model has not heard the accent '{nm}' yet: no clip labelled with it has been trained on (accents are learned from people who sing or talk that way)")
     return (float(k or 1) * net.acc.weight[ACCENTS.index(nm)])[None]
@@ -1566,18 +1584,42 @@ def perform(syl, V, seed=1, lead=.45, stage="net", f0=None):
     if V.get("lang") and V["lang"] not in LANGS: raise ValueError(f"a language is one of: {', '.join(LANGS[:-1])} (not '{V['lang']}')")
     lang_ = torch.tensor([LANGS.index(V["lang"])], device=DEV) if V.get("lang") and net.cfg.get("dom") else None
     ph_, pos_ = sounds(tl, V, ck)
-    mel = net.sing(T(ph_), T(hz), e, T(tech), T(controls(tl, V, live, ph_ if ck.get("rel") else None)), T(pos_), lang_, _style(V, net), torch.tensor([V["size"] / 12], device=DEV) if net.cfg.get("shift") else None, None, _accent(V, net), _room(V, net), steps=int(V["steps"]), start=1 - float(os.environ.get("OWN_DEPTH", V["depth"])), gen=g, aux_only=float(os.environ.get("OWN_DEPTH", V["depth"])) <= 0, g=float(os.environ.get("OWN_SHARP", V["sharp"])), gv=float(V["likeness"]))[0].cpu().numpy()
+    mel = net.sing(T(ph_), T(hz), e, T(tech), T(controls(tl, V, live, ph_ if ck.get("rel") else None)), T(pos_), lang_, _style(V, net), torch.tensor([V["size"] / 12], device=DEV) if net.cfg.get("shift") else None, None, _accent(V, net), _room(V, net), steps=int(V["steps"]), start=1 - float(os.environ.get("OWN_DEPTH", V["depth"])), gen=g, aux_only=float(os.environ.get("OWN_DEPTH", V["depth"])) <= 0, g=float(os.environ.get("OWN_SHARP", V["sharp"])), gv=float(V["likeness"]), gto=float(V["sharpto"]), fs=None if (fs_ := depthmap(tl, V)) is None else T(fs_))[0].cpu().numpy()
+    if V.get("endlift"): mel = endlifted(mel, tl, ph_, float(V["endlift"]))
     if V.get("even"): mel = evened(mel, tl, float(V["even"]))
     return vocode(mel, hz), tl["lead"]
 
 
+_lift = []
+def endlifted(mel, tl, ph, db):
+    """A consonant lift on word endings: the release frames of word-final stops (P B T D K G, where the model was asked for a release) are raised by `db`
+    decibels in the bands above about 2 kHz (nothing under 1.5 kHz, all of it over 2.5 kHz), eased over one frame either side. Nothing else is touched:
+    not the closure, not s sounds, not vowels. Real singers' released endings stand level with the highs of their vowel; the model's 2 to 3 dB under."""
+    if not _lift: import librosa; f = librosa.mel_frequencies(n_mels=NMEL, fmin=FMIN, fmax=FMAX); _lift.append(np.clip(np.log2(np.maximum(f, 1) / 1500) / np.log2(2500 / 1500), 0, 1).astype("f4"))
+    n = min(len(mel), tl["n"]); ph = np.asarray(ph[:n]); m = (ph >= REL0) & (tl["fin"][:n] > 0) & np.isin(PARENT[ph], [PID[p] for p in STOPS])
+    if not m.any(): return mel
+    g = np.zeros(len(mel), "f4"); g[:n] = np.clip(box(m.astype("f4"), 3) * 1.5, 0, 1); return (mel + (min(max(db, 0.), 6.) / 8.686) * g[:, None] * _lift[0][None]).astype(mel.dtype)
+
+
+def depthmap(tl, V):
+    """Depth by sound: per frame, the point of the way from noise to sound at which the flow takes over from the smooth picture. 1 - depth everywhere;
+    later on the last consonant of every word and 35 ms either side (`ends` = the depth those are drawn at), and on every consonant (`cdepth`); eased over
+    about 50 ms so there is no seam. None when nothing differs from `depth`. The voice lives in the vowels; endings come out firmer from the smooth picture."""
+    d = float(os.environ.get("OWN_DEPTH", V["depth"])); n = tl["n"]; s_ = np.full(n, 1 - d, "f4"); on = False
+    for key, w in (("ends", np.convolve((tl["fin"][:n] > 0).astype("f4"), np.ones(7), "same") > 0), ("cdepth", ISC[tl["ph"][:n]])):
+        k = float(V.get(key, 0))
+        if 0 < k < d: s_ = np.maximum(s_, (1 - d) + (d - k) * np.clip(box(w.astype("f4"), 5), 0, 1)); on = True
+    return s_.astype("f4") if on and d > 0 else None
+
+
 def evened(mel, tl, k):
-    """Held vowels with their slow swell reduced: inside every vowel of 0.3 s and more, the loudness movement under 3 Hz that is left after a straight line
-    (a note may still grow or fade) is turned down by k (0 = as sung, 1 = none left). A gain per frame, the same for every band: no sound is reshaped."""
+    """Held vowels with their slow wander reduced: inside every vowel of 0.3 s and more, the loudness movement under 3 Hz that is left after a line and an
+    arch (a note may still grow, fade, or swell in its middle, as singers' notes do) is turned down by k (0 = as sung, 1 = none left). A gain per frame,
+    the same for every band: no sound is reshaped."""
     mel = mel.copy(); e = .5 * np.log(np.mean(np.exp(2 * mel.astype("f8")), 1) + 1e-12); g = np.zeros(len(mel)); b = np.flatnonzero(np.diff(tl["idx"][:len(mel)], prepend=-1, append=-1)); isv = ISV[tl["ph"][:len(mel)]]
     for a, z in zip(b[:-1], b[1:]):
         if not isv[a] or z - a < 26: continue
-        s_ = box(e[a:z], min(29, (z - a) // 2 * 2 - 1)); t = np.arange(z - a); r = s_ - np.polyval(np.polyfit(t, s_, 1), t); w = np.minimum(1., np.minimum(t + 1, z - a - t) / 6.)  # eased in and out over the vowel's first and last frames
+        s_ = box(e[a:z], min(29, (z - a) // 2 * 2 - 1)); t = np.arange(z - a); r = s_ - np.polyval(np.polyfit(t, s_, 2), t); w = np.minimum(1., np.minimum(t + 1, z - a - t) / 6.)  # eased in and out over the vowel's first and last frames
         g[a:z] = -k * r * w
     return (mel + np.clip(g, -.5, .5)[:, None]).astype(mel.dtype)
 
@@ -1742,6 +1784,21 @@ def measure(x, seq, singer=None):
     return zt, weak, float(np.mean(zs)) if zs else 0.
 
 
+_hfq = []
+def endings(x, seq):
+    """Word endings that are stops before a rest: (how many, how many have a release: the highs above 2.5 kHz rise 12 dB or more from the quietest moment of
+    the stop, the median of the release's highs against the highs of the vowel before in dB). `measure` calls an ending weak by the loudness of the whole
+    stop, which falls when the closure is quieter; this reads the release itself. Real studio singers' released endings: about -1 dB against the vowel."""
+    if not _hfq: import librosa; _hfq.append(librosa.mel_frequencies(n_mels=NMEL, fmin=FMIN, fmax=FMAX) > 2500)
+    mel = melspec(x.astype("f4"))[0]; h = np.log(np.exp(mel[:, _hfq[0]].astype("f4")).mean(1)) * 8.686; n = 0; ok = 0; rv = []; seq = [tuple(q) for q in seq]
+    for pv, (a, z, p), nx in zip([(0, 0, "SP")] + seq, seq, seq[1:] + [(0, 0, "SP")]):
+        if p not in STOPS or nx[2] not in ("SP", "AP") or pv[2] not in VOWS: continue
+        a_ = int(round(a * FPS)); z_ = int(round(z * FPS)); seg = h[a_:min(z_ + 3, len(h))]; v0 = int(round(pv[0] * FPS)); v1 = int(round(pv[1] * FPS))
+        if len(seg) < 4 or v1 - v0 < 3: continue
+        k0 = int(np.argmin(seg[:max(1, z_ - a_ - 1)])); pk = float(seg[k0:].max()); n += 1; ok += int(pk - seg[k0] >= 12); rv.append(pk - float(np.median(h[v0:v1])))
+    return n, ok, float(np.median(rv)) if rv else 0.
+
+
 NUM = {}  # the numbers of the last check, per sound
 def check(st, quiet=False):
     """For every sound of a set written by this file: the share of words speech-to-text gets back, how far the sung pitch is from the written notes,
@@ -1759,7 +1816,7 @@ def check(st, quiet=False):
         tot.append(r); l = f"{nm}: words {r:.0%} (heard: {h}); pitch {np.median(e):.0f} cents off, {np.mean(np.array(e) < 50):.0%} of {len(e)} notes within 50"
         NUM[nm] = dict(words=r, cents=float(np.median(e)), within=float(np.mean(np.array(e) < 50)))
         if nm in P:
-            zt, weak, zc = measure(x, P[nm]["seq"], P[nm]["singer"]); NUM[nm].update(contrast=zt[0], air=zt[1], definition=zt[2], cons=zc, weak=len(weak), weakend=sum("word end" in w_ for w_ in weak)); l += f"\n   tone against real {P[nm]['singer']} (sd): contrast {zt[0]:+.1f}, air {zt[1]:+.1f}, definition {zt[2]:+.1f}, movement {zt[3]:+.1f}; consonants {zc:+.1f}" + (f"; weak: {', '.join(weak)}" if weak else "")
+            zt, weak, zc = measure(x, P[nm]["seq"], P[nm]["singer"]); NUM[nm].update(contrast=zt[0], air=zt[1], definition=zt[2], cons=zc, weak=len(weak), weakend=sum("word end" in w_ for w_ in weak)); en_ = endings(x, P[nm]["seq"]); NUM[nm].update(endn=en_[0], endrel=en_[1], endv=en_[2]); l += f"\n   word-final stops before a rest: {en_[1]} of {en_[0]} have a release, its highs {en_[2]:+.1f} dB against the vowel's" + f"\n   tone against real {P[nm]['singer']} (sd): contrast {zt[0]:+.1f}, air {zt[1]:+.1f}, definition {zt[2]:+.1f}, movement {zt[3]:+.1f}; consonants {zc:+.1f}" + (f"; weak: {', '.join(weak)}" if weak else "")
         if not quiet: print(l, flush=True)
         out.append(l)
     if not quiet: print(f"words understood: {np.mean(tot):.0%}")
@@ -1876,7 +1933,7 @@ def snap(tag, stage="net", dl=False):
         except Exception as e: six += f" The cast: not measured ({e})."
         m = lambda k: float(np.mean([v[k] for v in NUM.values() if k in v])); ps = (_models().get("pitch") or {}).get("step", 0)
         logline("measure", f"Snapshot at acoustic step {steps:,} (performance model at {ps:,}), `scores/grid.txt` at 128 BPM in 5 voices: words understood {m('words'):.0%} (" + ", ".join(f"{k} {v['words']:.0%}" for k, v in NUM.items()) +
-                f"); pitch {m('cents'):.0f} cents from the written notes, {m('within'):.0%} of notes within 50; tone against the real singers in their standard deviations: contrast {m('contrast'):+.1f}, definition {m('definition'):+.1f}; consonants {m('cons'):+.1f}, weak word endings {sum(v.get('weakend', 0) for v in NUM.values())}." + six + (f" What its lessons were made of then: {open(bf).read()}." if os.path.exists(bf := f"{OWN}/logs/batch-{os.environ.get('OWN_ACOUSTIC', 'acoustic')}.txt") else ""))
+                f"); pitch {m('cents'):.0f} cents from the written notes, {m('within'):.0%} of notes within 50; tone against the real singers in their standard deviations: contrast {m('contrast'):+.1f}, definition {m('definition'):+.1f}; consonants {m('cons'):+.1f}, weak word endings {sum(v.get('weakend', 0) for v in NUM.values())} (by the loudness of the whole stop; read at the release itself: {sum(v.get('endrel', 0) for v in NUM.values())} of {sum(v.get('endn', 0) for v in NUM.values())} word-final stops have a release, its highs {m('endv'):+.1f} dB against the vowel's, where real singers' released endings are about -1)." + six + (f" What its lessons were made of then: {open(bf).read()}." if os.path.exists(bf := f"{OWN}/logs/batch-{os.environ.get('OWN_ACOUSTIC', 'acoustic')}.txt") else ""))
 
 
 SWEEP = ["", "depth=0", "depth=.3", "depth=.7", "depth=1", "sharp=1.5", "sharp=2", "sharp=2.5", "depth=.7,sharp=1.5", "depth=.7,sharp=2", "depth=1,sharp=2", "clarity=1", "clarity=2", "clarity=1,sharp=2", "steps=48", "tune=1", "life=.5", "life=1.5"]
