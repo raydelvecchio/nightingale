@@ -440,7 +440,7 @@ def houses(total, voices=None):
 
 DENS = [float(c) for c, w in (x.split(":") for x in os.environ.get("TEACH_RUNDENS", "14:2,12:1").split(",")) for _ in range(int(w))]  # the caps the run clips take in turn, "CAP:TIMES,..."
 FLOOR = {k: float(os.environ.get("TEACH_FLOOR", v)) for k, v in dict(runs=.7, house=.7).items()}  # a run clip or a house line of which speech-to-text understood less than this share of the words is no lesson: it is not written
-HKEEP = float(os.environ.get("TEACH_HOUSEKEEP", .5))  # the same for house lines sung again
+HKEEP = float(os.environ.get("TEACH_HOUSEKEEP", .3334))  # the same for house lines sung again
 KEEP = float(os.environ.get("TEACH_RUNKEEP", .3334))  # the share of a short note the vowel keeps in run clips (the singer's `keep`): under .5 the consonants take up to their real lengths and the vowel gives way
 SPEED = float(os.environ.get("TEACH_RUNSPEED", 1))  # under 1 the consonants of a run clip take more of each note (the singer's `speed`)
 CAP = float(os.environ.get("TEACH_RUNCAP", 0))  # the most sounds a second a run may ask for (0: whatever two sounds a sixteenth come to at the tempo)

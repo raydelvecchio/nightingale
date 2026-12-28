@@ -73,6 +73,8 @@ The run of 03:15 (344 clips, about 39 minutes) says the same with more behind it
 
 The lean from the grid was 6 ms behind in the middle clip, from 10 ms ahead to 20 ms behind in the middle half: still no one feel.
 
+The run of 04:08 (560 clips, about 64 minutes; it ran by itself inside a `say`). Tempo sure in 403 clips (6,332 pairs of syllables for spacing); 106 sit clearly on a grid (2,524 syllables); bar line also sure in 96 (2,298 syllables); 10,113 notes and 8,727 moves; labels that passed the aligner's test: still 0 clips. The counts hold: on the beat 41%, the 8th 35%, the 16ths 24%; stressed syllables on the beat 49%, weak ones 29%; beats 1 to 4 take 23, 26, 27, 24%; moves same note 28%, a step 48%, a third 15%, wider 9%; minor keys +0 17%, +3 15%, +5 12%, +7 10%, +10 10%. Of 174 phrases with a sure bar line 29% start on beat 1, 26% on beat 2, 3 or 4, 36% on an 8th between, 9% on a 16th (chance: 6, 19, 25, 50): the 8th has grown from 25% with more clips, so "a line starts on the bar or on a beat" is the records' habit only a little over half of the time. 77 repeated lines keep their notes 16% of the time. Lean 7 ms behind in the middle clip, 7 ms ahead to 23 ms behind in the middle half: still no one feel.
+
 Two checks on the labels themselves (numbers only, nothing kept):
 
 - The timing ruler of this file, which passed its test on hand-marked singers, was run over 29 clips with a sure tempo (343 of 559 syllables clear enough to time). It hears a vowel 9 ms before the label on average, with a spread of 27 ms; 64% within 20 ms. Against the 16th grid ruler and labels agree: vowels lean 8 ms (ruler) or 11 ms (labels) late with a spread of about 30 ms, where knowing nothing would give 34 ms.
