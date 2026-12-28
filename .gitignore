@@ -19,6 +19,10 @@ people/
 cast/
 auditions/
 acapellas/
+
+# training data for the singing model: deleted when training ends; the record of where it came from stays
+TEMPORARY/
+data-record/
 refs/
 .claude/skills/nightingale/taste.md
 

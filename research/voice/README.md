@@ -42,6 +42,12 @@ The rule for every entry: a person's ears outrank every score. Takes are lined u
 11. **Hard limits on every background job.** The listener's computer nearly locked up (load 26 on 12 cores, 20 GB of swap): the song model's last run held 19 GB. Each agent now runs one job at a time on a few threads and a few GB, checks free memory first, and ended approaches are stopped outright.
 12. **The neural singer is frozen.** Every DiffSinger take sits at 4, and hand-tuning it further changed nothing the listener could hear. It stays as the bar and as the teacher: it generates sung lines with exact timings for our model to learn from. All effort goes to our own model, and the aim is to pass 4, not match it.
 13. **A separator is chosen on a truth test, not by habit.** Stems made with Demucs were rated 1 for bleed. Before any house vocal is used, separators are compared on mixes where the true voice is known, and the listener confirms six samples by ear.
+14. **Invented people.** Each real recording is re-made a few times with a slightly different throat, so the model meets many more singers than were recorded. This is done for studio clips and house clips alike, and proved by ear first.
+15. **House gets a very high share.** House clips and their altered copies aim at half or more of every training batch as soon as enough verified clips exist. Studio singers stay as the part that keeps words and notes right.
+16. **All the music on this computer feeds the model**, and keeps feeding it: new tracks are picked up, separated, checked and added while training runs.
+17. **The web, beyond open licences.** Any file a site offers as a download can be used. Streams are not recorded and protection is not broken, so Spotify is not a source. The listener checks licences before anything is released.
+18. **Training data is temporary.** It lives only in `TEMPORARY/` and is deleted when training ends. Where it came from is recorded in [DATA.md](DATA.md).
+19. **A log of every data and training action** is kept in [LOG.md](LOG.md).
 
 ## What works
 
@@ -64,7 +70,7 @@ The rule for every entry: a person's ears outrank every score. Takes are lined u
 
 ## Our own model: what it is and how it is trained
 
-Everything here is in one file, `tools/own.py`. Weights, data and logs are in `models/own/`, never committed. Running notes, the data contract and exact resume commands are in `notes/own.md`. Figures are as of 2026-12-27, 22:40.
+Everything here is in one file, `tools/own.py`. Weights, data and logs are in `models/own/`, never committed. Running notes, the data contract and exact resume commands are in `notes/own.md`. Every data and training action is logged in [LOG.md](LOG.md), and every source of data is recorded in [DATA.md](DATA.md). Figures are as of 2026-12-27, 23:00.
 
 ### Size
 
@@ -121,9 +127,9 @@ Rendering takes 24 steps of the midpoint rule from the smooth picture.
 
 | Source | What | Amount now | Used for |
 | --- | --- | --- | --- |
-| GTSinger, English | studio singers, dry, with phoneme timings, the written note under every phoneme and technique tags | 11.2 hours, 4,134 clips, 3 singers: two altos (3.2 and 4.4 hours) and one tenor (2.5 hours and still arriving) | everything: this is the base that teaches words and notes |
-| House vocals | voices separated from the listener's own library and openly licensed acapellas, each checked to hold only the voice, labelled with words, notes, tempo and each syllable's place on the beat | none yet: the separator and the checker are being proven first | flavour: tone from clean clips, phrasing and timing from all of them |
-| Teacher clips | lines sung by the DiffSinger voices rated 4, with the exact timings fed to them | none yet: the generator is written | words, word-final consonants and men's voices, early |
+| GTSinger, English | studio singers, dry, with phoneme timings, the written note under every phoneme and technique tags | 12.3 hours, 4,525 clips, 3 singers: two altos (3.2 and 4.4 hours) and one tenor (still arriving) | everything: this is the base that teaches words and notes |
+| House vocals | voices separated from all the music on this computer and from house tracks and acapellas fetched from the web, each checked to hold only the voice, labelled with words, notes, tempo and each syllable's place on the beat, then multiplied with altered copies | none yet: the separator and the checker are being proven first | flavour at a very high share: tone from clean clips, phrasing and timing from all of them |
+| Teacher clips | lines sung by the DiffSinger voices rated 4, with the exact timings fed to them | first clips being generated | words, word-final consonants and men's voices, early |
 
 Each recording is analysed once into the picture of the sound, pitch (Praat autocorrelation, 65 to 1,100 Hz), loudness, noise against harmonics and spectral tilt. Any new clip with a small description beside it joins training at the next save: the layout is under "Data contract" in `notes/own.md`.
 

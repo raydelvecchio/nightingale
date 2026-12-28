@@ -1095,6 +1095,19 @@ def snap(tag, stage="net", dl=False):
     open(f"{OWN}/logs/renders.log", "a").write("\n".join(out) + "\n")
 
 
+def people_check(wav, dl=False):
+    """Hear and measure the alteration that invents people: one real line, and the same line as three other people. Prints how different each voice is
+    (speaker-embedding similarity: 1 = the same voice) and whether anything else moved (words, pitch, breath, noise floor)."""
+    y = load_wav(wav); y = y / max(1e-9, np.abs(y).max()) * .7; mel, f0, en, br, tilt = analyse(y); e0 = embed(y); out = os.path.expanduser("~/Downloads") if dl else f"{OWN}/renders"; os.makedirs(out, exist_ok=True)
+    floor = lambda x: float(np.percentile(melspec(x)[0].mean(1), 5)); w0 = heard(y); print(f"1 original: heard '{w0}'")
+    sf.write(f"{out}/own model - invented people check 1 (original).wav", np.stack([y, y], 1), SR, subtype="PCM_24")
+    for i, (P, lab) in enumerate([(person("X~1"), "altered recording"), (person("X~2"), "altered recording"), (dict(form=-3., tilt=-.4, vib=.85), "altered recording, further")]):
+        x, f2 = alter(y, f0, P); x = x / max(1e-9, np.abs(x).max()) * .7; e = embed(x); g = pitch(x, len(f0)); v = (g > 0) & (f2 > 0); _, _, _, br2, _ = analyse(x)
+        print(f"{i + 2} formants {P['form']:+.1f} semitones, tilt {P['tilt']:+.1f} dB/octave, vibrato x{P['vib']:.2f}: voice similarity to the original {float(e @ e0):.2f}; words {match(w0, heard(x)):.0%} the same; "
+              f"pitch {np.median(np.abs(1200 * np.log2(g[v] / f2[v]))):.0f} cents from what was sung; breath {np.nanmedian(br2) - np.nanmedian(br):+.1f} dB; noise floor {(floor(x) - floor(y)) * 8.7:+.1f} dB")
+        sf.write(f"{out}/own model - invented people check {i + 2} ({lab}).wav", np.stack([x, x], 1), SR, subtype="PCM_24")
+
+
 def setup():
     import subprocess
     os.makedirs(f"{OWN}/voc", exist_ok=True)
@@ -1130,6 +1143,7 @@ if __name__ == "__main__":
             if not os.environ.get("OWN_NOPREP"): prep()
             for which in (["pitch", "acoustic"] if w == "all" else [w]): train(which, n if which == "acoustic" else max(2000, n // 4) if w == "all" else n, int(opt("--batch", 16)), int(opt("--frames", 256)), float(opt("--lr", 4e-4)), opt("--only"), opt("--as"))
         elif c == "snap": snap(f"step{a[1]}", opt("--stage", "net"), opt("--downloads", False))
+        elif c == "people": people_check(a[1], "--downloads" in a)
         elif c == "setup": setup()
         else: raise ValueError(__doc__.split("\n\n")[0])
     except (ValueError, KeyError, OSError) as e: print(e, file=sys.stderr); sys.exit(1)

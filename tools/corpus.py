@@ -85,3 +85,85 @@ def frame_db(x, hop=512, win=2048):
     """Level per frame in dB."""
     n = 1 + max(0, len(x) - win) // hop; c = np.concatenate([[0.], np.cumsum(np.square(x, dtype="f8"))]); i = np.arange(n) * hop
     return 10 * np.log10((c[i + win] - c[i]) / win + 1e-20)
+
+
+# ---------------------------------------------------------------- separators and chains
+# name -> (kind, model file, which stem is the voice). Chosen on the truth test below, not by habit; see notes/data.md.
+SEPS = dict(
+    htdemucs=("demucs", "htdemucs", "vocals"),
+    htdemucs_ft=("demucs", "04573f0d", "vocals"),  # the vocal model of the fine-tuned set
+    bs1296=("uvr", "model_bs_roformer_ep_368_sdr_12.9628.ckpt", "vocals"),
+    kim=("uvr", "vocals_mel_band_roformer.ckpt", "vocals"),
+    kimbl=("uvr", "mel_band_roformer_kim_ft2_bleedless_unwa.ckpt", "vocals"),
+    revive2=("uvr", "bs_roformer_vocals_revive_v2_unwa.ckpt", "vocals"),
+    mdx23c=("uvr", "MDX23C-8KFFT-InstVoc_HQ.ckpt", "vocals"),
+    dereverb=("uvr", "dereverb_mel_band_roformer_anvuew_sdr_19.1729.ckpt", "noreverb"),
+    deecho=("uvr", "dereverb-echo_mel_band_roformer_sdr_13.4843_v2.ckpt", "dry"),
+    lead=("uvr", "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt", "vocals"),  # the lead voice without backing voices
+)
+_sep = {}
+
+
+def device():
+    import torch
+    want = os.environ.get("CORPUS_DEVICE", "")
+    return want or ("mps" if torch.backends.mps.is_available() else "cpu")
+
+
+def _load(name):
+    """One separation model in memory at a time: memory is tight here."""
+    if name in _sep: return _sep[name]
+    import torch, gc
+    _sep.clear(); gc.collect()
+    if hasattr(torch, "mps") and torch.backends.mps.is_available(): torch.mps.empty_cache()
+    torch.set_num_threads(int(THREADS)); kind, fn, stem = SEPS[name]
+    if kind == "demucs":
+        from demucs.pretrained import get_model
+        m = get_model(fn).eval()
+    else:
+        import logging
+        from audio_separator.separator import Separator
+        if device() == "cpu": torch.backends.mps.is_available = lambda: False
+        if not os.path.exists(f"{C}/sep/{fn}"): raise SystemExit(f"! the separation model {fn} is not downloaded yet (models/corpus/dl_models.sh)")
+        m = Separator(log_level=logging.ERROR, model_file_dir=f"{C}/sep", output_dir=f"{C}/tmp", output_format="WAV", normalization_threshold=1.0, sample_rate=SR, use_soundfile=True)
+        m.load_model(model_filename=fn)
+    _sep[name] = m; return m
+
+
+def separate(x, name):
+    """The voice stem of stereo audio x (n, 2) by one model. Same length and scale as x, so x - stem is everything else."""
+    import torch
+    m = _load(name); kind, fn, stem = SEPS[name]; x = np.asarray(x, "f4"); pk = float(np.abs(x).max()) + 1e-9; g = min(1., .9 / pk)
+    if kind == "demucs":
+        from demucs.apply import apply_model
+        w = torch.tensor(x.T * g); ref = w.mean(0); mu, sd = ref.mean(), ref.std() + 1e-8
+        with torch.no_grad(): out = apply_model(m, ((w - mu) / sd)[None], device=device(), shifts=1, split=True, overlap=.25, progress=False, num_workers=0)[0]
+        v = (out * sd + mu)[m.sources.index("vocals")].T.cpu().numpy() / g
+    else:
+        out = m.separate_numpy(x * g, SR); key = [k for k in out if stem in k.lower()]
+        if not key: raise ValueError(f"{name} gave {list(out)} and none of them is '{stem}'")
+        v = out[key[0]] / g
+    v = v[:len(x)]
+    if len(v) < len(x): v = np.pad(v, ((0, len(x) - len(v)), (0, 0)))
+    return v.astype("f4")
+
+
+def minmag(a, b, n=2048, hop=512):
+    """Keep only what both stems agree on: per time and pitch the quieter of the two, with the phase of the first. Costs a little voice, removes band that only one model let through."""
+    from scipy.signal import stft, istft
+    out = np.zeros_like(a)
+    for c in range(a.shape[1]):
+        A = stft(a[:, c], SR, nperseg=n, noverlap=n - hop)[2]; B = stft(b[:, c], SR, nperseg=n, noverlap=n - hop)[2]
+        M = np.minimum(np.abs(A), np.abs(B)); y = istft(M * np.exp(1j * np.angle(A)), SR, nperseg=n, noverlap=n - hop)[1]
+        out[:, c] = np.pad(y, (0, max(0, len(a) - len(y))))[:len(a)]
+    return out
+
+
+def chain(x, spec_):
+    """A chain of models on stereo audio: `a+b` runs b on the result of a; `a&b` keeps what a and b agree on (both run on the same input)."""
+    y = x
+    for stage in spec_.split("+"):
+        parts = [separate(y, p) for p in stage.split("&")]; z = parts[0]
+        for p in parts[1:]: z = minmag(z, p)
+        y = z
+    return y
