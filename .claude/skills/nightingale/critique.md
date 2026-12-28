@@ -62,7 +62,9 @@ What each `!` means, and what to do. Fix every one before the person hears the l
 
 A `!` that ends in "a warning" was seen too few times to stop a line, so it does not set status 1. Treat it as a fault all the same: cracking (a re-recording outside the notes its real singer sings in the clip, or the pitch breaking inside a note: write the line lower, or leave `as=` out), spiky and jumpy (another `seed=`), flat held notes (`life` and `vib` up, shorter held notes).
 
-A line that starts with `note` is a number with no proof behind it yet: static, shaky, echoey, peaking, skipping, duller than the track, off its written notes, words lost (`--words` runs the speech recogniser, a few seconds, kept). It never stops a line. Read it, and trust the person's ear over it.
+A line that starts with `note` is a number with no proof behind it yet: static, shaky, echoey, peaking, skipping, duller than the track, words lost (`--words` runs the speech recogniser, a few seconds, kept), and notes that arrive off their written pitch. It never stops a line. Read it, and trust the person's ear over it.
+
+The last of those reads as `note  wrong key: 2 of the 8 stressed or held notes arrive more than half a semitone from their written pitch: 'left' 125 cents sharp, ...`. It is the same reading `tools/steer.py` prints for the line (where each note settles, so a slide into a note is not counted against it; only stressed syllables, notes of a beat or more and the last syllable of a phrase are judged). Two takes the person rated 5 have one and two such notes, so by itself it says little: it matters when the person hears a note as sour, and then the cure is another performance (`seed=N`) or a different note at that word.
 
 No check hears these, so only the person can judge them: robotic beyond a flattened pitch, an accent, a nasal tone, whether a line sits on the beat, two voices that sound the same. Line the take up on the auditions page and ask.
 

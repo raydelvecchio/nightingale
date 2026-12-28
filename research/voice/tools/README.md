@@ -43,7 +43,6 @@ These files import the studio's tools, and the studio does not import them. They
 
 Their own data is in [../data/](../data): the numbers measured for the hand-built voice, and one test score for it. The test lines they sing are in `scores/` at the top, shared with the studio.
 
-Two things in the studio still reach into this folder. Both work when it is absent:
+One thing in the studio still reaches into this folder, and the studio works when it is absent:
 
 - `tools/steer.py` runs `own.py` for `--engine own`, `steer.py cast` and `steer.py prove own`. Without `own.py` it says so. The neural singer is the default and needs nothing from here.
-- `tools/vocal.py` hands `perform` on to `built.py`. This is for one setting of `tools/neural.py`, `pitch=curve`, which borrows the hand-built voice's pitch line and which nothing uses. Without `built.py` the neural singer keeps its own pitch.

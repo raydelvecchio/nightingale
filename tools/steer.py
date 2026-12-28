@@ -1201,8 +1201,9 @@ IOI = dict(chant={0: [.30, .55, .05, .10, 0, 0], 2: [0, .50, .15, .25, .07, .03]
 # (.21, .42) fails at 25 to 32%. So: the writer keeps the song's own 16ths while an 8th note lasts WEAK_S (the shortest that has passed in a line of its own: .2206 s, at 136 BPM).
 # Faster than that it writes in half time (every length doubles in beats, a line takes four bars where house takes two), and there a stressed syllable lasts STRONG_S or more, the
 # last word HELD_S or more, a light little word tucked in front of a longer one PICKUP_S at least (6% under the shortest in a rated take: the gate judges it), and LONGSHARE of the
-# singing is on notes of STRONG_S or more.
-WEAK_S, PICKUP_S, STRONG_S, HELD_S, LONGSHARE = .22, .2, .43, .64, .5
+# singing is on notes of STRONG_S or more. Nothing gets longer than the house writer's own longest either (LONG_S: a syllable inside the line, .92 s at 130 BPM; HELDMAX_S: the last
+# word, 1.85 s): doubled blindly, a five-syllable line held its last word 3.3 s, and the gate warned of a flat held note, a fault the person names.
+WEAK_S, PICKUP_S, STRONG_S, HELD_S, LONGSHARE, LONG_S, HELDMAX_S = .22, .2, .43, .64, .5, 1., 1.85
 SLOWEST = 4  # quarter time: the slowest setting the gate's remedy goes to
 TIMES = {1: "the song's own time", 2: "half time", 4: "quarter time"}
 COUNT = {1: "one", 2: "two", 3: "three", 4: "four", 6: "six", 8: "eight", 12: "twelve", 16: "sixteen"}
@@ -1276,14 +1277,14 @@ def rate(syl, o, sp, feel, L, table=None, floors=False):
         return w
     for i, y in enumerate(syl):
         if ln[i] < 2 and (y["stress"] == 2 or y["co"] or (i + 1 < N and len(syl[i + 1]["on"]) > 1)): return None  # a 16th only for a light syllable: weak, open, and not running into a cluster
-        if floors and (ln[i] * sp < PICKUP_S - 1e-9 or (y["stress"] == 2 and ln[i] * sp < STRONG_S - 1e-9)): return None  # a slower setting (floors): no syllable under a pickup's length, no stressed one under STRONG_S
+        if floors and (ln[i] * sp < PICKUP_S - 1e-9 or (y["stress"] == 2 and ln[i] * sp < STRONG_S - 1e-9) or (i < N - 1 and ln[i] * sp > LONG_S + 1e-9)): return None  # a slower setting (floors): no syllable under a pickup's length, no stressed one under STRONG_S, none inside the line over LONG_S
         short = 1 if ln[i] <= 2 or i == N - 1 else .5 if ln[i] == 3 else .2  # a weak syllable is short
         st += [strong(i)] * 2 if y["stress"] == 2 else [.5 + .5 * strong(i)] if y["stress"] == 1 else [WW[o[i] % 16] * short]
         if sb: h = sb["strong" if y["stress"] else "weak"]; k = h[o[i] % 4] / max(h); rec += [k] * 2 if y["stress"] == 2 else [k] if y["stress"] else [k * short]
         c = sum(CDUR[x] for x in y["co"]) + (sum(CDUR[x] + LATE.get(x, 0) for x in syl[i + 1]["on"]) if i + 1 < N else 0); d = ln[i] * sp
         if d < .07 + .5 * c: return None
         need.append(min(1., d / (.09 + c)))
-    if floors and (ln[-1] * sp < HELD_S - 1e-9 or sum(x for x in ln if x * sp >= STRONG_S - 1e-9) / sum(ln) < LONGSHARE): return None  # and the last word is held, and enough of the line is long notes
+    if floors and (not HELD_S - 1e-9 <= ln[-1] * sp <= HELDMAX_S + 1e-9 or sum(x for x in ln if x * sp >= STRONG_S - 1e-9) / sum(ln) < LONGSHARE): return None  # and the last word is held (not for ever), and enough of the line is long notes
     inword = [ln[i] <= 4 for i, y in enumerate(syl) if y["k"] < y["of"] - 1]; byrule = sum(st) / len(st)
     shape = [min(1., ln[-1] / (4 if feel == "chant" else 8)), 1. if o[N - 1] >= L - 16 else .4, 1. if o[first] % 16 == 0 else .75 if strong(first) > .6 else .4, sum(inword) / len(inword) if inword else 1., min(1., (L - o[N]) / 2)]
     out = dict(stress=(byrule + sum(rec) / len(rec)) / 2 if sb else byrule, singable=sum(need) / N * min(need) ** .5, shape=sum(shape) / len(shape))
@@ -1448,6 +1449,7 @@ def lines(text, bpm, key, bars=None, feel=None, seed=1, span=(57., 69.), reg=0, 
     if K > 1:  # a slower setting draws no length its floors refuse
         for st_, need_ in ((0, PICKUP_S), (2, STRONG_S)):
             q = [w if s_ * sp >= need_ - 1e-9 else 0. for w, s_ in zip(W[st_], STEPS)]; W[st_] = [w / sum(q) for w in q] if sum(q) else W[st_]
+    ends = [e for e in (2, 3, 4, 6, 8, 12, 16) if HELD_S - 1e-9 <= e * sp <= HELDMAX_S + 1e-9] if K > 1 else [4, 6, 8] if feel == "chant" else [8, 12, 16]  # how long the last word may be held, in steps: at slow 1 as ever; slower, by the seconds
     def rounds():  # in a slower setting, words that do not fit get twice the bars, once (fewer syllables to the bar)
         nonlocal L, sb
         yield from range(n)
@@ -1456,7 +1458,7 @@ def lines(text, bpm, key, bars=None, feel=None, seed=1, span=(57., 69.), reg=0, 
         o = [0] * N; o[first] = int(rng.choice([0, 0, 0, 0, 0, 2, 4, -1, 8]))
         for i in range(first - 1, -1, -1): o[i] = o[i + 1] - int(rng.choice([1, 2, 2, 2] if feel == "chant" else [2, 2, 4]))
         for i in range(first, N - 1): o[i + 1] = o[i] + int(rng.choice(STEPS, p=W[2 if syl[i]["stress"] else 0]))
-        end = min(L - 2 + min(o[0], 0), o[-1] + int(rng.choice([4, 6, 8] if feel == "chant" else [8, 12, 16])))
+        end = min(L - 2 + min(o[0], 0), o[-1] + int(rng.choice(ends)))
         if o[0] < -8 or end - o[-1] < 2 or o[-1] > L - 3: continue
         o = tuple(o) + (end,)
         if o not in R:

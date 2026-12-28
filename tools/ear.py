@@ -12,7 +12,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Every fault the listener has named in a voice is a row here, and `gate` runs the rows on every line before he hears it. What a row is worth is measured, not believed: `prove`
 # runs every check over every take he has rated on this computer, and `uncovered` lists the notes no row answers (a new comment that needs a check). The ratings, his notes and the
 # audio stay on this computer; this file keeps general words and numbers only. This part comes before the heavy libraries so that a file whose result is kept is answered at once.
-GATEV = "4"  # raise it when a measure or a limit changes: every kept result is then made again
+GATEV = "5"  # raise it when a measure or a limit changes: every kept result is then made again
 KEEP = f"{ROOT}/build/gate"; RATINGS = f"{ROOT}/auditions/ratings.json"; EVIDENCE = f"{KEEP}/evidence.json"
 LEAD = 4  # beats of silence a sung file has before its beat 0 (as tools/steer.py writes it)
 PRAISE = r"well timed|good|great|awesome|cool|better|nice|love|perfect|fixable"
@@ -506,7 +506,7 @@ def numbers(x, sr, sc=None):
     note: the top and the middle of the pitch, as note numbers. tail: how far the level has fallen 0.2 s after a phrase ends. on_notes: the share of the voice that holds a pitch
     for 0.15 s (inside 80 cents, vibrato smoothed out). far: how many of the line's stressed or held notes ARRIVE more than half a semitone from their written pitch (`arrive`;
     far_of: how many of them could be read, far_worst: the furthest, in cents, far_others: how many of the other notes are that far, far_s: the seconds the reading took). The
-    rest are `measure`'s."""
+    rest are `measure`'s. arrive: every note of the line as [word, cents from its written pitch or None, judged or not], for a tool that wants the reading without making it again."""
     N = {}; raw = x.mean(1) if x.ndim > 1 else x; pk = float(np.abs(raw).max()) if len(raw) else 0.
     N["sep"] = float(np.sqrt(np.mean((x[:, 0] - x[:, 1]) ** 2)) / (np.sqrt(np.mean(x ** 2)) + 1e-12)) if x.ndim > 1 and x.shape[1] > 1 else 0.
     N["clip"] = float(len(spans(np.abs(raw) >= .985 * pk, 3))) if pk > 0 else 0.
@@ -539,8 +539,9 @@ def numbers(x, sr, sc=None):
         i = next((k for k, (a, b, w) in enumerate(W) if a <= at < b), None)
         if i is not None and dips:
             a, b, w = W[i]; N["dip_where"] = f"{dd:.0f} dB " + (f"between '{W[i - 1][2]}' and '{w}'" if at - a < .06 and i and W[i - 1][2] != w else f"between '{w}' and '{W[i + 1][2]}'" if b - at < .06 and i + 1 < len(W) and W[i + 1][2] != w else f"inside '{w}'")
-        try:  # where the line's stressed and held notes arrive
-            t1 = time.time(); R = arrive(x, sr, sc); S = [(w, v) for w, v, s in R if s]; rd = [(w, v) for w, v in S if v is not None]; how = lambda v: f"{abs(v):.0f} cents {'sharp' if v > 0 else 'flat'}"
+        try:  # where the line's stressed and held notes arrive: read where the pitch is made, on a voice in one channel (the vocal chain adds a room and changes no pitch), and on any file for `prove`
+            if not (sc.get("arrive") or N["sep"] <= .03): return N
+            t1 = time.time(); R = arrive(x, sr, sc); N["arrive"] = [[w, None if v is None else round(v, 1), s] for w, v, s in R]; S = [(w, v) for w, v, s in R if s]; rd = [(w, v) for w, v in S if v is not None]; how = lambda v: f"{abs(v):.0f} cents {'sharp' if v > 0 else 'flat'}"
             if rd and len(rd) >= len(S) / 2:
                 far = [(w, v) for w, v in rd if abs(v) > 50]; w, v = max(rd, key=lambda q: abs(q[1])); N["far"] = float(len(far)); N["far_of"] = float(len(rd)); N["far_worst"] = float(abs(v))
                 N["far_others"] = float(sum(v_ is not None and abs(v_) > 50 for _, v_, s in R if not s)); N["far_s"] = round(time.time() - t1, 2)
@@ -552,7 +553,7 @@ def numbers(x, sr, sc=None):
 def numbers_of(wav, sc=None):
     import warnings
     with np.errstate(all="ignore"), warnings.catch_warnings(): warnings.simplefilter("ignore"); x, sr = sf.read(wav); N = numbers(x, sr, sc)  # digital silence divides by nothing: not a fault
-    return {k: (None if isinstance(v, float) and not np.isfinite(v) else v if isinstance(v, str) else float(v) if v is not None else None) for k, v in N.items()}
+    return {k: (None if isinstance(v, float) and not np.isfinite(v) else v if isinstance(v, (str, list)) else float(v) if v is not None else None) for k, v in N.items()}
 
 
 def heard_words(wav, words):
@@ -568,8 +569,9 @@ def _kept_numbers(job):
     """The numbers of one file for `prove`, kept by its checksum as `gate` keeps them."""
     if not job: return None
     wav, song, line, lead = job; sc = line_of(song, line) if song else None; sha = hashlib.sha1(open(wav, "rb").read()).hexdigest(); kp = keep_path(wav, sha)
+    if sc: sc["arrive"] = True
     if sc and lead is not None: sc["lead"] = lead
-    akey = hashlib.sha1(repr(("sung", sc and (sc["text"], sc["bpm"], sc["key"], sc["swing"], sc["groove"]) + ((lead,) if lead is not None else ()))).encode()).hexdigest()[:16]
+    akey = hashlib.sha1(repr(("sung", sc and (sc["text"], sc["bpm"], sc["key"], sc["swing"], sc["groove"], "arrive") + ((lead,) if lead is not None else ()))).encode()).hexdigest()[:16]
     try: K = json.load(open(kp))
     except (OSError, ValueError): K = {}
     if K.get("v") != GATEV or K.get("sha") != sha: K = dict(v=GATEV, sha=sha, audio={}, clash={}, words={})

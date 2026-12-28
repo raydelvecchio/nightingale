@@ -213,19 +213,25 @@ Equal in both programs: seven scores chosen so the step moves many notes (`near=
 
 Not verified: which tuning he hears as in key below about 100 cents. The only evidence is the 5 on the man's hook. No sound was judged here.
 
-### Doc lines for the coordinator to place
+### Doc lines for the coordinator to place (state at 14:55)
 
-GUIDE.md, the **sing** paragraph, in place of the `tune` clause:
+Placed already: the `tune` clause of GUIDE.md's **sing** paragraph (`vowel`, the default, and `near`). Done here: the bullet about `pitch=curve` and the bridge in `tools/vocal.py` is out of `research/voice/tools/README.md`, since both are gone.
 
-    `tune` (`vowel`: the singer's own intonation, and a note that arrives more than `near` cents from its written pitch, 35 unless given, is moved onto it whole by a smooth shift, with the slide, the drift and the vibrato left as sung; or a number 0-1: how far the middle of each whole note is pulled onto the score, the older way, which at 1 throws the vowel of a note that is half consonants up to three semitones sharp)
+Still to place, in files that are not this work's:
 
-`research/voice/notes/neural.md`, the controls line: add `near` (cents; 0 off) and `tune=vowel`; take out `pitch=curve`, which no longer exists (`pitch` is `model`, `notes` or an installed voice). `research/voice/tools/README.md` line 49 names `pitch=curve` too.
+1. AGENTS.md, "Where things are", a row under `engine/tt.c`:
 
-GUIDE.md or vocals.md, wherever the singer's speed is described:
+    | `engine/sing.c` | the neural singer as one C program, built to `bin/sing` by `setup.sh`. `tools/neural.py write` hands every call to it and prints who sang; the two write the same files byte for byte, and `tools/neural.py` stays the reference and the fallback |
 
-    The singer is a C program, `bin/sing`, built from `engine/sing.c` by `setup.sh` (and again by itself whenever the source is newer). `tools/neural.py write` hands every call to it and prints who sang; it sings by itself only for `tight=1`, `--align`, a reference-clip voice, or a voice that is not installed yet, which it fetches first. `NEURAL_C=0` keeps everything in Python. The two write the same files byte for byte.
+2. GUIDE.md, the **sing** paragraph, where the wait is described. "(three times that when the tuning has to be searched)" is no longer true: a line is sung once. In its place:
 
-Settings read from the environment: `NEURAL_THREADS` (4), `NEURAL_GPU` (the sound stage on the graphics chip: on in the loaded singer, `0` off, `1` everywhere), `NEURAL_KEEP=0` (do not use or store kept phrases), `NEURAL_LOADED=0` (do not use a loaded singer), `NEURAL_C=0`. Commands of `tools/neural.py`: `write SCORE [--again] [key=value ...]`, `serve [MINUTES]`, `flat [VOICE ...]`, `fetch VOICE`, `voices`.
+    The singing itself is done by `bin/sing` (`engine/sing.c`), which a render keeps loaded: about 3 seconds for a four-bar line, 2 for a changed two-bar line, nothing for a line that did not change. `tools/neural.py` sings by itself only for `tight=1`, a voice that is not installed yet (it fetches it first) or when `bin/sing` is not built; it says which of the two sang.
+
+3. Wherever build and settings are kept (vocals.md or GUIDE.md):
+
+    Build: `cc -O3 -ffast-math -mcpu=native -pthread -ffp-contract=off engine/sing.c -o bin/sing -lm -Imodels/ort/include models/ort/lib/libonnxruntime.1.32.0.dylib -Wl,-rpath,@executable_path/../models/ort/lib` (`setup.sh` runs it after fetching the runtime into `models/ort`; `tools/neural.py` builds it again when the source is newer). `-ffp-contract=off` is what keeps its arithmetic rounding as numpy's does: without it the files differ from Python's in the last bit.
+    Run: `bin/sing write SCORE [--again] [key=value ...]`, `bin/sing serve [MINUTES]` (a singer that stays loaded; `tools/neural.py write` finds it by itself). Exit status 0 sung, 1 the score is wrong, 3 the job needs `tools/neural.py`.
+    Settings read from the environment: `NEURAL_THREADS` (4), `NEURAL_GPU` (the sound stage on the graphics chip: on in the loaded singer, `0` off, `1` everywhere), `NEURAL_KEEP=0` (do not use or store kept phrases), `NEURAL_LOADED=0` (do not use a loaded singer), `NEURAL_C=0` (everything in Python). Commands of `tools/neural.py`: `write SCORE [--again] [key=value ...]`, `serve [MINUTES]`, `flat [VOICE ...]`, `fetch VOICE`, `voices`.
 
 ## Timings at the end, and what stops them going lower
 
@@ -249,3 +255,13 @@ Where the 3 seconds go, loaded singer, load about 5: lengths 0.03, pitch model 0
 - What C saved over Python is the start (0.65 s of imports) and the planning arithmetic, not the models: both run the same model files on the same runtime.
 
 A correction to stage 1: "2 and 4 threads give the same samples to the last bit" holds for the hook, not in general. The two-singer score at 4 threads against 2 differs in the last step of the 24-bit file in places (121 dB under the voice). Equal thread counts give equal files; the references of the rated path were made at 2.
+
+## Closing checks (12-28, 13:01 to 14:20, load 25 to 65: other jobs)
+
+- 14 random scores with `tune=0`, `tune=0.5`, `tune=vowel` and `near=5|15|35` among the settings drawn (nine voices, colours, mixes, borrowed pitch, two-singer scores), 4 threads: 14 of 14, the file `bin/sing` wrote is byte for byte the file `tools/neural.py` wrote. With the 43 before the tuning work: 57 of 57.
+- The final `bin/sing` (12:46) and the final `tools/neural.py`, 2 threads, against the files kept from the rated path (the singer as it stood at 09:33): the hook, both sounds of the two-singer score and both `words.json`, byte for byte, from each program.
+- The studio's own call (`tools/neural.py write SCORE tune=vowel near=4`): prints "sung by bin/sing", and the file is byte for byte the one Python alone writes at those settings; the same call again: "nothing changed", 0.0 s.
+- At load 47 that hook took 59.7 s. The speed above is the machine's when it has cores to give; nothing in the singer waits on anything else.
+- `tools/steer.py` now reads `arrives` out of `tools/neural.py`'s own text (it does not load the singer for it). So `arrives` there has to stay a top-level function that needs nothing but numpy as `np`.
+- `tools/neural.py`'s own default is still `tune=1`, so that a bare `neural.py write` gives the rated files; the studio passes `tune=vowel` from `tools/steer.py`.
+- Removed: every test folder under `sounds/` made for this work, the trial binary, the scratch copy of the fetched voices. No loaded singer was left running.
