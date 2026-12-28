@@ -1680,11 +1680,12 @@ REVOICE = dict(f1="a woman", f3="a woman", m1="a man", m3="a man")  # real singe
 EXPR = .3  # how much of the singer's own pitch style a line in a track keeps unless the line says expr=. At 1 (the singer's default) the tuning control centres each note's window, not its
 # vowel: on his sentence 5 of 20 vowels sat more than 50 cents from the written note (up to two semitones) and 28% of all vowel time, which is heard as the wrong key over a bass.
 # At 0.3: none beyond 50 cents, 3% of vowel time (research/voice/notes/revoice.md)
-CHAIN = "lead tone=auto,air:6"  # the vocal chain every sung line goes through unless it says dry=1 or chain=NAME: the booth's `lead` (rumble out, de-ess, level, tone toward a finished lead, a little
-# warmth, a plate and a quarter-note delay under the voice: the chain of the chanted hook he rated 4 in the house drop) with 6 dB of air from 10 kHz, because the singer's own top measures
+CHAIN = "lead tone=auto,air:8"  # the vocal chain every sung line goes through unless it says dry=1 or chain=NAME: the booth's `lead` (rumble out, de-ess, level, tone toward a finished lead, a little
+# warmth, a plate and a quarter-note delay under the voice: the chain of the chanted hook he rated 4 in the house drop) with 8 dB of air from 10 kHz, because the singer's own top measures
 # 12 dB under a released lead's (-31 dB of the voice above 8 kHz, against -17 to -19)
+PRES = (-8., -10.)  # a voice whose 2-8 kHz is more than the first number (dB of its whole) after the chain is cut there to the second: released leads have -11 (-14.4 to -6.9), and the two
+# takes rated 2 for sounding cheaper than the track poked 5 and 7 dB over the band there (a re-recorded voice measured -8.2 where the singer's own has -12)
 CHAINV = "1"  # raise it when tools/booth.py would make the same chain sound different: everything kept in build/chained is then made again
-LOWAS = 0  # the lowest note a line may have and still be re-recorded with as= (0: no limit known)
 RV = ["seed-big", 30, .7, 0]  # the re-recording exactly as rated: Seed-VC through its own sound stage, 30 steps, guidance 0.7, seed 0 (tools/skin.py)
 
 
@@ -1859,7 +1860,9 @@ def sung(song_path, outdir, draft=False):
         for k in (1, 2):  # another performance of the same line, twice at most
             if not bad: break
             dt = perform([ln], {nm: ln["seed"] + 100 * k}); print(f"sung    {nm} again, as another performance of the same notes (seed {ln['seed'] + 100 * k}), in {dt:.1f} s"); bad = passes(ln, src, f"sung again, try {k}")
-        if ln["as_"]:
+        why = asfits(ln) if ln["as_"] else ""
+        if why: print(f"! {nm}: {why}. It plays in the singer's own voice: leave as= out, or write the line inside that range")
+        if ln["as_"] and not why:
             ref = f"{ROOT}/singers/{ln['as_']}.wav"; key = sha(hashlib.sha1(open(src, "rb").read()).hexdigest(), ln["as_"], os.path.getsize(ref), RV); keep = f"{ROOT}/build/revoiced/{key}.wav"
             if ln["as_"] not in REVOICE: print(f"! {nm}: the person has not rated a line re-recorded as {ln['as_']} yet: put it on the auditions page before it goes in a track")
             if not os.path.exists(keep) and draft: pending.append(nm); print(f"draft   {nm}: plays as sung for now; the re-recording as {ln['as_']} takes about {max(20, 3.5 * sf.info(src).duration):.0f} s more")
@@ -1870,14 +1873,15 @@ def sung(song_path, outdir, draft=False):
                 os.replace(tmp, keep); print(f"voiced  {nm} as {ln['as_']} ({REVOICE.get(ln['as_'], 'a real singer')}, from a sung clip): {sf.info(src).duration:.1f} s of singing in {time.time() - t0:.1f} s; kept, so this line is not re-recorded again until it changes")
             else: print(f"voiced  {nm} as {ln['as_']}: taken from what was kept (0 s)")
             if os.path.exists(keep):
-                x, sr = sf.read(keep, dtype="float32"); x = x.mean(1) if x.ndim > 1 else x; n0 = sf.info(src).frames; rv = f"{outdir}/{nm}.as.wav"; sf.write(rv, np.pad(x, (0, max(0, n0 - len(x))))[:n0], sr, subtype="PCM_24"); low = lowfor(ln)
-                if low: print(f"! {nm}: {low}. It plays in the singer's own voice")
-                elif passes(ln, rv, f"re-recorded as {ln['as_']}"): print(f"! {nm}: the re-recording as {ln['as_']} failed the check above, so the line plays in the singer's own voice. Leave as= out, or try another singer")
+                x, sr = sf.read(keep, dtype="float32"); x = x.mean(1) if x.ndim > 1 else x; n0 = sf.info(src).frames; rv = f"{outdir}/{nm}.as.wav"; sf.write(rv, np.pad(x, (0, max(0, n0 - len(x))))[:n0], sr, subtype="PCM_24")
+                if passes(ln, rv, f"re-recorded as {ln['as_']}"): print(f"! {nm}: the re-recording as {ln['as_']} failed the check above, so the line plays in the singer's own voice. Leave as= out, or try another singer")
                 else: src = rv
         if not ln["dry"]:
             spec = ln["chain"] or CHAIN; top0, pres0 = balance(src)
             for k, sp in enumerate([spec, spec + " space=off"]):  # the chain; if the gate fails what it made, once more without its room
                 out, dt, kept = chained(src, sp, bpm); top1, pres1 = balance(out)
+                if not ln["chain"] and pres1 > PRES[0]:  # too much 2-8 kHz for a lead: the same chain with that much less presence
+                    cut = min(6., round(pres1 - PRES[1], 1)); sp = sp.replace("tone=auto,", f"tone=auto,presence:{num(-cut)},"); out, d2, kept = chained(src, sp, bpm); dt += d2; top1, pres1 = balance(out)
                 print(f"chain   {nm}: through the vocal chain ({'lead, with air' if sp == CHAIN else sp}) in {dt:.1f} s" + (", taken from what was kept" if kept else "") + f"; above 8 kHz {top0:+.0f} -> {top1:+.0f} dB of the voice (released leads: -17 to -19), 2-8 kHz {pres0:+.0f} -> {pres1:+.0f} (-9 to -11)")
                 f = passes(ln, out, "after the vocal chain" + (" without its room" if k else ""))
                 if not f: src = out; break
@@ -1893,9 +1897,27 @@ def sung(song_path, outdir, draft=False):
     return pending
 
 
-def lowfor(ln):
-    """Why a line should not be re-recorded as the singer it names, or "": the re-recording reads the pitch of what it is given, and breaks on a man's line whose notes go under LOWAS."""
-    lo = min(m for s in ln["syl"] for y in s for m in y["midi"]); return f"the re-recording as {ln['as_']} is not used: the line goes down to {note(lo)}, and under {note(LOWAS)} the re-recording's pitch reading breaks (heard as cracking)" if lo < LOWAS else ""
+def asrange(singer):
+    """Where a real singer sings in the clip the re-recording uses (its first 12 seconds): the 5th and 95th percentile of the pitch, as notes. Measured once and kept."""
+    import json
+    ref = f"{ROOT}/singers/{singer}.wav"; f = f"{ROOT}/build/revoiced/ranges.json"; d = json.load(open(f)) if os.path.exists(f) else {}; k = f"{singer}:{os.path.getsize(ref)}"
+    if k not in d:
+        import numpy as np, soundfile as sf, warnings
+        from scipy.signal import resample_poly
+        warnings.filterwarnings("ignore"); import pyworld
+        x, sr = sf.read(ref, dtype="float32"); x = (x.mean(1) if x.ndim > 1 else x)[:12 * sr]; g = math.gcd(16000, int(sr)); y = resample_poly(x, 16000 // g, int(sr) // g).astype("f8"); f0, _ = pyworld.harvest(y, 16000, f0_floor=60, f0_ceil=1000, frame_period=10)
+        m = 69 + 12 * np.log2(f0[f0 > 0] / 440); d[k] = [float(np.percentile(m, 5)), float(np.percentile(m, 95))] if len(m) > 50 else [0., 127.]
+        os.makedirs(os.path.dirname(f), exist_ok=True); json.dump(d, open(f, "w"))
+    return d[k]
+
+
+def asfits(ln):
+    """Why a line is not re-recorded as the singer it names, or "". The re-recording was rated 5 on a hook that lay inside what the singer sings in the clip, and "his voice sounds like
+    it's cracking" on a line that went a whole tone over it (there a tenth of the vowel frames turned to noise between the harmonics; inside it none did): so a line is only
+    re-recorded when its notes lie within the clip's range, give or take a semitone."""
+    lo, hi = asrange(ln["as_"]); ns = [m for s in ln["syl"] for y in s for m in y["midi"]]
+    if max(ns) > hi + 1 or min(ns) < lo - 1: return f"the re-recording as {ln['as_']} is not used: the line runs {note(min(ns))} to {note(max(ns))}, and in the clip {ln['as_']} sings {note(lo)} to {note(hi)}. Outside that the re-recording breaks up (the person heard it as the voice cracking)"
+    return ""
 
 
 def placed(G, name):

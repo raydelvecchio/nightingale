@@ -46,9 +46,10 @@ static int N, bars, lineno, stems;
 static double spstep;
 static char *outdir, *voxdir, *mute = "", *solo = "";
 static int *kicks, nk;
-#define LEADLOW -7.f
+#define LEADLOW -4.f
 #define LEADPRES -5.5f
-#define LEADTOP -11.f
+#define LEADHARSH 4.5f
+#define LEADTOP -13.5f
 static double *mixL, *mixR, *leadL, *leadR; static int nlead; // lead tracks (lead=1) are left out when the master measures the balance, so a voice in front is not turned down to fit
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static float *heldL[MAXT], *heldR[MAXT]; static int held[MAXT], inmix; static char *evb[MAXT]; static size_t evn[MAXT]; // finished tracks, and their lines of events.tsv, wait here to go out in track order
@@ -739,11 +740,14 @@ int main(int c, char **v) {
     for (int i = 0; i < nT; i++) if (loudest[i] < -60) printf("! %s is silent or unused\n", T[i].name); else if (loudest[i] < -44) printf("! %s is too quiet to hear in the mix: give it level=-30 or more\n", T[i].name);
     if (tone >= 0) for (int k = 0; k < 6; k++) { float d = got6[k] - TONES[tone].b[k]; if (fabsf(d) > 2.5f) printf("! %s %.1f dB %s for %s even after correction: change the sounds\n", bn[k], fabsf(d), d > 0 ? "too loud" : "short", TONES[tone].name); }
     if (tpk > .95f) printf("! peaks over -0.5 dB\n");
-    if (lbon > SR) { // the limits: the low tenth of 24 released mixes measured with their true vocal stems (voice against band: -6.7 dB whole, -5.4 dB at 2-8 kHz, -10.8 dB above 8 kHz; the middle is -1.6, -2.1, -1.6)
+    if (lbon > SR) { // 24 released mixes measured with their true vocal stems put the voice at -1.6 dB against the band (-6.7 to +0.1 for the middle four fifths), -2.1 at 2-8 kHz (-5.4 to +3.2), -1.6 above 8 kHz (-10.8 to +4.3).
+        // The limits are set on takes the person rated: a voice 4.4 dB under the band was "drowned out" (1); 5.2 and 7.0 dB over the band at 2-8 kHz was "much lower quality than the track" (2, twice);
+        // the take rated 4 in the same drop sat +0.9, -0.6 at 2-8 kHz and -12.2 above 8 kHz
         printf("front   while the voice in front sounds (%.0f s) it sits %+.1f dB against the band; 2-8 kHz %+.1f dB, above 8 kHz %+.1f dB (released records: -1.6, -2.1 and -1.6 in the middle)\n", (double)lbon / SR, lb[0], lb[1], lb[2]);
-        if (lb[0] < LEADLOW) printf("! the voice in front is %.1f dB under the band while it sings: released records keep it within %.0f dB. Raise its level\n", -lb[0], -LEADLOW);
-        if (lb[1] < LEADPRES) printf("! the voice in front is duller than the track: %.1f dB under the band at 2-8 kHz (released records stay within %.1f). Use the vocal chain (no dry=1) or raise its level\n", -lb[1], -LEADPRES);
-        if (lb[2] < LEADTOP) printf("! the voice in front has no top next to the track: %.1f dB under the band above 8 kHz (released records stay within %.0f). Use the vocal chain (no dry=1), or tame the hats\n", -lb[2], -LEADTOP);
+        if (lb[0] < LEADLOW) printf("! the voice in front is %.1f dB under the band while it sings: it will be drowned out (released records keep it about 2 dB under). Raise its level\n", -lb[0]);
+        if (lb[1] > LEADHARSH) printf("! the voice in front pokes out of the track: %.1f dB over the band at 2-8 kHz, which is heard as a cheaper sound than the track (released records stay under 3). Use the vocal chain (no dry=1), lower its level, or cut its presence\n", lb[1]);
+        if (lb[1] < LEADPRES) printf("! the voice in front is duller than the track: %.1f dB under the band at 2-8 kHz (released records stay within 5.4). Use the vocal chain (no dry=1) or raise its level\n", -lb[1]);
+        if (lb[2] < LEADTOP) printf("! the voice in front has no top next to the track: %.1f dB under the band above 8 kHz (the take rated 4 here had 12.2). Use the vocal chain (no dry=1), or tame the hats\n", -lb[2]);
     }
     return 0;
 }
