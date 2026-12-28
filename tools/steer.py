@@ -1015,7 +1015,9 @@ def habits(fresh=True):
     T = json.load(open(HABITS)) if os.path.exists(HABITS) else None
     if fresh and os.path.exists(LABELS) and os.path.getsize(LABELS):
         n = sum(1 for l in open(LABELS) if l.strip())
-        if T is None or T.get("version") != 3 or n >= max(T.get("lines", 0) + 20, 1.1 * T.get("lines", 0)): T = study(quiet=True)
+        if T is None or T.get("version") != 3 or n >= max(T.get("lines", 0) + 20, 1.1 * T.get("lines", 0)):
+            try: T = study(quiet=True)
+            except Exception as e: print(f"! the listener's records could not be studied again ({e}): " + (f"the table of {T['made']} is used" if T and T.get("version") == 3 else "this line is written by rule"))
     return T if T and T.get("version") == 3 else None
 
 
@@ -1122,8 +1124,8 @@ def lines(text, bpm, key, bars=2, feel=None, seed=1, span=(57., 69.), reg=0, C=N
     """Candidate lines for the words, best first. Each: score (0-100), its parts, steps (where each syllable starts on the 16th grid, then where the last ends), midi notes of the line and of
     its answer, and the shape of its tune. A stated score: 35% stress on strong or pushed places, 25% every syllable long enough for its sounds, 15% shape (held end, room to breathe, starts
     on the bar), 25% tune. Once the listener's records are studied, half of the stress part is how often their singers start a stressed or a weak syllable on that part of the beat,
-    spacings of an 8th or more are drawn the way they space syllables, and a tune is also rated on their scale steps and moves between notes. The rules that protect the words are never traded: no syllable shorter than its sounds, no stressed syllable on a lone 16th, weak 16ths on a repeated
-    note, and no rhythm less singable than the best one by rule."""
+    spacings of an 8th or more are drawn the way they space syllables, and a tune is also rated on their scale steps and moves between notes. The rules that protect the words are never
+    traded: no syllable shorter than its sounds, no stressed syllable on a lone 16th, weak 16ths on a repeated note, and no rhythm less singable than the best one by rule."""
     import numpy as np
     syl = wordsof(text); N = len(syl); L = 16 * int(bars); sp = 15 / bpm; rng = np.random.default_rng(int(seed)); feel = feel or ("chant" if N / int(bars) >= 4.5 else "sung")
     if feel not in IOI: raise ValueError("a feel is chant or sung")
@@ -1352,9 +1354,9 @@ def study(path=None, quiet=False):
     phones.say("the"); D = phones._d; R = []; nlines = 0; cnt = dict(grid=0, bar=0, notes=0, moves=0, repeats=0)
     for raw in open(path):
         nlines += bool(raw.strip())
-        try: J = json.loads(raw)
-        except ValueError: continue
-        if J.get("bpm") and len(J.get("syllables") or []) >= 2: R.append(J)
+        try: J = json.loads(raw); good = float(J["bpm"]) > 0 and len(J["syllables"]) >= 2 and all(len(s) >= 4 and float(s[1]) >= float(s[0]) for s in J["syllables"])
+        except Exception: continue  # a line still being written, or one this study cannot read
+        if good: R.append(J)
     if not R: raise ValueError(f"{rel(path)} holds no clip with a tempo and syllables")
     beat4 = np.zeros(4); pos = np.zeros(16); ioi = {}; st4 = dict(strong=np.zeros(4), weak=np.zeros(4)); steps = dict(minor=np.zeros(12), major=np.zeros(12)); leaps = {}; cont = dict(fall=0., rise=0., level=0.); rep = dict(same=0., part=0., new=0.)
     same_notes = [0., 0.]; psyl = []; pbeats = []; secs = 0.; nT = nB = nG = 0; Z = []; cnt.update(space=0); start16 = np.zeros(16); last16 = np.zeros(16); ioi_s = dict(strong={}, weak={}); fill = []; cnt.update(starts=0)
@@ -1405,7 +1407,7 @@ def study(path=None, quiet=False):
              start16=norm(start16) if cnt["starts"] >= 100 else None, last16=norm(last16) if cnt["starts"] >= 100 else None, ioi_stress={k: share(v) for k, v in ioi_s.items()} if min(sum(v.values()) for v in ioi_s.values()) >= 100 else None,
              fill=round(float(np.median(fill)), 2) if fill else None, phrase_syllables=float(np.median(psyl)) if psyl else None, phrase_beats=round(float(np.median(pbeats)), 1) if pbeats else None, feel=feel)
     os.makedirs(os.path.dirname(HABITS), exist_ok=True); json.dump(T, open(HABITS, "w")); u = T["used"]; b4 = T["beat4"]; lp = T["leaps"]; g = lambda *ks: sum(lp.get(str(k), 0) for k in ks); top = lambda v: ", ".join(f"+{i} ({v[i]:.0%})" for i in sorted(range(12), key=lambda i: -v[i])[:5])
-    said = [f"studied {u['all']} clips, about {T['minutes']:.0f} minutes of singing: counts only, kept in {rel(HABITS)}",
+    said = [f"studied {u['all']} clips, about {T['minutes']:.0f} minutes of singing: counts only, kept in {rel(HABITS)}" + (f" ({nlines - len(R)} line{'s' * (nlines - len(R) != 1)} of the file could not be used: no tempo, under 2 syllables, or unreadable)" if nlines > len(R) else ""),
             f"  rests on  tempo sure in {u['tempo']} of {u['all']} clips (spacing uses those: {cnt['space']:,} pairs of syllables); {u['grid']} of them sit clearly on their own 16th grid ({cnt['grid']:,} syllables: where in the beat uses only those); bar line also sure in {u['bar']} ({cnt['bar']:,} syllables: where in the bar uses only those); notes against the key use all {u['all']} ({cnt['notes']:,} notes, {cnt['moves']:,} moves); labels that passed the aligner's bar: {u['labels_ok']} clips (the others count half)",
             f"  starts    on the beat {b4[0]:.0%}, on the 8th between {b4[2]:.0%}, on the 16ths {b4[1] + b4[3]:.0%}" + (f"; stressed syllables on the beat {T['stress4']['strong'][0]:.0%}, weak ones {T['stress4']['weak'][0]:.0%}" if T["stress4"] else "") + (f"; beats 1 to 4 of the bar take {', '.join(f'{sum(T['pos'][4 * i:4 * i + 4]):.0%}' for i in range(4))}" if T["pos"] else ""),
             "  spacing   " + ", ".join(f"{k} 16th{'s' * (k != '1')} {v:.0%}" for k, v in sorted(T["ioi"].items(), key=lambda kv: -kv[1])[:5]) + (f"; the next syllable comes a 16th after a stressed one {T['ioi_stress']['strong'].get('1', 0):.0%} of the time, after a weak one {T['ioi_stress']['weak'].get('1', 0):.0%}" if T["ioi_stress"] else "")

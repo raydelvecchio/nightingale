@@ -1458,7 +1458,7 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
             wait_for_memory(); t = time.time(); stem = chain(x[int(reg[0] * SR):int(reg[1] * SR)], chain_name); t_sep += time.time() - t; save(f + ".tmp.flac", stem, sub="PCM_24"); os.replace(f + ".tmp.flac", f)
     if stage == "a":
         rec["stems"] = sorted(pend | {ri for ri, _ in todo}); rec["chain"] = chain_name if kind == "track" else "acapella"; rec["compute_s"] = round(rec.get("compute_s", 0) + time.time() - t0); rec["separate_s"] = round(rec.get("separate_s", 0) + t_sep)
-        rec["took_a"] = {**TT, "separation": round(t_sep, 1)}; return None
+        rec["took_a"] = {**TT, "separation": round(t_sep, 1)}; rec["at_a"] = round(time.time()); return None
     if kind == "track" and ENGINE != "mlx": release()   # the listening that follows needs the memory; the MLX helper keeps its model, it sits outside this process
     n = max(rec.get("clip_n", 0), 1 + max([int(os.path.basename(j)[1:4]) for j in glob.glob(f"{d}/c[0-9]*.json")] or [-1]))   # a clip's name is never used twice: the own model keeps its analysis by name
     for j in glob.glob(f"{d}/c[0-9]*.json"):  # a stretch that is listened to again (better words, a job stopped half way) replaces its old clips: never two copies
@@ -1930,7 +1930,11 @@ def status():
             now = time.time(); V = sorted([r for r in vis if r.get("at", 0) > now - 1500], key=lambda r: r["at"]); look = _alive("corpus-rank.lock")
             share = len(seen) / max(1, len(seen) + len(none)); per = float(np.mean([r["sung"] for r in seen])) if seen else 0.; left = sum(max(0., r["sung"] - r.get("sung_done", 0)) for r in seen if r["status"] != "done") + per * share * len(new); tot = sd + left
             if len(V) >= 4:  # by the clock: the jobs work side by side, so their computing times do not add up to the time it takes
-                span = now - V[0]["at"]; tpm = (len(V) - 1) / span * 60; sps = span / max(1., sum(r.get("sung_last", r["sung_done"]) for r in V[1:])); h1 = (len(wait) + share * len(new)) / tpm / 60; h2 = h1 + left * sps / 3600
+                span = now - V[0]["at"]; tpm = (len(V) - 1) / span * 60
+                A = sorted(r["at_a"] for r in todo if r.get("at_a", 0) >= now - 1500)   # the pace of new work is the pace at which voices are pulled out: tracks listened to a second time (better words) do not count
+                if len(A) >= 4: tpm = min(tpm, (len(A) - 1) / max(1., now - A[0]) * 60)
+                elif any(r.get("again") for r in V): tpm = min(tpm, 60 / max(1., float(np.median([r.get("took_a", {}).get("separation", 30) for r in V])) + 8))
+                sps = span / max(1., sum(r.get("sung_last", r["sung_done"]) for r in V[1:])); h1 = (len(wait) + share * len(new)) / tpm / 60; h2 = h1 + left * sps / 3600
                 ta = float(np.median([r.get("took_a", {}).get("separation", 0) for r in V])); tb = float(np.median([sum(v for k, v in r.get("took", {}).items() if k != "separation") for r in V]))
                 log(f"  pace (last {span / 60:.0f} minutes): {tpm:.1f} tracks a minute; pulling the voice out takes {ta:.0f} s per track on the {'graphics chip' if ENGINE == 'mlx' or device() == 'mps' else 'processor'}, listening {tb:.0f} s per track in each of {_listeners() or 1} listeners.")
                 log(f"  first pass (every track visited once): {len(wait)} tracks waiting, {len(new)} not looked at yet -> about {h1:.1f} hours, done around {when(h1)}.")
@@ -1984,17 +1988,19 @@ def stop(wait=240):
 
 
 def samples(src="library", n_sec=20.):
-    """Six acapellas of about 20 s for the listener's ears, made only of clips kept as voice-only: the two the checker likes best, two from the middle, and the
-    two worst it still keeps. Written to ~/Downloads without any name of a track; which clips they are stays in data-record/acapella-check.json."""
-    W = []
+    """Six acapellas of about 20 s for the listener's ears, made of clips the checks kept (either tier; voices pulled out of a track, not files that
+    came as voice only): the two the checker likes best, two from the middle, and the two worst it still keeps. Written to ~/Downloads without any
+    name of a track; which clips they are stays in data-record/acapella-check.json."""
+    W = []; busy = _in_hand(src)
     for d in sorted(glob.glob(f"{H}/{src}/*/")):
-        C = sorted([c for c in (jload(j) for j in glob.glob(f"{d}c[0-9]*.json")) if c and c.get("tier") == "dry" and c.get("chain") != "acapella"], key=lambda c: c["at"]); i = 0
+        if os.path.basename(d.rstrip("/")) in busy: continue
+        C = sorted([c for c in (jload(j) for j in glob.glob(f"{d}c[0-9]*.json")) if c and c.get("tier") and not c.get("repeat") and c.get("chain") != "acapella"], key=lambda c: c["at"]); i = 0
         while i < len(C):
             j = i; tot = 0.
             while j < len(C) and tot < n_sec - 4: tot += C[j]["seconds"]; j += 1
             if tot >= n_sec - 8: W.append(dict(track=C[i]["track"], clips=[c["id"] for c in C[i:j]], seconds=round(tot, 1), score=max(c["checks"].get("leak", -90) for c in C[i:j]), sub=max(c["checks"].get("sub", -90) for c in C[i:j])))
             i = j
-    if len(W) < 6: log(f"! only {len(W)} stretches of 12 s or more are kept as voice-only so far: not enough for six samples"); return None
+    if len(W) < 6: log(f"! only {len(W)} stretches of 12 s or more are kept so far: not enough for six samples"); return None
     W.sort(key=lambda w: w["score"]); pick = {}; used = set()
     def choose(order, names):
         for nm in names:
