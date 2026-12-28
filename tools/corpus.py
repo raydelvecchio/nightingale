@@ -182,12 +182,17 @@ def mlx_worker(fn, stem):
     m = Separator(log_level=logging.ERROR, model_file_dir=f"{C}/sep", output_dir=out, output_format="WAV", normalization_threshold=1.0, sample_rate=SR, output_single_stem=stem.capitalize(),
                   mdxc_params=dict(segment_size=256, override_model_segment_size=False, batch_size=int(os.environ.get("CORPUS_BATCH", "1")), overlap=int(os.environ.get("CORPUS_OVERLAP", "2")), pitch_shift=0))
     m.load_model(fn)
+    import mlx.core as mx
+    mx.set_cache_limit(512 * 1024 ** 2); n = 0   # MLX keeps freed memory for reuse and the pile grows with every stretch of another length: capped, and emptied after each stretch
     for l in sys.stdin:
+        n += 1
         try:
             q = json.loads(l); f = m.separate(q["file"]); f = [x for x in f if stem in os.path.basename(x).lower()] or f
             if not f: raise ValueError("; ".join(str(e) for _, e in getattr(m, "failed_files", [])) or "nothing came back")
             r = dict(out=f[0] if os.path.isabs(f[0]) else os.path.join(out, f[0]))
         except Exception as e: r = dict(error=f"{type(e).__name__}: {e}")
+        mx.clear_cache()
+        if n % 20 == 0 or n in (1, 5): print(f"{time.strftime('%H:%M')} separator, {n} stretches: memory in use {mx.get_active_memory() / 2 ** 30:.2f} GB, most so far {mx.get_peak_memory() / 2 ** 30:.2f} GB, kept for reuse {mx.get_cache_memory() / 2 ** 30:.2f} GB", file=sys.stderr, flush=True)
         sys.stdout.write("@@" + json.dumps(r) + "\n"); sys.stdout.flush()
 
 

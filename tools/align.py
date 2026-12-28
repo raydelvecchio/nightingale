@@ -331,9 +331,19 @@ def _mlx_answer(q, model):
     except Exception as e: return dict(error=f"{type(e).__name__}: {e}")
 
 
+def mlx_tidy(first=False, say=None):
+    """MLX keeps freed memory for reuse and the pile grows with every stretch of another length (7 GB in ten minutes, 12-28). Capped at 512 MB and
+    emptied after each request. say: a label, to print what is held (in use now, the most ever, kept for reuse)."""
+    import mlx.core as mx
+    if first: mx.set_cache_limit(512 * 1024 ** 2)
+    else: mx.clear_cache()
+    if say: print(f"{say}: memory in use {mx.get_active_memory() / 2 ** 30:.2f} GB, most so far {mx.get_peak_memory() / 2 ** 30:.2f} GB, kept for reuse {mx.get_cache_memory() / 2 ** 30:.2f} GB", flush=True)
+
+
 def mlx_hear_worker(model):
     """A helper of one job's own: one line in and one line out per stretch of singing."""
-    for l in sys.stdin: sys.stdout.write("@@" + json.dumps(_mlx_answer(json.loads(l), model)) + "\n"); sys.stdout.flush()
+    mlx_tidy(True)
+    for l in sys.stdin: sys.stdout.write("@@" + json.dumps(_mlx_answer(json.loads(l), model)) + "\n"); sys.stdout.flush(); mlx_tidy()
 
 
 def mlx_hear_server(model):
@@ -344,7 +354,7 @@ def mlx_hear_server(model):
     if os.path.exists(SOCK):
         try: c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); c.settimeout(2); c.connect(SOCK); c.close(); print("a shared speech-to-text helper is already running", flush=True); return
         except OSError: os.remove(SOCK)
-    _mlx_answer(dict(file=None), model)   # nothing to read: only brings the packages in before the door opens
+    _mlx_answer(dict(file=None), model); mlx_tidy(True)   # nothing to read: only brings the packages in before the door opens
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind(SOCK); s.listen(32); s.settimeout(20); last = time.time(); n = 0; busy = 0.
     print(f"shared speech-to-text helper ready ({os.path.basename(model)})", flush=True)
     try:
@@ -359,8 +369,7 @@ def mlx_hear_server(model):
                 c.settimeout(600)
                 with c, c.makefile("rw") as io: io.write("@@" + json.dumps(_mlx_answer(json.loads(io.readline()), model)) + "\n"); io.flush()
             except Exception as e: print(f"! a request failed: {type(e).__name__}: {e}", flush=True)
-            last = time.time(); n += 1; busy += last - t
-            if n % 25 == 0: print(f"{n} stretches heard, {busy / n:.1f} s each", flush=True)
+            last = time.time(); n += 1; busy += last - t; mlx_tidy(say=f"{n} stretches heard, {busy / n:.1f} s each" if n % 25 == 0 or n in (1, 5) else None)
     finally:
         try: os.remove(SOCK)
         except OSError: pass

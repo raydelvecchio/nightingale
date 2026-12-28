@@ -272,17 +272,6 @@ def altp(f):
     return (float(r.uniform(1.5, 5) * r.choice([-1., 1.])) if m != 2 else 0.), (float(2 ** r.uniform(-.35, .35)) if m >= 2 else 1.)
 
 
-def fastp(f):
-    """How much faster a clip's fast analysis passes than it was sung (1.37 to 2.2): random, but always the same for the same clip."""
-    import zlib
-    return float(2 ** np.random.default_rng(zlib.crc32(("fast/" + "/".join(f.split("/")[-2:])).encode())).uniform(.45, 1.15))
-
-
-def wantfast(j):
-    """Which recordings get a fast analysis: sung or teacher lines with words, dry (not vowel exercises, not wet clips, not test fixtures)."""
-    return j[8] in ("real", "teacher") and not j[3][0].startswith("@") and (j[10] if len(j) > 10 else {}).get("tier", "dry") == "dry" and not j[2].startswith("WET-")
-
-
 def invpath(out, singer):
     """Where the invented-person copy of a clip lives, and who that person is."""
     import zlib
@@ -345,8 +334,6 @@ def _prep_one(job):
             y = _audio(wav) if y is None else y; e = embed(y); _save(b + ".emb.npy", e if e is not None else np.zeros(192, "f4"))
         if not os.path.exists(b + ".alt.npy"):
             y = _audio(wav) if y is None else y; _save(b + ".alt.npy", melspec(y, *altp(out))[0].astype("f2"))
-        if wantfast(job) and not os.path.exists(b + ".fast.npy"):
-            y = _audio(wav) if y is None else y; _save(b + ".fast.npy", melspec(y, 0., fastp(out))[0].astype("f2"))
         return made
     except Exception as e:
         print("skip", wav, repr(e)[:200], flush=True); return 0
@@ -408,7 +395,7 @@ def prep(workers=2, budget=0, invent=False):
     passed. The listener confirmed by ear (two rounds) that people invented by the rule in person() are heard as other adults; `--invent` makes them."""
     import multiprocessing as mp
     t0 = time.time(); J = jobs(); ex = os.path.exists
-    A = [j for j in J if not all(ex(j[1][:-4] + e) for e in (".npz", ".mel.npy", ".alt.npy")) or (ex(SPKM) and not ex(j[1][:-4] + ".emb.npy")) or (wantfast(j) and not ex(j[1][:-4] + ".fast.npy"))]
+    A = [j for j in J if not all(ex(j[1][:-4] + e) for e in (".npz", ".mel.npy", ".alt.npy")) or (ex(SPKM) and not ex(j[1][:-4] + ".emb.npy"))]
     A.sort(key=lambda j: (ex(j[1]), j[9] != "en"))  # recordings never analysed come first; then the ones only missing an analysis, English first
     I = sorted((j for j in J if invent and j[8] != "teacher" and not j[2].startswith("WET-") and ex(j[1]) and not ex(invpath(j[1], j[2])[0])), key=lambda j: (j[8] != "house", j[9] != "en"))
     can = {}  # an invented person is made only where the rule allows one (see person): the singer's range, moved, has to stay where that sex sings
@@ -616,7 +603,6 @@ class Data:
         if fresh: s.learn(fresh); s.items += fresh
         for it in s.items:
             if not it["alt"] and os.path.exists(it["f"][:-4] + ".alt.npy"): it["alt"] = True
-            if not it["fast"] and not it["inv"] and it["cat"] in ("studio", "world", "teach") and os.path.exists(it["f"][:-4] + ".fast.npy"): it["fast"] = True
         s.pools(); return len(fresh)
 
     def load(s, f):
@@ -637,7 +623,7 @@ class Data:
                 t = rm_["tail_db"] - 10. if rm_.get("tail_db") is not None else max(-45., -18. / rm_["decay_s"] - 10.) if (rm_.get("decay_s") or 0) > .05 else float(z["rtail"]) - 10. if "rtail" in z.files and np.isfinite(z["rtail"]) else None
             rv = roomvec(t, bool(rm_.get("echo")) if rm_ else bool(z["recho"]) if "recho" in z.files else False, rm_.get("band_db") if rm_ else float(z["rband"]) if "rband" in z.files else None); fl = wetfloor(m, g0)
         return dict(f=f, nm=nm, inv="~" in nm, emb=emb, src=src, lang=lang, acc=acc, wet=wet, room=rv, floor=fl, tone=tone, cat=_cat(src, str(z["origin"]) if "origin" in z.files else "", lang, nm.startswith("VS-")), bpm=float(z["bpm"]) if "bpm" in z.files else 0.,
-                    f0=fi, uv=(f0 <= 0), ph=ph.astype("u1"), note=note.astype("f2"), noteok=noteok, tech=z["tech"], n=n, alt=os.path.exists(f[:-4] + ".alt.npy"), fast=os.path.exists(f[:-4] + ".fast.npy"),
+                    f0=fi, uv=(f0 <= 0), ph=ph.astype("u1"), note=note.astype("f2"), noteok=noteok, tech=z["tech"], n=n, alt=os.path.exists(f[:-4] + ".alt.npy"), fast=False,
                     raw=(z["en"][:n], z["br"][:n], z["tilt"][:n], z["idx"][:n], z["seq"], z["dur"], z["word"], st))
 
     def stat(s, k, sid):
@@ -667,6 +653,7 @@ class Data:
             for a, z_ in zip(b[:-1], b[1:]):
                 pos[a:z_, 0] = (np.arange(z_ - a) + .5) / (z_ - a); pos[a:z_, 1] = math.log(z_ - a) / 4
                 if ISC[ph[a]] and not (s.nph > REL0 and RELOF[ph[a]] != ph[a]): C[a:z_, 3] = raw[a:z_].mean()  # with releases labelled apart, firmness is the loudness of the release; a closure carries none
+            it["fast"] = it["cat"] in ("studio", "world", "teach") and not it["wet"] and not it["tone"]  # sung words, dry, with labels that can be trusted: these can be drawn as fast lines
             it["ctrl"] = C.astype("f2"); it["pos"] = pos.astype("f2"); it["vib"] = vib_depth(st).astype("f2"); nm = it["nm"]
             if np.any(it["emb"]) and (not it["wet"] or s.room): e = s.eacc.setdefault(nm, [0, np.zeros(192)]); e[0] += 1; e[1] += it["emb"]  # a model with the room input can be asked for a voice it only heard wet
             v = st[~it["uv"]]; r = s.racc.setdefault(nm, [])
@@ -988,7 +975,7 @@ FLOOR = (.15, .1)  # the English studio singers keep words and notes right: neve
 STRONG = sum(1 << TECH.index(t) for t in ("vibrato", "glissando", "fry", "trill"))  # techniques that move the voice: a clip sung with one always says so
 INVENT = .35  # of the lines drawn from a category, this share comes from its invented people
 ALT = .3      # and this share of all lines is the clip's second analysis (another key and speed, told to the model)
-FAST = float(os.environ.get("OWN_FAST", .15))  # and this share its fast analysis (the same singing 1.4 to 2.2 times faster, told to the model): where short syllables are learned
+FAST = float(os.environ.get("OWN_FAST", .15))  # and this share of the lines is drawn as a fast line (quick): where runs of short syllables are learned
 CW = 2.5      # a consonant frame counts this much against a vowel frame: vowels are long and easy, the words are in the consonants
 def pick(D, rng, perf=False):
     """Which recording the next line of a lesson comes from."""
@@ -1003,32 +990,56 @@ def pick(D, rng, perf=False):
 
 
 GAPS = np.zeros(256, bool); GAPS[[PID["SP"], PID["AP"]]] = True  # the two labels that are not singing: silence and breath
+QB = .1  # how much a consonant shrinks when its vowel does: real consonants beside vowels over 400 ms are 116 ms, beside vowels under 90 ms 58 to 104 (fast_check.py)
+def quick(it, rng, f=None, mode=None):
+    """A clip as a fast line, the way people sing fast: frame numbers to take from its analysis, the place-in-phoneme numbers that go with them, and
+    the speed to tell the model (0). The vowels give way: each keeps its first and last frames, where the mouth moves, and loses its held middle (2 to 5
+    times shorter for the whole line, never under 46 ms); consonants keep nearly all of their length (they shrink with the power QB, as the real ones do
+    beside short vowels, and keep both ends); the release of a stop is never touched; rests shrink with the vowels, breaths stay. The last vowel of a
+    phrase stays long half the time, as the held last word of a house line does. Every frame is a real frame of the recording at the pitch it was sung.
+    mode 'uniform' is the earlier way, kept for comparison: every frame 1.4 to 2.2 times further apart, consonants and all, told to the model as speed."""
+    ph = it["ph"]; n = it["n"]; P = np.asarray(it["pos"][:n], "f4")
+    if (mode or os.environ.get("OWN_FASTMODE", "cut")) == "uniform":
+        sp = float(2 ** rng.uniform(.45, 1.15)); ix = np.clip(np.round(np.arange(int(n / sp)) * sp).astype(int), 0, n - 1); P = P[ix].copy(); P[:, 1] -= math.log(sp) / 4; return ix, P, math.log2(sp)
+    b = np.flatnonzero(np.r_[True, (ph[1:n] != ph[:n - 1]) | (P[1:, 0] <= P[:-1, 0]), True]); f = float(2 ** rng.uniform(1., 2.4)) if f is None else f; K = len(b) - 1; h0 = ph[b[:-1]]
+    last = np.zeros(K, bool); open_ = True
+    for k in range(K - 1, -1, -1):
+        if GAPS[h0[k]]: open_ = True
+        elif ISV[h0[k]] and open_: last[k] = rng.random() < .5; open_ = False
+    ix = []; pos = []
+    for k in range(K):
+        a, z = int(b[k]), int(b[k + 1]); L = z - a; p = h0[k]
+        if p == PID["AP"] or p >= REL0 or last[k]: t = L
+        elif p == PID["SP"]: t = max(min(L, 8), int(round(L / f)))
+        elif ISV[p]: t = max(min(L, 4), int(round(L / f)))
+        else: t = max(min(L, 2 if RELOF[p] != p else 3), int(round(L * f ** -QB)))
+        h = (t + 1) // 2; ix.append(np.r_[a:a + h, z - (t - h):z]); q = np.zeros((t, 2), "f4"); q[:, 0] = (np.arange(t) + .5) / t; q[:, 1] = math.log(t) / 4; pos.append(q)
+    return np.concatenate(ix), np.concatenate(pos), 0.
 def batch_ac(D, B, T, rng):
     X = dict(mel=np.zeros((B, T, NMEL), "f4"), w=np.zeros((B, T, NMEL) if D.room else (B, T), "f4"), ph=np.zeros((B, T), "i8"), f0=np.full((B, T), 220., "f4"), spk=np.zeros(B, "i8"), tech=np.zeros((B, T, len(TECH)), "f4"), ctrl=np.zeros((B, T, 4), "f4"),
              room=np.tile(DRY, (B, 1)), tone=np.zeros(B, bool), pos=np.zeros((B, T, 2), "f4"), lang=np.zeros(B, "i8"), src=np.zeros(B, "i8"), acc=np.zeros(B, "i8"), emb=np.zeros((B, 192), "f4"), keep=np.ones(B, "f4"), shift=np.zeros(B, "f4"), speed=np.zeros(B, "f4"))
     for b in range(B):
         it = pick(D, rng); n = it["n"]; key = 0.; sp = 1.; m = None; rv = it.get("room")
-        r = rng.random() if D.shift and rv is None else 9.
-        if r < FAST and it["fast"]:
-            try: m = np.load(it["f"][:-4] + ".fast.npy", mmap_mode="r"); sp = fastp(it["f"])
-            except Exception: m = None
-        elif FAST <= r < FAST + ALT and it["alt"]:
+        r = rng.random() if D.shift and rv is None else 9.; q = quick(it, rng) if r < FAST and it["fast"] else None
+        if q is None and FAST <= r < FAST + ALT and it["alt"]:
             try: m = np.load(it["f"][:-4] + ".alt.npy", mmap_mode="r"); key, sp = altp(it["f"])
             except Exception: m = None
         if m is None:
             m = zmel(it["f"])
-            if D.room and rv is None and rng.random() < ROOMS:  # a studio singer in an artificial room, measured as a real one is
+            if D.room and rv is None and q is None and rng.random() < ROOMS:  # a studio singer in an artificial room, measured as a real one is
                 p = roomp(rng); g0 = GAPS[it["ph"]]; m0 = np.asarray(m[:n], "f4"); m = roomify(m0, p); rv = roomvec(roomtail(m0, m, g0, it["ph"] == PID["SP"], p), bool(p["echo"]))
-        n2 = min(len(m), int(n / sp)); a = rng.integers(0, max(1, n2 - T + 1)); L = min(n2, a + T) - a; ix = np.clip(np.round(np.arange(a, a + L) * sp).astype(int), 0, n - 1); ph = it["ph"][ix]
-        X["mel"][b, :L] = m[a:a + L]; w = np.where(ph >= REL0, RW, np.where(ISC[ph], CW, 1.)); X["ph"][b, :L] = ph
+        if q is not None:  # a fast line: frames picked from the ordinary analysis
+            n2 = len(q[0]); a = rng.integers(0, max(1, n2 - T + 1)); L = min(n2, a + T) - a; ix = np.minimum(q[0][a:a + L], len(m) - 1); ph = it["ph"][ix]; X["mel"][b, :L] = m[ix]
+        else: n2 = min(len(m), int(n / sp)); a = rng.integers(0, max(1, n2 - T + 1)); L = min(n2, a + T) - a; ix = np.clip(np.round(np.arange(a, a + L) * sp).astype(int), 0, n - 1); ph = it["ph"][ix]; X["mel"][b, :L] = m[a:a + L]
+        w = np.where(ph >= REL0, RW, np.where(ISC[ph], CW, 1.)); X["ph"][b, :L] = ph
         if not D.room: X["w"][b, :L] = w
         elif it.get("room") is None: X["w"][b, :L] = w[:, None]; X["room"][b] = DRY if rv is None else rv if rng.random() > .1 else 0.
         else:  # a wet clip is trusted where the voice is: not between its phrases (ring and leftover band), and less in the bands where those sit
             if it["tone"]: w = np.where(it["uv"][ix], 0., 1.); X["tone"][b] = True  # labels unsure: only frames with a sung pitch count, whatever they are labelled, and the line teaches this singer's slot alone (see train)
             else: g0 = GAPS[ph]; w = np.where(g0, np.where(np.convolve(~g0, np.ones(9), "same") > 0, .3, 0.), w)
             X["w"][b, :L] = w[:, None] * np.clip((X["mel"][b, :L] - it["floor"][None] - .7) / 1.4, 0., 1.); X["room"][b] = rv if it["tone"] or rng.random() > .1 else 0.
-        X["f0"][b, :L] = it["f0"][ix] * 2 ** (key / 12); X["pos"][b, :L] = it["pos"][ix]; X["pos"][b, :L, 1] -= math.log(sp) / 4
-        X["lang"][b] = it["lang"]; X["src"][b] = it["src"]; X["acc"][b] = it["acc"] if rng.random() > .15 else 0; X["shift"][b] = key / 12; X["speed"][b] = math.log2(sp)
+        X["f0"][b, :L] = it["f0"][ix] * 2 ** (key / 12); X["pos"][b, :L] = it["pos"][ix] if q is None else q[1][a:a + L]; X["pos"][b, :L, 1] -= math.log(sp) / 4
+        X["lang"][b] = it["lang"]; X["src"][b] = it["src"]; X["acc"][b] = it["acc"] if rng.random() > .15 else 0; X["shift"][b] = key / 12; X["speed"][b] = math.log2(sp) if q is None else q[2]
         X["ctrl"][b, :L] = it["ctrl"][ix] * (rng.random(4) > .15) * (rng.random() > .4)  # often no expression is given at all, so "all zeros" sings naturally
         if rng.random() > .15 or (it["tech"][ix] & STRONG).any(): X["tech"][b, :L] = techvec(it["tech"][ix])  # the flag is dropped now and then so that no flag sings plainly: never from a clip with vibrato, trill, fry or a slide in it
         # who is singing: the singer's slot in the table (half the time, when they have one) plus what the speaker embedding says (this clip's own
@@ -1099,7 +1110,7 @@ def train(which="acoustic", steps=20000, B=16, T=256, lr=4e-4, only=None, name=N
         ni = len({it["nm"] for it in D.items if it["inv"]}); has = sum(v * D.invp.get((perf, c), 0) for c, v in D.share[perf].items()); t = ", ".join(f"{c} {v:.0%}" for c, v in D.share[perf].items())
         t += f"; invented people: {ni} voices, {D.hours(True):.1f} h, {has:.0%} of the lines" if ni and D.emb and not perf else "; invented people: none in this model's lessons"
         t += f"; {len({it['nm'] for it in D.items})} voices, drawn singer first (a singer's chance is the square root of their hours)"
-        t += f"; a second analysis (other key or speed, same singer) in {ALT:.0%} of the lines, a fast analysis (1.4 to 2.2 times faster) in {FAST * np.mean([it['fast'] for it in D.items]):.0%}" if D.shift and not perf else ""
+        t += f"; a second analysis (other key or speed, same singer) in {ALT:.0%} of the lines, a fast line ({'every frame 1.4 to 2.2 times further apart' if os.environ.get('OWN_FASTMODE') == 'uniform' else 'vowels cut 2 to 5 times shorter, consonants kept'}) in {FAST * np.mean([it['fast'] for it in D.items]):.0%}" if D.shift and not perf else ""
         try: open(f"{OWN}/logs/batch-{name}.txt", "w").write(t)
         except OSError: pass
         return t
@@ -1715,6 +1726,21 @@ def attempt(text, vname="ana", note="A3", out=None, stage="net"):
     return x, syl, lead
 
 
+# Lines of sixteenths at 128 BPM (0.12 s a syllable), what house hooks are full of. Dense: closed syllables on every sixteenth, three to five sounds
+# in 117 ms, more than people articulate. Light: open syllables, what singers put on sixteenths.
+SIXTEENTHS = dict(dense=[("I:A4:0.25 want:G4:0.25 to:E4:0.25 be:G4:0.25 with:A4:0.25 you:G4:0.75 to:E4:0.25 night:D4:1.5", "I want to be with you tonight"),
+                         ("put:E4:0.25 your:G4:0.25 hands:A4:0.5 up:G4:0.25 in:E4:0.25 the:D4:0.25 air:E4:1.5", "put your hands up in the air"),
+                         ("give:A4:0.25 it:G4:0.25 to:E4:0.25 me:G4:0.5 one:A4:0.25 more:B4:0.25 time:A4:1.5", "give it to me one more time")],
+                  light=[("show:A4:0.25 me:G4:0.25 how:E4:0.25 to:G4:0.25 love:A4:0.25 you:G4:0.25 ba/by:E4/D4:0.5/1.5", "show me how to love you baby"),
+                         ("I:E4:0.25 will:G4:0.25 ne/ver:A4/G4:0.25/0.25 let:E4:0.25 you:G4:0.25 go:A4:0.5 no:G4:0.25 more:E4:1.5", "I will never let you go no more"),
+                         ("we:A4:0.25 are:G4:0.25 dan/cing:E4/G4:0.25/0.25 in:A4:0.25 the:G4:0.25 moon/light:E4/D4:0.5/1.5", "we are dancing in the moonlight")])
+def sixteenths(vn="ana", seeds=2, sets=None):
+    """Words understood on the lines of sixteenths, {dense, light}: the score that goes beside the standard words score in every snapshot."""
+    V = voice(vn); V.update(sets or {}); out = {}
+    for k, lines in SIXTEENTHS.items(): out[k] = float(np.mean([match(words, heard(perform(phrase(ln, 128), V, sd + 1)[0])) for sd in range(seeds) for ln, words in lines]))
+    return out
+
+
 FIRST = [("ana", "hold:E4:1 me:G4:1 close:A4:2 to/night:G4/E4:1/3", "hold me close tonight"), ("leo", "life:E3:1 is:D3:1 but:C3:1 a:B2:1 dream:A2:4", "life is but a dream")]
 def snap(tag, stage="net", dl=False):
     """Sing the test lines with the current checkpoints and log words, pitch, tone and weak consonants: the two lines of scores/first.txt, then scores/grid.txt
@@ -1735,9 +1761,11 @@ def snap(tag, stage="net", dl=False):
                 if os.path.exists(f"{ROOT}/sounds/grid-own/{nm}-v1-1.wav"): shutil.copy(f"{ROOT}/sounds/grid-own/{nm}-v1-1.wav", f"{D}/own model - {dl} {nm} ({steps} steps).wav")
     open(f"{OWN}/logs/renders.log", "a").write("\n".join(out) + "\n")
     if NUM and tag.startswith("step"):
+        try: sx = sixteenths(); six = f" Lines of sixteenths at 128 BPM (first alto, two seeds): words {sx['dense']:.0%} on the dense lines, {sx['light']:.0%} on the light ones."; open(f"{OWN}/logs/renders.log", "a").write(f"{tag} sixteenths dense {sx['dense']:.0%} light {sx['light']:.0%}\n")
+        except Exception as e: six = f" Lines of sixteenths: not measured ({e})."
         m = lambda k: float(np.mean([v[k] for v in NUM.values() if k in v])); ps = (_models().get("pitch") or {}).get("step", 0)
         logline("measure", f"Snapshot at acoustic step {steps:,} (performance model at {ps:,}), `scores/grid.txt` at 128 BPM in 5 voices: words understood {m('words'):.0%} (" + ", ".join(f"{k} {v['words']:.0%}" for k, v in NUM.items()) +
-                f"); pitch {m('cents'):.0f} cents from the written notes, {m('within'):.0%} of notes within 50; tone against the real singers in their standard deviations: contrast {m('contrast'):+.1f}, definition {m('definition'):+.1f}; consonants {m('cons'):+.1f}, weak word endings {sum(v.get('weakend', 0) for v in NUM.values())}." + (f" What its lessons were made of then: {open(bf).read()}." if os.path.exists(bf := f"{OWN}/logs/batch-{os.environ.get('OWN_ACOUSTIC', 'acoustic')}.txt") else ""))
+                f"); pitch {m('cents'):.0f} cents from the written notes, {m('within'):.0%} of notes within 50; tone against the real singers in their standard deviations: contrast {m('contrast'):+.1f}, definition {m('definition'):+.1f}; consonants {m('cons'):+.1f}, weak word endings {sum(v.get('weakend', 0) for v in NUM.values())}." + six + (f" What its lessons were made of then: {open(bf).read()}." if os.path.exists(bf := f"{OWN}/logs/batch-{os.environ.get('OWN_ACOUSTIC', 'acoustic')}.txt") else ""))
 
 
 SWEEP = ["", "depth=0", "depth=.3", "depth=.7", "depth=1", "sharp=1.5", "sharp=2", "sharp=2.5", "depth=.7,sharp=1.5", "depth=.7,sharp=2", "depth=1,sharp=2", "clarity=1", "clarity=2", "clarity=1,sharp=2", "steps=48", "tune=1", "life=.5", "life=1.5"]
