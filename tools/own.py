@@ -1299,7 +1299,7 @@ def parse_voice(text, own=None):
     d = dict(a.split("=", 1) for a in text.split()); bad = set(d) - set(VKEYS)
     if bad: raise ValueError(f"a voice has: {', '.join(VKEYS)} (not {', '.join(bad)})")
     base = dict(VKEYS)
-    if not os.environ.get("OWN_ACOUSTIC"): base.update({k: v for k, v in _use().get("set", {}).items() if k in VKEYS})  # render settings measured best for the pinned pair (own.py use ... depth=.7); a checkpoint named outright sings with the plain defaults
+    if not os.environ.get("OWN_ACOUSTIC") or os.environ.get("OWN_PINSET"): base.update({k: v for k, v in _use().get("set", {}).items() if k in VKEYS})  # render settings measured best for the pinned pair (own.py use ... depth=.7); a checkpoint named outright sings with the plain defaults
     if d.get("like"): base = voice(d["like"], own)
     for k, v in d.items(): base[k] = v if isinstance(VKEYS[k], str) else float(v)
     return base
@@ -1833,10 +1833,12 @@ def sixteenths(vn="ana", seeds=2, sets=None):
     return out
 
 
+SNAPCAST = ["EN-Alto-1", "ES-Soprano-1", "KO-Soprano-1", "NUS-ADIZ", "NUS-MPOL", "EN-Tenor-1", "ES-Bass-1", "DE-Tenor-1", "NUS-KENN", "NUS-SAMF"]  # the ten voices of the depth test: the cast figure in every snapshot
 FIRST = [("ana", "hold:E4:1 me:G4:1 close:A4:2 to/night:G4/E4:1/3", "hold me close tonight"), ("leo", "life:E3:1 is:D3:1 but:C3:1 a:B2:1 dream:A2:4", "life is but a dream")]
 def snap(tag, stage="net", dl=False):
     """Sing the test lines with the current checkpoints and log words, pitch, tone and weak consonants: the two lines of scores/first.txt, then scores/grid.txt
     (to sounds/grid-own). With dl=LABEL the grid hook and the first-line takes are also copied to ~/Downloads as 'own model - LABEL ... (N steps).wav'."""
+    if tag.startswith("step"): os.environ["OWN_PINSET"] = "1"  # a snapshot of a new save sings at the render settings of the pinned pair, so its numbers can be held against the pin's
     os.makedirs(f"{OWN}/renders", exist_ok=True); out = []; steps = (_models().get("acoustic") or {}).get("step", 0); D = os.path.expanduser("~/Downloads")
     if tag == "stepauto": tag = f"step{steps}-perf{(_models().get('pitch') or {}).get('step', 0)}"  # named after both models: a snapshot made when the performance model reached 20,000 was read as the acoustic model's step
     for vn, line, words in FIRST:
@@ -1855,6 +1857,11 @@ def snap(tag, stage="net", dl=False):
     if NUM and tag.startswith("step"):
         try: sx = sixteenths(); six = f" Lines of sixteenths at 128 BPM (first alto, two seeds): words {sx['dense']:.0%} on the dense lines, {sx['light']:.0%} on the light ones."; open(f"{OWN}/logs/renders.log", "a").write(f"{tag} sixteenths dense {sx['dense']:.0%} light {sx['light']:.0%}\n")
         except Exception as e: six = f" Lines of sixteenths: not measured ({e})."
+        try:
+            pin = ", ".join(f"{k}={v:g}" for k, v in _use().get("set", {}).items()) or "the plain defaults"; R = cast(seeds=1, only=SNAPCAST)
+            six += f" All of it sung at the pin's settings ({pin}). The cast ({len(R)} voices, one seed, both hook lines): words {np.mean([r['words'] for r in R.values()]):.0%}, {np.mean([r['own'] for r in R.values()]):.2f} like their own singer, {sum(r['best'] == k for k, r in R.items())} of {len(R)} taken for their own singer."
+            open(f"{OWN}/logs/renders.log", "a").write(f"{tag} cast words {np.mean([r['words'] for r in R.values()]):.0%} own {np.mean([r['own'] for r in R.values()]):.2f}\n")
+        except Exception as e: six += f" The cast: not measured ({e})."
         m = lambda k: float(np.mean([v[k] for v in NUM.values() if k in v])); ps = (_models().get("pitch") or {}).get("step", 0)
         logline("measure", f"Snapshot at acoustic step {steps:,} (performance model at {ps:,}), `scores/grid.txt` at 128 BPM in 5 voices: words understood {m('words'):.0%} (" + ", ".join(f"{k} {v['words']:.0%}" for k, v in NUM.items()) +
                 f"); pitch {m('cents'):.0f} cents from the written notes, {m('within'):.0%} of notes within 50; tone against the real singers in their standard deviations: contrast {m('contrast'):+.1f}, definition {m('definition'):+.1f}; consonants {m('cons'):+.1f}, weak word endings {sum(v.get('weakend', 0) for v in NUM.values())}." + six + (f" What its lessons were made of then: {open(bf).read()}." if os.path.exists(bf := f"{OWN}/logs/batch-{os.environ.get('OWN_ACOUSTIC', 'acoustic')}.txt") else ""))

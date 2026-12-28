@@ -1331,7 +1331,9 @@ def cast(who, info=None):
                 if V[k] != want: near.append(f"{', '.join(hit)} on top of the rest: {k} is held at {num(V[k])} instead of {num(want)}; past that this model's words stop being understood")
         (near if how else ok).append(f"{', '.join(hit)}: " + (how + " (" if how else "") + " ".join(f"{k}={v if isinstance(v, str) else num(v)}" for k, v in add.items()) + (")" if how else ""))
     if byrule: V["accent"] = f"{byrule}:{num(RULEAMT.get(byrule, .6))}"
-    if reg > 0 and V.get("tension", 0) > .5: near.append(f"bright or pressed on a high voice: tension is held at 0.5 instead of {num(V['tension'])}; with more, this model's high notes lose their words"); V["tension"] = .5
+    if reg > 0 and V.get("tension", 0) > .5:  # measured 28 Dec: the highest soprano at tension 1 kept 0, 71, 0% of her words, 89 and 67% without it
+        moved = [x for x in ok if re.search(r"tension=(?!-)", x)]; ok[:] = [x for x in ok if x not in moved]
+        near.append(f"{'; '.join(moved) or 'pressed'}, but on a high voice tension is held at 0.5 instead of {num(V['tension'])}: with more, this model's high notes lose their words"); V["tension"] = .5
     for a, vocab in ACCW.items():
         hit = has(vocab)
         if hit and a in info["accents"]: V["accent"] = a; near.append(f"{', '.join(hit)}: the model has begun to hear the {a} accent in its lessons; it is switched on (accent={a}), but nobody has measured how well it speaks it")
