@@ -1291,6 +1291,7 @@ def parse_voice(text, own=None):
     d = dict(a.split("=", 1) for a in text.split()); bad = set(d) - set(VKEYS)
     if bad: raise ValueError(f"a voice has: {', '.join(VKEYS)} (not {', '.join(bad)})")
     base = dict(VKEYS)
+    if not os.environ.get("OWN_ACOUSTIC"): base.update({k: v for k, v in _use().get("set", {}).items() if k in VKEYS})  # render settings measured best for the pinned pair (own.py use ... depth=.7); a checkpoint named outright sings with the plain defaults
     if d.get("like"): base = voice(d["like"], own)
     for k, v in d.items(): base[k] = v if isinstance(VKEYS[k], str) else float(v)
     return base
@@ -1956,13 +1957,14 @@ if __name__ == "__main__":
         elif c == "use":  # own.py use | use acoustic=NAME pitch=NAME | use newest | use device=cpu | use device=gpu
             if len(a) > 1:
                 u = _use()
-                if "newest" in a[1:]: u.pop("acoustic", None); u.pop("pitch", None)
+                if "newest" in a[1:]: u.pop("acoustic", None); u.pop("pitch", None); u.pop("set", None)
                 for k, v in (x.split("=", 1) for x in a[1:] if "=" in x):
                     if k == "device": u.pop("device", None) if v in ("gpu", "mps", "auto") else u.update(device=v)
                     elif k in ("acoustic", "pitch") and os.path.exists(f"{CK}/{v}.pt"): u[k] = v
+                    elif k in VKEYS and not isinstance(VKEYS[k], str): u.setdefault("set", {})[k] = float(v)  # a render default that goes with this pair, e.g. depth=.7
                     else: sys.exit(f"use: acoustic=NAME pitch=NAME (checkpoints in models/own/ckpt), device=cpu or device=gpu, or newest (not {k}={v})")
                 json.dump(u, open(f"{CK}/use.json", "w"))
-                logline("training", f"Renders that name no checkpoint now sing with {dict((k, v) for k, v in u.items() if k != 'device') or 'the newest checkpoints'}, on {'the processor only' if u.get('device') == 'cpu' else 'the graphics chip'} (models/own/ckpt/use.json; `own.py use`).")
+                logline("training", f"Renders that name no checkpoint now sing with {dict((k, v) for k, v in u.items() if k not in ('device', 'set')) or 'the newest checkpoints'}{' at ' + ', '.join(f'{k}={v:g}' for k, v in u['set'].items()) if u.get('set') else ''}, on {'the processor only' if u.get('device') == 'cpu' else 'the graphics chip'} (models/own/ckpt/use.json; `own.py use`).")
             u = _use(); print("renders sing with:", {k: v for k, v in u.items() if k != "device"} or "the newest checkpoints (acoustic.pt, pitch.pt)", "| on:", "the processor only" if u.get("device") == "cpu" else "the graphics chip")
         elif c == "cast": cast(int(opt("--seeds", 2)), "--downloads" in a, only=opt("--only", "").split(",") if opt("--only") else None, sets=opt("--set", ""))
         elif c == "check": check(a[1])

@@ -372,7 +372,7 @@ def house(r, voices=None, why=None):
             if not c: out.append(p[:max(4, next((i for i, y in enumerate(p) if y["T"] - p[0]["T"] > 9.5), len(p)))]); continue
             i = max(c, key=lambda i: (p[i]["rest"] > 0) * 2 + min(p[i]["rest"], 1.) - abs(p[i]["T"] - mid) / 3); p[i]["rest"] = 0.; out += [p[:i + 1], p[i + 1:]]
         parts = out
-    parts = [p for p in parts if len(p) >= 4 and p[-1]["T"] + p[-1]["d"] - p[0]["T"] >= 2.]
+    parts = [p for p in parts if len(p) >= 4 and p[-1]["T"] + p[-1]["d"] - p[0]["T"] >= 2.2]
     if not parts: return no("too short")
     sex = sexes().get(rid); pool = [v for v in (["tiger", "canary"] if sex == "man" else ["azure", "leona"] if sex == "woman" else VOICES) if not voices or v in voices] or list(voices or VOICES); P = []
     for pi, p in enumerate(parts):
@@ -495,13 +495,14 @@ def mix(turns):
 
 
 def count():
-    tot = 0; n = 0
+    tot = 0; n = 0; kinds = {}
     for d in sorted(os.listdir(OUT)) if os.path.isdir(OUT) else []:
         if not d.startswith("T-"): continue
         S = [json.load(open(f"{OUT}/{d}/{f}")) for f in os.listdir(f"{OUT}/{d}") if f.endswith(".json")]; s = sum(sum(x["ph_durs"]) for x in S); tot += s; n += len(S); w = [x["teacher"]["words_heard"] for x in S if x["teacher"].get("words_heard") is not None]
         col = {}
-        for x in S: col.setdefault(x["teacher"]["voice"], []).append(x["teacher"].get("words_heard") or 0)
+        for x in S: col.setdefault(x["teacher"]["voice"], []).append(x["teacher"].get("words_heard") or 0); k = kinds.setdefault(FIRST.get(x["teacher"].get("id", "t")[0], "general"), [0, 0., []]); k[0] += 1; k[1] += sum(x["ph_durs"]); k[2].append(x["teacher"].get("words_heard") or 0)
         print(f"{d}: {len(S)} clips, {s / 3600:.2f} h, words understood {np.mean(w):.0%} ({', '.join(f'{k.split(chr(47))[-1]} {np.mean(v):.0%} of {len(v)}' for k, v in sorted(col.items()))})" if w else f"{d}: {len(S)} clips, {s / 3600:.2f} h")
+    for k, (c, s, w) in sorted(kinds.items()): print(f"{k}: {c} clips, {s / 3600:.2f} h, words understood {np.mean(w):.0%}")
     print(f"teacher clips in all: {n}, {tot / 3600:.2f} h")
 
 
@@ -516,7 +517,7 @@ def check(k, kind="general"):
         e = neural.starts(x, when) * 1000; e[np.abs(e) > 80] = np.nan; es += list(e[np.isfinite(e)]); gap = abs(len(x) / sr - t[-1]) * 1000
         fault = [m for m, c in (("lengths differ", not len(S["ph"]) == len(S["ph_durs"]) == len(S["notes"]) == len(S["words"])), ("unknown sound", set(S["ph"]) - OK), ("durations do not add up", gap > 20), ("a rest carries a note", any(n and p in ("SP", "AP") for p, n in zip(S["ph"], S["notes"]))),
                                  ("a sound has no note", any(not n and p not in ("SP", "AP") for p, n in zip(S["ph"], S["notes"]))), ("clips", np.abs(x).max() > .999), ("not 3 to 15 s", not 3 <= len(x) / sr <= 15)) if c]; wrong += bool(fault)
-        print(f"{os.path.relpath(f, OUT)}: {T['voice']} {S['bpm']:.0f} bpm, {len(x) / sr:.1f} s, {len(S['ph'])} sounds, shortest vowel {min(d for p, d in zip(S['ph'], S['ph_durs']) if p in VOW) * 1000:.0f} ms, words {w:.0%}, vowels {np.nanmean(e):+.0f} ms from the sidecar (spread {np.nanstd(e):.0f}), lengths differ by {gap:.0f} ms" + (f" ! {', '.join(fault)}" if fault else "") + ("" if w > .6 else f" | wrote: {S['text']} | heard: {T.get('heard')}"))
+        print(f"{os.path.relpath(f, OUT)}: {T['voice']} {S.get('bpm', 0):.0f} bpm, {len(x) / sr:.1f} s, {len(S['ph'])} sounds, shortest vowel {min(d for p, d in zip(S['ph'], S['ph_durs']) if p in VOW) * 1000:.0f} ms, words {w:.0%}, vowels {np.nanmean(e):+.0f} ms from the sidecar (spread {np.nanstd(e):.0f}), lengths differ by {gap:.0f} ms" + (f" ! {', '.join(fault)}" if fault else "") + ("" if w > .6 else f" | wrote: {S['text']} | heard: {T.get('heard')}"))
     print(f"{len(ws)} clips, {wrong} with a fault: words understood {np.mean(ws):.0%} (below 60% in {sum(w < .6 for w in ws)}); vowel starts against the sidecar {np.mean(es):+.0f} ms, spread {np.std(es):.0f} ms ({len(es)} vowels)")
 
 

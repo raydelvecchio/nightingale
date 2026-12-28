@@ -1023,7 +1023,7 @@ def habits(fresh=True):
 
 def rate(syl, o, sp, feel, L, table=None):
     """How good a rhythm is, in parts from 0 to 1. o: the 16th step where each syllable starts, then where the last one ends. None when a syllable is shorter than its sounds can be sung,
-    or a stressed syllable would last only a 16th (at house tempo a 16th is too short to land its note).
+    or a 16th would go to anything but a light syllable (weak, ending on its vowel, the next one starting with one consonant at most): at house tempo a 16th is too short for more.
     stress: how well stressed and weak syllables sit in the beat. By rule: stressed ones on a beat, or pushed ahead of one and held across it; weak ones between the beats, and short.
     Once the listener's records are studied, half of it is how often their singers start a stressed or a weak syllable on that part of the beat."""
     N = len(syl); ln = [o[i + 1] - o[i] for i in range(N)]; st = []; rec = []; need = []; first = next((i for i, y in enumerate(syl) if y["stress"] == 2), 0)
@@ -1034,7 +1034,7 @@ def rate(syl, o, sp, feel, L, table=None):
             if (o[i] + k) % 4 == 0 and o[i + 1] > o[i] + k: w = max(w, .9 * MW[(o[i] + k) % 16])
         return w
     for i, y in enumerate(syl):
-        if y["stress"] == 2 and ln[i] < 2: return None
+        if ln[i] < 2 and (y["stress"] == 2 or y["co"] or (i + 1 < N and len(syl[i + 1]["on"]) > 1)): return None  # a 16th only for a light syllable: weak, open, and not running into a cluster
         short = 1 if ln[i] <= 2 or i == N - 1 else .5 if ln[i] == 3 else .2  # a weak syllable is short
         st += [strong(i)] * 2 if y["stress"] == 2 else [.5 + .5 * strong(i)] if y["stress"] == 1 else [WW[o[i] % 16] * short]
         if sb: h = sb["strong" if y["stress"] else "weak"]; k = h[o[i] % 4] / max(h); rec += [k] * 2 if y["stress"] == 2 else [k] if y["stress"] else [k * short]
@@ -1205,8 +1205,9 @@ def phrase(syl, o, notes, start, feel):
 CASTQ = """import sys, json
 sys.path.insert(0, "tools"); import own
 M = own._models(); ck = M.get("acoustic"); net = ck["net"] if ck else None; out = dict(step=int(ck["step"]) if ck else 0, singers={}, accents=[], styles=[])
+import re
 for s in (ck["spk"] if ck else []):
-    c = own.voicecard(s) or {}; out["singers"][s] = dict(sex=c.get("sex", ""), range=c.get("range"), hz=c.get("median_hz"), what=dict(getattr(own, "CAST", [])).get(s, ""))
+    c = (own.voicecard(s) or {}) if re.match(r"([A-Z]{2}|NUS|VS)-", s) and "~" not in s else {}; out["singers"][s] = dict(sex=c.get("sex", ""), range=c.get("range"), hz=c.get("median_hz"), what=dict(getattr(own, "CAST", [])).get(s, ""))
 try:
     acc = getattr(net, "acc", None)
     if acc is not None: out["accents"] = [a for i, a in enumerate(own.ACCENTS) if 1 < i < len(acc.weight) and float(acc.weight[i].abs().max()) > 0]
@@ -1215,7 +1216,15 @@ try:
 except Exception: pass
 print("CAST" + json.dumps(out))"""
 SEXW = dict(woman="woman women female girl lady latina she her diva soprano alto mezzo mujer chica".split(), man="man men male guy boy latino he his him tenor bass baritone hombre dude".split())
-LANGW = dict(es="latina latino spanish mexican colombian cuban dominican argentinian hispanic boricua reggaeton spain".split(), it=["italian"], de=["german"], fr=["french"], ko=["korean"], ja=["japanese"], zh=["chinese"], ru=["russian"])
+LANGW = dict(es="latina latino spanish mexican colombian cuban dominican argentinian hispanic boricua reggaeton spain".split(), it=["italian"], de=["german"], fr=["french"], ko=["korean"], ja=["japanese"], zh=["chinese"], ru=["russian"], en=["english"])
+CASTABLE = re.compile(r"([A-Z]{2}|NUS|VS)-[A-Za-z0-9-]+$")  # singers recorded in a studio for research. A voice heard on the listener's records (H-, WET-) is its singer's own and is never cast by a description; nor are invented voices (~, T-)
+ACCOF = dict(es="spanish")  # the accent a language's own speakers give English, as the own model names it
+
+
+def langof(s):
+    """The language a studio singer was recorded singing (from the singer's name), or None when they were recorded on vowels and scales only."""
+    p = s.split("-")[0].lower(); return p if p in LANGN else "en" if p == "nus" else None
+
 LANGN = dict(es="Spanish", it="Italian", de="German", fr="French", ko="Korean", ja="Japanese", zh="Chinese", ru="Russian", en="English")
 ACCW = dict(london="london british uk cockney".split(), american=["american"], southern=["southern"], caribbean="caribbean jamaican".split(), westafrican="african nigerian ghanaian".split())
 REGW = dict(low="low deep alto contralto bass baritone".split(), high="high soprano".split())
@@ -1229,7 +1238,7 @@ FILL = set("a an and with very who sings singing singer voice vocal vocals in th
 def castinfo():
     """What the own model can sing right now, asked from it as a command and remembered until its checkpoints change: its singers with sex, range and what they are, the accents and styles it has learned."""
     import json, subprocess, glob
-    ck = glob.glob(f"{ROOT}/models/own/ckpt/*"); use = f"{ROOT}/models/own/ckpt/use.json"; stamp = (open(use).read() if os.path.exists(use) else "") + str(max((int(os.path.getmtime(f)) for f in ck if not (os.path.exists(use) and f.endswith(".pt"))), default=0))
+    ck = glob.glob(f"{ROOT}/models/own/ckpt/*"); use = f"{ROOT}/models/own/ckpt/use.json"; stamp = (open(use).read() if os.path.exists(use) else "") + str(max((int(os.path.getmtime(f)) for f in ck if not (os.path.exists(use) and f.endswith(".pt"))), default=0)) + os.environ.get("OWN_ACOUSTIC", "") + os.environ.get("OWN_PITCH", "")  # a checkpoint named outright for one run is another model
     memo = f"{ROOT}/models/steer/cast.json"
     if os.path.exists(memo):
         J = json.load(open(memo))
@@ -1252,25 +1261,32 @@ def cast(who, info=None):
     info = info or castinfo(); W = re.findall(r"[a-z]+", (who or "").lower()); used = set(); ok = []; near = []; no = []; S = info["singers"]
     def has(vocab):
         hit = [w for w in W if w in vocab]; used.update(hit); return hit
-    real = {s: c for s, c in S.items() if re.match(r"[A-Z]{2}-[A-Za-z]+-\d+$", s) and c.get("sex") and c.get("range")} or {s: c for s, c in S.items() if c.get("sex") and c.get("range")}
-    if not real: raise ValueError("the own model has no singer with a known sex and range yet")
-    sex = next((k for k in ("woman", "man") if has(SEXW[k])), None); lang = next((k for k in LANGW if has(LANGW[k])), None); reg = -1 if has(REGW["low"]) else 1 if has(REGW["high"]) else 0; pool = dict(real)
+    real = {s: c for s, c in S.items() if CASTABLE.match(s) and c.get("sex") and c.get("range") and c.get("hz")}
+    if not real: raise ValueError("the own model has no studio singer with a known sex and range yet")
+    sex = next((k for k in ("woman", "man") if has(SEXW[k])), None); lang = next((k for k in LANGW if has(LANGW[k])), None); reg = -1 if has(REGW["low"]) else 1 if has(REGW["high"]) else 0; pool = dict(real); eng = lambda s: langof(s) == "en"
     if sex:
         p = {s: c for s, c in pool.items() if c["sex"] == sex}
         if p: pool = p; ok.append(f"{sex}: the singer is a real {sex}")
         else: no.append(f"{sex}: the model in use (step {info['step']}) has learned no {sex} with a known range; a {next(iter(pool.values()))['sex']} sings instead")
     else: p = {s: c for s, c in pool.items() if c["sex"] == "woman"}; pool = p or pool
+    one = next(iter({c["sex"] for c in pool.values()})) if len({c["sex"] for c in pool.values()}) == 1 else None; many = lambda n: f"{n} {'singers' if not one else 'women' if one == 'woman' else 'men'}"; an = lambda w: ("an " if w[0] in "AEIOU" else "a ") + w
     if lang:
-        p = {s: c for s, c in pool.items() if s.startswith(lang.upper() + "-")}; word_ = ", ".join(w for w in W if w in LANGW[lang])
-        if p:
-            pool = p
-            if lang == "es" and "spanish" in info["accents"]: ok.append(f"{word_}: a real {LANGN[lang]} singer, with the Spanish accent the model has learned")
-            else: near.append(f"{word_}: sung by a real {LANGN[lang]} studio singer's voice, but the English words are pronounced the way the model learned English: it has learned no accents yet (they come with its version 3)")
-        else: no.append(f"{word_}: no {LANGN[lang]} {sex or 'singer'} is in the model in use (step {info['step']}), and it has learned no accents yet. Nothing {LANGN[lang]} is in this voice")
-    if not lang or not any(s.startswith(lang.upper() + "-") for s in pool): pool = {s: c for s, c in pool.items() if s.startswith("EN-")} or pool
-    by = sorted(pool, key=lambda s: (pool[s].get("hz") or 0, s)); singer = by[0] if reg < 0 else by[-1] if reg > 0 else sorted(pool)[0]; word_ = ", ".join(w for w in W if w in REGW["low"] + REGW["high"])
-    if reg and len(by) > 1: ok.append(f"{word_}: the {'lowest' if reg < 0 else 'highest'} of the {len(by)} such singers, and the notes are written {'low' if reg < 0 else 'high'} in the range")
-    elif reg: near.append(f"{word_}: there is only one such singer, so only the notes are written {'low' if reg < 0 else 'high'} in the range")
+        p = {s: c for s, c in pool.items() if langof(s) == lang}; word_ = ", ".join(w for w in W if w in LANGW[lang])
+        if p and lang == "en": pool = p; ok.append(f"{word_}: a singer recorded singing English")
+        elif p:
+            pool = p; heard = ACCOF.get(lang) in info["accents"]
+            near.append(f"{word_}: no {LANGN[lang]} accent yet: this is {an(LANGN[lang])} singer's voice singing English" + (f" (the model has begun to hear that accent in its lessons, but nobody has measured it and it is not switched on: add accent={ACCOF[lang]} to the voice line to try it)" if heard else ""))
+        else: no.append(f"{word_}: no {LANGN[lang]} {sex or 'singer'} is in the model in use (step {info['step']}), and accents are not trained yet. Nothing {LANGN[lang]} is in this voice")
+    hz = lambda s: pool[s]["hz"]; word_ = ", ".join(w for w in W if w in REGW["low"] + REGW["high"])
+    if reg:  # low or high: by the singers' own cards, over every language (it is the throat that is asked for); among those within a tone and a half of the edge, one recorded singing English words
+        by = sorted(pool, key=lambda s: (hz(s), s)); edge = by[0] if reg < 0 else by[-1]; close = [s for s in (by if reg < 0 else by[::-1]) if abs(12 * math.log2(hz(s) / hz(edge))) <= 1.5]
+        singer = edge if lang else next((s for s in close if s.startswith("EN-")), None) or next((s for s in close if eng(s)), None) or edge; end = "lowest" if reg < 0 else "highest"
+        if len(by) > 1: ok.append(f"{word_}: {'the ' + end if singer == edge else 'one of the ' + end} of the {many(len(by))} the model knows, usually around {hz(singer):.0f} Hz" + (f" (the very {end} sings around {hz(edge):.0f} Hz but was not recorded singing English words)" if singer != edge else "") + f"; the notes are written {'low' if reg < 0 else 'high'} in the range")
+        else: near.append(f"{word_}: there is only one such singer, so only the notes are written {'low' if reg < 0 else 'high'} in the range")
+    else:  # nothing said about height: the studio singers recorded in English, who say English words best
+        if not lang: pool = {s: c for s, c in pool.items() if s.startswith("EN-")} or {s: c for s, c in pool.items() if eng(s)} or pool
+        singer = sorted(pool)[0]
+    if not lang and not eng(singer): near.append((f"this is {an(LANGN[langof(singer)])} singer's voice singing English" if langof(singer) else "this singer was recorded on vowels and scales only, so the words are said the way the model learned them from others") + ": no accent of its own is in it")
     V = {}; tech = []; CAP = dict(tension=1.5, energy=1.5, breath=2.)  # measured on this model: with tension over 1.5 no word is understood any more
     for vocab, add, how in TONE:
         hit = has(vocab.split())
@@ -1284,13 +1300,13 @@ def cast(who, info=None):
         (near if how else ok).append(f"{', '.join(hit)}: " + (how + " (" if how else "") + " ".join(f"{k}={v if isinstance(v, str) else num(v)}" for k, v in add.items()) + (")" if how else ""))
     for a, vocab in ACCW.items():
         hit = has(vocab)
-        if hit and a in info["accents"]: V["accent"] = a; ok.append(f"{', '.join(hit)}: the {a} accent the model has learned")
-        elif hit: no.append(f"{', '.join(hit)}: the model has learned no accents yet (they come with its version 3)")
+        if hit and a in info["accents"]: V["accent"] = a; near.append(f"{', '.join(hit)}: the model has begun to hear the {a} accent in its lessons; it is switched on (accent={a}), but nobody has measured how well it speaks it")
+        elif hit: no.append(f"{', '.join(hit)}: accents are not trained yet, so nothing of that accent is in this voice")
     if has(["house", "club"]) and "house" in info["styles"]: V["style"] = "house"; ok.append("house: the model's house style")
     left = [w for w in W if w not in used and w not in FILL]
     if left: no.append(f"not understood, so not used: {', '.join(left)}")
     c = pool[singer]; text = f"mix={singer}:1" + "".join(f" {k}={v if isinstance(v, str) else num(v)}" for k, v in V.items()) + (f" tech={'+'.join(dict.fromkeys(tech))}" if tech else "")
-    return dict(singer=singer, sex=c["sex"], asked=sex, reg=reg, range=c["range"], hz=c.get("hz"), what=S[singer].get("what") or f"a real {c['sex']}", voice=text, ok=ok, near=near, no=no, step=info["step"])
+    return dict(singer=singer, sex=c["sex"], asked=sex, reg=reg, range=c["range"], hz=c.get("hz"), what=S[singer].get("what") or (f"a {c['sex']}: a studio singer recorded on vowels and scales" if singer.startswith("VS-") else f"a real {c['sex']}"), voice=text, ok=ok, near=near, no=no, step=info["step"])
 
 
 def say(text, who="", song_path=None, bar=None, bpm=None, key=None, bars=2, feel=None, seed=1, takes=1, do_sing=False, out=None, once=False, rules=False):
@@ -1337,7 +1353,13 @@ def say(text, who="", song_path=None, bar=None, bpm=None, key=None, bars=2, feel
         print(f"result  {nm}: words {got['words']:.0%}" + (f" | notes {np.median(np.abs(cs[fin])):.0f} cents off typically, {int((np.abs(cs[fin]) <= 30).sum())} of {len(cs)} within 30" if fin.any() else " | no pitch heard") + (f" | vowels {T['mean']:+.0f} ms from the beat, mean miss {T['miss']:.0f} ms, {T['n']} of {T['of']} timed" if T else " | no vowel timed")
               + f" | written {note(min(ns))} to {note(max(ns))}, {'inside' if inside else 'OUTSIDE'} the singer's {note(round(lo))} to {note(round(hi))}"
               + f" | sung at {hz:.0f} Hz ({note(round(m)) if hz else '?'}) by a {who_['sex']}" + (f", {'as asked' if who_['asked'] == who_['sex'] else 'NOT the ' + who_['asked'] + ' asked for'}" if who_["asked"] else "") + f"; {'women' if who_['sex'] == 'woman' else 'men'} sing {span[0]} to {span[1]} Hz" + (f"; {'low' if who_['reg'] < 0 else 'high'} was asked: the take sits {'below' if hz < (who_['hz'] or hz) else 'above'} this singer's usual {who_['hz']:.0f} Hz" if who_["reg"] and who_["hz"] else ""))
-    if any(v["words"] is not None and v["words"] < .6 for v in res["takes"].values()): print("! under 60% of the words are understood: sing it with another seed, or ask for a plainer voice (soft, breathy and belting cost words on this model)")
+    good = {nm: v for nm, v in res["takes"].items() if v["words"] is not None and v["words"] >= .7}; rank = lambda v: .5 * v["words"] + .3 * v["within"] / max(1, v["notes"]) + .2 * (1 - min(v["miss"] if v["miss"] is not None else 30., 30.) / 30) * v["timed"] / max(1, v["of"])
+    for nm, v in res["takes"].items():
+        if nm not in good: print(f"! {nm}: under 70% of the words are understood: not a take to play to anyone")
+    if good:
+        b = max(good, key=lambda nm: rank(good[nm])); v = good[b]; res["best"] = b
+        print(f"best    {b}: sounds/{st}/{b}-v1-1.wav (words {v['words']:.0%}, {v['within']} of {v['notes']} notes within 30 cents" + (f", mean miss {v['miss']:.0f} ms" if v["miss"] is not None else "") + f"; chosen among {len(good)} by words 50%, notes 30%, timing 20%)")
+    else: res["best"] = None; print("! no take keeps 70% of the words: sing it again with --seed 2, or ask for a plainer voice (soft, breathy and belting cost words on this model)")
     print("could not honour: " + ("; ".join([*who_["no"], *[n.split(":")[0] + " (approximated)" for n in who_["near"]], *([f"{bad} thing{'s' * (bad != 1)} in the take marked ! above"] if bad else [])]) or "nothing: all that was asked is in the take")); return res
 
 
