@@ -141,8 +141,9 @@ def cands(B, t, side, D, rng):
     for i, n_own, pen in pool:
         u = U[i]; dp = u["st"] - t["m"]; c = pen + D["wpitch"] * max(0., abs(dp) - 1.) ** 1.5 + (60. if abs(dp) > D["reach"] else 0.)
         wa = 3. if len(u["on" if side == "H" else "co"]) > n_own else 1.5  # a vowel taken without its own consonant still carries that consonant's colour at its edge
-        if side == "H": c += ctx(u["on"][-1] if u["on"] else u["pv"], t["on"][-1] if t["on"] else t["pv"], wa) + ctx(u["pv"], t["pv"], .5)
-        else: c += ctx(u["co"][0] if u["co"] else u["nx"], t["co"][0] if t["co"] else t["nx"], wa) + ctx(u["nx"], t["nx"], .5)
+        # what lay beyond the piece matters most at the edges of a phrase (a piece that began after a silence begins cleanly; one that ended a phrase dies away as a voice does), and before an h, which takes the shape of the vowel in front of it
+        if side == "H": c += ctx(u["on"][-1] if u["on"] else u["pv"], t["on"][-1] if t["on"] else t["pv"], wa) + ctx(u["pv"], t["pv"], 2.5 if t["pv"] == "SP" or t["on"][:1] == ("HH",) else .5)
+        else: c += ctx(u["co"][0] if u["co"] else u["nx"], t["co"][0] if t["co"] else t["nx"], wa) + ctx(u["nx"], t["nx"], 2.5 if t["nx"] == "SP" else .5)
         if len(t["notes"]) == 1: c += .6 * max(0., u["sp"] - 1.5) + 2. * (u["nn"] > 1)
         c += .12 * max(0, sum(z - a for a, z in (u["ons"][len(u["ons"]) - n_own:] if side == "H" else u["cos"][:n_own])) - (t["room_on"] if side == "H" else t["room_co"]))  # consonants longer than the line has room for would have to be squeezed
         c += 1.5 * bool(u["tech"] & avoid & ~(AIRY if D["breath"] > 0 else 0)) + .08 * abs(u["lev"] - B["lev0"]) - .25 * D["breath"] * float(np.clip(u["br"] - B["br0"], -6, 6))
@@ -264,7 +265,7 @@ def layout(B, T, plan, D, lead, fixed=None):
         run.append(ue["c"] == uh["c"] and uh["q0"] == ue["q1"] and e[1] == len(ue["co"]) == len(T[k]["co"]) and h[1] == len(uh["on"]) == len(T[k + 1]["on"]) and not T[k]["rest"] and abs((uh["st"] - ue["st"]) - (T[k + 1]["m"] - T[k]["m"])) <= .5)
     for s in segs:  # the piece's own pitch is kept (moved to the written note) inside a vowel that is long enough and sung on one note, and across real runs; elsewhere the line's curve comes from the performance model
         k = s["k"]; t = T[k]; hu = U[plan[k][0][0]]; tu = U[plan[k][1][0]]
-        if s["w"] == "v": ok = Ve[k] - Vs[k] >= 10 and len(t["notes"]) == 1 and U[s["u"]]["nn"] == 1; s["ctr"] = U[s["u"]]["st"]
+        if s["w"] == "v": ok = Ve[k] - Vs[k] >= 10 and len(t["notes"]) == 1 and U[s["u"]]["nn"] == 1 and (Ve[k] - Vs[k] >= 24 or U[s["u"]]["sp"] <= 1.2); s["ctr"] = U[s["u"]]["st"]  # a short piece that was sliding between two notes of its own song does not keep that slide
         elif s["w"] == "on": ok = k > 0 and run[k - 1] and s["u"] == plan[k][0][0]; s["ctr"] = hu["st"]
         else: ok = k < N - 1 and run[k] and s["u"] == plan[k][1][0]; s["ctr"] = tu["st"]
         s["pw"] = float(ok); s["shift"] = t["m"] - s["ctr"]
@@ -298,10 +299,15 @@ def bands():
     return _fc
 
 
-def dials(mel, lab, syl, T, D):
+def dials(mel, lab, syl, T, D, f0=220.):
     """Everything that is changed in the spectrogram after the pieces are joined."""
     fc = bands(); sung = lab > 0
-    if D["size"]: i = np.interp(fc / (1 + D["size"] / 100), fc, np.arange(NMEL)); lo = np.floor(i).astype(int); hi = np.minimum(lo + 1, NMEL - 1); w = (i - lo).astype("f4"); mel = mel[:, lo] * (1 - w) + mel[:, hi] * w
+    if D["size"]:  # the mouth and throat: only the outline of the spectrum (where its peaks lie) is moved along the frequency axis; the harmonics stay where the pitch puts them, or the sound turns hoarse
+        from scipy.ndimage import maximum_filter1d, uniform_filter1d
+        need = 1.2 * f0 / np.gradient(fc); W = (3, 5, 9, 13, 19, 25); pick = np.array([min(range(len(W)), key=lambda j: abs(W[j] - x)) for x in need]); env = np.zeros_like(mel)
+        for j, w_ in enumerate(W):
+            if (pick == j).any(): env[:, pick == j] = uniform_filter1d(maximum_filter1d(mel, w_, axis=1), w_, axis=1)[:, pick == j]
+        i = np.interp(fc / (1 + D["size"] / 100), fc, np.arange(NMEL)); lo = np.floor(i).astype(int); hi = np.minimum(lo + 1, NMEL - 1); w = (i - lo).astype("f4"); mel = mel + sung[:, None] * (env[:, lo] * (1 - w) + env[:, hi] * w - env)
     if D["bright"]: mel = mel + sung[:, None] * (DB * D["bright"] * np.clip(np.log2(fc / 1500), -3, 3))[None].astype("f4")
     if D["breath"] > 0:  # air: the valleys between harmonics above 1.5 kHz are filled toward the peaks, and the top is lifted a little
         from scipy.ndimage import maximum_filter1d
@@ -366,7 +372,7 @@ def sing(syl, D, quiet=True):
         except ValueError: V = dict(own.voice(std))
         pk = own._models().get("pitch"); V["tune"] = D["tune"]; V["oct"] = 0.
         if pk and who[0][0] not in pk["spk"]: V["pitch"] = std
-    st = curve(syl, T, Vs, Ve, P4, n, lead, V, D); hz = (440 * 2 ** ((st - 69) / 12)).astype("f4"); mel = dials(mel, lab, sylno, T, D)
+    st = curve(syl, T, Vs, Ve, P4, n, lead, V, D); hz = (440 * 2 ** ((st - 69) / 12)).astype("f4"); mel = dials(mel, lab, sylno, T, D, float(np.median(hz[lab == 2])) if (lab == 2).any() else 220.)
     if not quiet:
         whole = sum(r["whole"] for r in rec); runs = sum(r["follows_previous_in_recording"] for r in rec); mv = [abs(r[h]["moved"]) for r in rec for h in ("head", "tail")]
         print(f"  {len(T)} syllables by {D['who']}: {whole} whole pieces, {len(rec) - whole} joined inside the vowel, {runs} follow their neighbour in the recording; moved {np.mean(mv):.1f} semitones on average, most {max(mv):.1f}")

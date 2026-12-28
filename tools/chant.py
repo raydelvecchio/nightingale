@@ -337,7 +337,9 @@ def place_reading(x, S, segs, T, last_end, notes, d, hz, via="psola", A=None):
     if via == "nsf": y_, info = nsf(e, vow, spans, [midi_hz(n) for n in notes], d, lo, hi)
     else: y_, info = psola(e, vow, spans, [midi_hz(n) for n in notes], d, lo, hi)
     a0 = (A or [0])[0]; first = at[S[a0]["v"]]   # nothing before the first pinned vowel is stretched, so it opens where it did in the edited clip
-    return y_, first, rep, info, at
+    grew = 0.; opens = []                          # where every vowel opens in the finished clip: its place in the edited clip plus what the vowels before it grew by
+    for (a, b, k) in vow: opens.append(a + grew); grew += (b - a) * (k - 1)
+    return y_, first, rep, info, opens
 
 
 def octave(S_cen, notes):
@@ -398,15 +400,15 @@ def make(name, words, bpm=128., key="A minor", dial=0., reading=None, via="psola
         Tg, sc = targets(score, line)
     n = len(S); phrases = [Tg[i:i + n] for i in range(0, len(Tg), n)]; total = phrases[-1][-1]["end"] + 1.2; buf = np.zeros(int(total * SR), "f4"); shift = 0
     if rhythm != "spoken": shift = octave(cen, [g["midi"] for g in Tg])
-    infos = []; dials = list(dial) if isinstance(dial, (list, tuple)) else [dial]   # one dial for the whole hook, or one per statement in turn
+    infos = []; placed = []; dials = list(dial) if isinstance(dial, (list, tuple)) else [dial]   # one dial for the whole hook, or one per statement in turn
     for pi, ph in enumerate(phrases):
         T = [g["t"] for g in ph]; nts = [g["midi"] + 12 * shift for g in ph]; y_, first, rep, info, at = place_reading(x, S, segs, T, ph[-1]["end"] if rhythm != "spoken" else T[-1] + max(S[-1]["end"] - S[-1]["t"], .2), nts, dials[pi % len(dials)], r["hz"], via, c["A"])
         a = int(round((T[c["A"][0]] - first) * SR)); z = y_
         if a < 0: z = z[-a:]; a = 0
-        z = z[:len(buf) - a]; buf[a:a + len(z)] += z; infos.append((rep, info))
+        z = z[:len(buf) - a]; buf[a:a + len(z)] += z; infos.append((rep, info)); placed.append([round(float(T[c["A"][0]] - first + v_), 4) for v_ in at])
     pk = float(np.abs(buf).max()); buf = buf * min(1., .89 / (pk + 1e-9)); os.makedirs(f"{ROOT}/sounds/{st}", exist_ok=True); fd = f"{ROOT}/sounds/{st}/dry-v1-1.wav"; f = f"{ROOT}/sounds/{st}/{line}-v1-1.wav"; sf.write(fd, np.stack([buf, buf], 1), SR, subtype="PCM_24")
     finish(fd, f, chain, bpm); rep = infos[0][0]; mv = infos[0][1].get("moved_st") or []
-    json.dump(dict(name=name, words=clean_words(words), who=who, reading=r, bpm=bpm, key=key, dial=dial, via=via, rhythm=rhythm, notes=notes, octave=shift, pace=c["pace"], tight=tight, pinned=c["A"], chain=chain, song=os.path.relpath(song, ROOT) if song else None,
+    json.dump(dict(name=name, words=clean_words(words), who=who, reading=r, bpm=bpm, key=key, dial=dial, via=via, rhythm=rhythm, notes=notes, octave=shift, pace=c["pace"], tight=tight, pinned=c["A"], placed=placed, chain=chain, song=os.path.relpath(song, ROOT) if song else None,
                    plan=rep, moved_st=mv, score=os.path.relpath(score, ROOT), wav=os.path.relpath(f, ROOT), dry=os.path.relpath(fd, ROOT), on=time.strftime("%Y-%m-%d %H:%M")), open(f"{ROOT}/sounds/{st}/chant.json", "w"), indent=1)
     if not quiet:
         say(f"made    sounds/{st}/{line}-v1-1.wav from reading {r['id']} ({r['style']}): {len(phrases)} statements at {bpm:g} BPM, dial {dial}, via {via}" + (f", chain {chain}" if chain else ", dry") + (f", notes moved {shift:+d} octave{'s' * (abs(shift) != 1)} to where the voice speaks" if shift else ""))
@@ -476,7 +478,8 @@ def check(st, line="line", quiet=False):
     info = json.load(open(f"{ROOT}/sounds/{st}/chant.json")); Tg, sc = targets(f"{ROOT}/{info['score']}", line); f = f"{ROOT}/{info.get('dry') or info['wav']}"; x, sr = sf.read(f, dtype="float32"); x = x.mean(1) if x.ndim > 1 else x
     import steer
     W = steer.wordsof(clean_words(info["words"])); n1 = len(W); kinds = [("none" if not y["on"] else "sharp" if y["on"][-1] in STOPS or y["on"][-1] in ("S", "SH", "F", "TH", "HH", "Z", "V", "DH") else "soft") for y in W] * (len(Tg) // n1)
-    got = vowel_opens(x, [g["t"] for g in Tg]); ms = np.array([(a - g["t"]) * 1000 for a, g in zip(got, Tg)]); sharp = np.array([k == "sharp" for k in kinds]); res = dict(n=len(Tg), ms=[round(float(v), 1) for v in ms])
+    put = [v for row in info.get("placed") or [] for v in row]; put = put if len(put) == len(Tg) else [g["t"] for g in Tg]   # where each vowel was put (unpinned ones are not on their written 16th)
+    got = vowel_opens(x, put); ms = np.array([(a - g["t"]) * 1000 for a, g in zip(got, Tg)]); sharp = np.array([k == "sharp" for k in kinds]); res = dict(n=len(Tg), ms=[round(float(v), 1) for v in ms])
     pin = np.zeros(len(Tg), bool)
     for k in range(len(Tg) // n1): pin[[k * n1 + i for i in info.get("pinned") or range(n1)]] = True
     for nm, k in (("sharp", sharp & pin), ("soft", ~sharp & pin), ("free", ~pin)):
@@ -492,9 +495,9 @@ def check(st, line="line", quiet=False):
     import parselmouth
     lo, hi = pitch_range(info["reading"].get("hz")); pp = parselmouth.Sound(x.astype("f8"), SR).to_pitch_ac(time_step=.005, pitch_floor=lo, pitch_ceiling=hi); fz = pp.selected_array["frequency"]; tt = pp.xs(); cents = []; move = []
     for i, g in enumerate(Tg):
-        b_ = Tg[i + 1]["t"] if i + 1 < len(Tg) and Tg[i + 1]["t"] > g["t"] else g["end"]; k = (tt >= g["t"]) & (tt < min(b_, g["t"] + .25)) & (fz > 0)
+        t0 = put[i]; b_ = put[i + 1] if i + 1 < len(Tg) and put[i + 1] > t0 else t0 + .3; k = (tt >= t0) & (tt < min(b_, t0 + .25)) & (fz > 0)
         if k.sum() >= 3: lf = 12 * np.log2(fz[k] / midi_hz(g["midi"] + 12 * info.get("octave", 0))); cents.append(100 * float(np.median(lf))); move.append(float(np.percentile(lf, 90) - np.percentile(lf, 10)))
-    if cents: res["cents"] = float(np.median(np.abs(cents))); res["move_st"] = float(np.median(move)); res["voiced_syllables"] = len(cents)
+    if cents: res["cents"] = float(np.median(np.abs(cents))); res["move_st"] = float(np.median(move)); res["voiced_syllables"] = len(cents); res["cents_each"] = [round(v) for v in cents]
     v = fz[fz > 0]; res["range_st"] = float(12 * np.log2(np.percentile(v, 95) / np.percentile(v, 5))) if len(v) > 10 else 0.
     json.dump(res, open(f"{ROOT}/sounds/{st}/check.json", "w"), indent=1)
     if not quiet:
