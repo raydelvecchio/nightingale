@@ -38,6 +38,7 @@ Nightingale is a toolkit you operate to produce electronic music with a person l
 | `starters/*.song` | complete house, techno, dubstep and melodic bass tracks to begin from |
 | `recipes/SET/NAME.txt` | drums, effects and basses as short text recipes |
 | `engine/tt.c` | the renderer: synths, samplers, effects, mastering |
+| `engine/sing.c` | the neural singer as one C program, built to `bin/sing` by `setup.sh`. `tools/neural.py write` hands every call to it and prints who sang; the two write the same files byte for byte, and `tools/neural.py` stays the reference and the fallback |
 | `tools/engines.py` | the bass engines: wub, growl, talk, screech, reese, wet, zap, tear |
 | `tools/forge.py` | builds, varies and measures recipes |
 | `tools/sounds.py` | free recorded sounds and instruments, chopping, adding files |

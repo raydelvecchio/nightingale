@@ -225,7 +225,9 @@ Still to place, in files that are not this work's:
 
 2. GUIDE.md, the **sing** paragraph, where the wait is described. "(three times that when the tuning has to be searched)" is no longer true: a line is sung once. In its place:
 
-    The singing itself is done by `bin/sing` (`engine/sing.c`), which a render keeps loaded: about 3 seconds for a four-bar line, 2 for a changed two-bar line, nothing for a line that did not change. `tools/neural.py` sings by itself only for `tight=1`, a voice that is not installed yet (it fetches it first) or when `bin/sing` is not built; it says which of the two sang.
+    The singing itself is done by `bin/sing` (`engine/sing.c`): 4 to 6 seconds for a changed four-bar line by one call, about 3 (2 for a two-bar line) when a singer is loaded, nothing for a line that did not change. `tools/neural.py` sings by itself only for `tight=1`, a voice that is not installed yet (it fetches it first) or when `bin/sing` is not built; it says which of the two sang.
+
+   Open: nothing in the studio starts a loaded singer. `tools/steer.py`, the `nightingale` command and `server.ts` never run `serve`, so every render pays the one-call time, and the 3 second figure is only reached after somebody has run `.venv/bin/python tools/neural.py serve 30` (it leaves by itself after 30 minutes without a job; `tools/neural.py write` finds it without the caller changing). The place for it is `./nightingale open`, or the first sung line of a session, started detached. Those files are not this work's.
 
 3. Wherever build and settings are kept (vocals.md or GUIDE.md):
 

@@ -1277,18 +1277,19 @@ def rate(syl, o, sp, feel, L, table=None, floors=False):
         return w
     for i, y in enumerate(syl):
         if ln[i] < 2 and (y["stress"] == 2 or y["co"] or (i + 1 < N and len(syl[i + 1]["on"]) > 1)): return None  # a 16th only for a light syllable: weak, open, and not running into a cluster
-        if floors and (ln[i] * sp < PICKUP_S - 1e-9 or (y["stress"] == 2 and ln[i] * sp < STRONG_S - 1e-9) or (i < N - 1 and ln[i] * sp > LONG_S + 1e-9)): return None  # a slower setting (floors): no syllable under a pickup's length, no stressed one under STRONG_S, none inside the line over LONG_S
+        if floors and (ln[i] * sp < PICKUP_S - 1e-9 or (y["stress"] == 2 and ln[i] * sp < STRONG_S - 1e-9)): return None  # a slower setting (floors): no syllable under a pickup's length, no stressed one under STRONG_S
         short = 1 if ln[i] <= 2 or i == N - 1 else .5 if ln[i] == 3 else .2  # a weak syllable is short
         st += [strong(i)] * 2 if y["stress"] == 2 else [.5 + .5 * strong(i)] if y["stress"] == 1 else [WW[o[i] % 16] * short]
         if sb: h = sb["strong" if y["stress"] else "weak"]; k = h[o[i] % 4] / max(h); rec += [k] * 2 if y["stress"] == 2 else [k] if y["stress"] else [k * short]
         c = sum(CDUR[x] for x in y["co"]) + (sum(CDUR[x] + LATE.get(x, 0) for x in syl[i + 1]["on"]) if i + 1 < N else 0); d = ln[i] * sp
         if d < .07 + .5 * c: return None
         need.append(min(1., d / (.09 + c)))
-    if floors and (not HELD_S - 1e-9 <= ln[-1] * sp <= HELDMAX_S + 1e-9 or sum(x for x in ln if x * sp >= STRONG_S - 1e-9) / sum(ln) < LONGSHARE): return None  # and the last word is held (not for ever), and enough of the line is long notes
+    if floors and (ln[-1] * sp < HELD_S - 1e-9 or sum(x for x in ln if x * sp >= STRONG_S - 1e-9) / sum(ln) < LONGSHARE): return None  # and the last word is held, and enough of the line is long notes
     inword = [ln[i] <= 4 for i, y in enumerate(syl) if y["k"] < y["of"] - 1]; byrule = sum(st) / len(st)
     shape = [min(1., ln[-1] / (4 if feel == "chant" else 8)), 1. if o[N - 1] >= L - 16 else .4, 1. if o[first] % 16 == 0 else .75 if strong(first) > .6 else .4, sum(inword) / len(inword) if inword else 1., min(1., (L - o[N]) / 2)]
     out = dict(stress=(byrule + sum(rec) / len(rec)) / 2 if sb else byrule, singable=sum(need) / N * min(need) ** .5, shape=sum(shape) / len(shape))
     if sb: out["byrule"] = byrule
+    if floors and (ln[-1] * sp > HELDMAX_S + 1e-9 or (feel != "chant" and any(x * sp > LONG_S + 1e-9 for x in ln[:-1]))): out["over"] = 1.  # a note held longer than the house writer ever holds one: such a rhythm is written only when no other is left (`lines`). In a chant's rhythm a long gap is a rest (`phrase` clips the note), so only its last word counts
     return out
 
 
@@ -1473,7 +1474,7 @@ def lines(text, bpm, key, bars=None, feel=None, seed=1, span=(57., 69.), reg=0, 
     pen = [k for k in allowed if (home_ + semi[k] - t) % 12 in PENTA[mode]]; shaped = True; five_ = {(t + q) % 12 for q in PENTA[mode]}
     same = bool(table) and table["repeat"]["same_notes"] > .5 and table["repeat"].get("pairs", 0) >= 30  # do the records' repeated lines keep their notes? then so does the answer
     for strict in ((True, False) if not flat else (False,)):  # with a hook's contour; and only if no tune at all has one (a range or a bass that leaves no room), without, said with a `!`
-        for o in order[:30]:
+        for o in order[:30] + [o for o in order[30:] if "over" not in R[o]][:max(0, 10 - sum("over" not in R[o] for o in order[:30]))]:  # the 30 best rhythms; in a slower setting also the next ones without an over-long note, when the 30 hold few
             ln = [(o[i + 1] - o[i]) // K for i in range(N)]
             for shape in shapes:
                 best = None
@@ -1492,9 +1493,9 @@ def lines(text, bpm, key, bars=None, feel=None, seed=1, span=(57., 69.), reg=0, 
                     if not strict or once or (n2[-1] != notes[-1] and not contour(n2, stress_, five=five_)): d2 = c2; break
                 if d2 is None: continue
                 r = dict(R[o], tune=q); tot = .75 * rule(r) + .25 * q
-                out.append(dict(score=round(100 * tot), rank=tot, parts={k: round(100 * v) for k, v in r.items() if k != "byrule"}, steps=o, notes=notes, answer=None if once else [degree(home_, k, key) for k in d2], shape=shape))
+                out.append(dict(score=round(100 * tot), rank=tot, parts={k: round(100 * v) for k, v in r.items() if k not in ("byrule", "over")}, over="over" in r, steps=o, notes=notes, answer=None if once else [degree(home_, k, key) for k in d2], shape=shape))
         if out: shaped = strict; break
-    out.sort(key=lambda c: -c["rank"]); a = []  # the first candidates each have another shape of tune and, where there is one nearly as good, another rhythm
+    out.sort(key=lambda c: -c["rank"]); out = [c for c in out if not c["over"]] or out; a = []  # the first candidates each have another shape of tune and, where there is one nearly as good, another rhythm
     for strict in (True, False):
         for c in out:
             if c not in a and c["shape"] not in {x["shape"] for x in a} and (not strict or (c["steps"] not in {x["steps"] for x in a} and c["rank"] >= out[0]["rank"] - .06)): a.append(c)
