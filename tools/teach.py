@@ -1,13 +1,19 @@
 """The teacher: writes sung English lines with their exact alignment, for the studio's own model (tools/own.py) to learn from.
-teach.py make [N] [--voices azure,leona,tiger,canary] | again [RECORD.jsonl] | check [K] | count | plan N
-Each clip is a few seconds of house-style lyric sung by a DiffSinger voice through neural.py, saved as models/own/data/extra/T-VOICE/tNNNNN.wav with tNNNNN.json beside it, in the data contract
-of research/voice/notes/own.md: the phonemes, how long each lasted, the written note under each, which word each belongs to, tempo and where the beat is. `source` is "teacher".
-Clip N is always the same clip (its number decides voice, words, melody, tempo and controls), so `make` can be stopped and started again: it only writes what is missing.
-What varies, because it is what the own model must learn to be steered by: tempo 80 to 150, the voice's whole comfortable range, notes from sixteenths to four-beat holds, rests,
-one to four syllables a word, the bank's colours, breath and tension where the bank has them, and words that end in every consonant English has.
-Every clip is listened to once (speech-to-text) and the share of its words that were understood is kept in the sidecar. Clips go where tools/own.py reads them (its data folder, extra/T-VOICE/);
-progress is in teacher/progress.json beside that. The clips are temporary; data-record/teacher.jsonl keeps one line per clip (voice, score line, tempo, key, seed, settings), and `again` sings them from it.
-It keeps to two processor threads (NEURAL_THREADS) and one voice in memory, so it can run beside training."""
+teach.py make [N] [--kind general|runs|house] [--voices azure,leona,tiger,canary] | mix KIND:TARGET:STEP ... | again [RECORD.jsonl] | check [K] [--kind K] | count | plan N [--kind K]
+Each clip is a few seconds of lyric sung by a DiffSinger voice through neural.py, saved where tools/own.py reads extra clips (its data folder, extra/T-VOICE/NAME.wav with NAME.json beside it), in the
+data contract of research/voice/notes/own.md: the phonemes, how long each lasted, the written note under each, which word each belongs to, tempo and where the beat is. `source` is "teacher".
+Three kinds, named apart so each can grow:
+  general  tNNNNN  house-style lines: tempo 80 to 150, the voice's whole comfortable range, notes from sixteenths to four-beat holds, rests, one to four syllables a word, the bank's colours,
+                   breath and tension where the bank has them, words that end in every consonant English has, and the club phrases of models/own/words/house_hooks.txt
+  runs     rNNNNN  lines whose light syllables run on sixteenths the way house records phrase them: tempo mostly 120 to 132, runs of 3 to 8 syllables, stressed syllables on an eighth or
+                   longer, phrase ends held, places in the beat, spacings and melodic moves drawn from the records' counts (models/steer/lines.json), club words. Never a line of a record.
+  house    hCLIP   a labelled house line sung again: the words, syllable starts, lengths and notes of one clip of TEMPORARY/steer/labels/library.jsonl, moved into the teacher's range.
+                   Dry, exactly labelled, phrased as house is phrased. Lessons only: never written as a score, never played to anyone.
+A general or run clip is decided by its number alone (voice, words, melody, tempo, controls), a house clip by the clip it comes from, so `make` can be stopped and started: it only writes
+what is missing. `mix runs:600:100 house:100000:60 general:3000:0` is one job that gives each kind its turn (STEP new clips a round; 0: only when the kinds before it have nothing left).
+Every clip is listened to once (speech-to-text) and the share of its words that were understood is kept in the sidecar; a run or house clip under TEACH_FLOOR (0.6) is not written.
+Progress is in teacher/progress.json beside the clips. The clips are temporary; data-record/teacher.jsonl keeps one line per clip (voice, score line, tempo, key, seed, settings, kind, the
+clip a house line came from), and `again` sings them from it. It keeps to two processor threads (NEURAL_THREADS) and one voice in memory, so it can run beside training."""
 import gc, hashlib, json, os, re, subprocess, sys, time
 os.environ.setdefault("HF_HUB_OFFLINE", "1")  # the listener is already on this computer
 import numpy as np, soundfile as sf
@@ -238,7 +244,8 @@ def runs(n):
             if things: w[-1] = pick(things)
             else: w = " ".join(pick(RUN_B)).split() + [pick(pool)]
         return [x for x in w if known(x)]
-    cap = DENS[n % len(DENS)] or CAP  # the most sounds a second a run of this clip may ask for (0: whatever two sounds a sixteenth come to at its tempo)
+    cap = DENS[n % len(DENS)] or CAP or (14. if v == "canary" else 0.)  # (canary loses words on bare sixteenths: 59% heard against 76% on its longer notes)
+    # the most sounds a second a run of this clip may ask for (0: whatever two sounds a sixteenth come to at its tempo)
     root = int(rng.integers(0, 12)); mode = "minor" if rng.random() < .7 else "major"; deg = T["steps"][mode]; leap = {int(k): float(w) for k, w in T["leaps"].items()}; mid = int(lo + rng.beta(1.6, 2.2) * (hi - lo)); note = None
     nm = lambda m: NOTE[m % 12] + str(m // 12 - 1)
     for _ in range(80):  # until a line has its runs
@@ -413,7 +420,7 @@ def houses(total, voices=None):
     return [P[i] for i in order], dict(lines_read=n, left_out=why)
 
 
-DENS = [float(c) for c, w in (x.split(":") for x in os.environ.get("TEACH_RUNDENS", "0:1").split(",")) for _ in range(int(w))]  # the caps the run clips take in turn, "CAP:TIMES,..."
+DENS = [float(c) for c, w in (x.split(":") for x in os.environ.get("TEACH_RUNDENS", "14:2,12:1,0:1").split(",")) for _ in range(int(w))]  # the caps the run clips take in turn, "CAP:TIMES,..."
 FLOOR = float(os.environ.get("TEACH_FLOOR", .6))  # a run clip or a house line of which speech-to-text understood less than this share of the words is no lesson: it is not written
 SPEED = float(os.environ.get("TEACH_RUNSPEED", 1))  # under 1 the consonants of a run clip take more of each note (the singer's `speed`)
 CAP = float(os.environ.get("TEACH_RUNCAP", 0))  # the most sounds a second a run may ask for (0: whatever two sounds a sixteenth come to at the tempo)

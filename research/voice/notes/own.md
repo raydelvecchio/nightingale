@@ -1,6 +1,6 @@
 # The studio's own singing model (`tools/own.py`, `models/own/`)
 
-Status file for the "own model" approach. A fresh agent can continue from this file alone. Last update: 2026-12-28 03:16. Every data and training action is also one line in `research/voice/LOG.md` (training itself appends there); where the data came from is in `research/voice/DATA.md` and `data-record/`.
+Status file for the "own model" approach. A fresh agent can continue from this file alone. Last update: 2026-12-28 03:33. Every data and training action is also one line in `research/voice/LOG.md` (training itself appends there); where the data came from is in `research/voice/DATA.md` and `data-record/`.
 
 ## What it is and why
 
@@ -22,22 +22,19 @@ Each take's noise is tied to its phonemes, not to the clock (`anchored`): when a
 
 Stage 1 (`--stage bank`): a voicebank without a network (real phoneme units of one singer, re-timed, joined, vocoded on our pitch). Rough joins; kept as a fallback. It needs the training data, so it stops working after `own.py forget`.
 
-## Tonight's plan (written 01:31, revised 02:52; the retest is at 08:00)
+## Tonight's plan (rewritten 03:33; the retest set must be on the listening page by 06:45)
 
-The listener rates nothing until morning. By about 08:00 the listening page is to hold **the same two house lines sung by a cast of clearly different real singers** (women who are not the two altos, men, the Spanish voices, a house singer if one measures well enough), each at its steadiest settings, plus the shake A/B, from a model that has trained through the night. Planned backwards:
+The listener may wake from 07:00. By 06:45 the coordinator needs the retest files (left in `sounds/retest/`, not in Downloads; the coordinator adds them to the page) with one plain line of description each. Planned backwards:
 
 | when | what | decided by |
 | --- | --- | --- |
-| 07:20 to 07:50 | Sing the retest set with the chosen save: `own.py cast --downloads` (two lines, every cast voice in its own octave), the hook at `temp=1` against `temp=.6` (the shake A/B), house singers if they passed. Files `own model - ...` in `~/Downloads`; one `[listening]` line in the log saying what each file proves | the measurements of 06:40 |
-| 06:40 to 07:20 | Last measurements on the newest save, three seeds: `tools/judge.py progress` (words, word endings, mud), `own.py cast` (words per voice, taken for its own singer, how alike the cast is), `shake3_test.py`, `room_test.py` on the house singers (slot voice and `emb:` voice). Choose the save (newest, or the last numbered one if the newest is worse) and per voice the settings. A voice under version 1's row (words 73%) is not sent, and the report says so | numbers only |
-| 03:00 to 06:40 | The main acoustic run trains on (restarted 02:48 from 26,000, see the log). At 28,000: house singers' slot voices against their embedding-only voices (`room_test.py`); the tone shelf stays only if the slot voice is at least as good. Every 5,000 steps the snapshot (now with the sixteenth lines), the cast and the three-seed numbers, on the processor. The pin moves as soon as a version 3 pair matches the pinned pair on words | numbers only |
-| done 02:45 | The room proof: the room input works, wet lessons fail on words (see "The room"). House singers enter by their speaker embedding, and by the tone shelf if it measures | `room_test.py` |
-| done 02:28 | The performance run resumed with the house clips (38% of its lessons); 35,000 reached 02:46, running on to 43,000 | |
-| done 01:08 | The main acoustic run resumed from 20,000 | |
+| 06:15 to 06:40 | The list goes to the coordinator: `sounds/retest/LIST.txt` (file, who sings, what setting, words heard, likeness, taken for), one `[listening]` line in the log. Anything under 70% words is not in it | `models/own/src/retest.py sing` |
+| 05:35 to 06:15 | Sing the retest set with the pinned pair (`retest.py pick`, then `retest.py sing`): (a) the hook and the alt line of `scores/grid.txt` at 128 BPM by eight singers, four women (not the two English altos; the Spanish soprano among them) and four men (the lowest among them), chosen so that no two sit close on the speaker model; (b) one woman and one man at the old depth 0.3 beside the new default; (c) two house singers by reference, only at 80% words or more; (d) the first alto as tuned and with life and vibrato lowered; (e) one pair for `likeness` only if it measurably raises likeness without costing words; (f) one pair for the Spanish accent by rule only if it passes its test | measured per file |
+| by 05:30 | **The pin moves** (`own.py use acoustic=... pitch=... depth=... sharp=...`), with a log line saying the pair, the default render settings, the time, and which singers `own.py voices` lists (the steering agent reads the pinned pair). Rule: a version 3 save that knows the cast; three seeds; words on the three singers both pairs know must not fall against the pair in use (93%: 100, 92, 86). The newest save (voice in every flow block, voice-only drop) is pinned only if it is clearly better than the saves at 25,000 or 27,000 by then; otherwise the older one | `depth_test.py` with `--seeds 3` on EN-Alto-1, EN-Alto-2, EN-Tenor-1 |
+| 03:30 to 05:30 | One test at a time (`models/own/src/runq.sh` runs the lines of `models/own/logs/queue.txt` in order): the candidate pair at depth 1 with guidance 2 against the pair in use; the saves at 27,000, 30,000 and the newest on the ten-voice depth test, with `likeness` 1.3 to 2 on the saves that have it; the Spanish accent by rule; the shake at the deep setting; house singers by reference at the deep setting | |
+| all night | The main acoustic run (restarted 03:24 from 28,000 with the voice in every flow block, the voice-only drop, and the flow's practice spread over its whole path). The performance run is paused at 38,000 until the chip is free | |
 
-What runs on the graphics chip: the main acoustic run all night, the performance run (small), and short measurement bursts. Everything else of mine (analysis of new clips, snapshots, word checks) runs on the processor within two threads.
-
-If something fails: the worst case at 08:00 is the cast from the last numbered save that measured well, without house singers in the voice itself, and a plain statement of why.
+If something fails: the worst case at 06:45 is the set from the save at 25,000 (measured), without house singers and without the accent, and a plain statement of why.
 
 ## Versions
 

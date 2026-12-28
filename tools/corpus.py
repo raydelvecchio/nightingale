@@ -105,7 +105,7 @@ def mem(quiet=False):
     return tot
 
 
-SHARE = dict(main=1.6, rank=2.0, listen=3.0)   # GB each kind of job may hold before it starts itself afresh. Measured 12-28 03:20, fresh: main 0.4 rising to 1.8 with the tracks it
+SHARE = dict(main=1.6, rank=2.0, listen=2.6)   # GB each kind of job may hold before it starts itself afresh. Measured 12-28 03:20, fresh: main 0.4 rising to 1.8 with the tracks it
                                                # reads, first look 1.6, a listener 1.9 to 2.5 (the checker's spectrograms and the pitch model), separator helper 2.0 to 2.9, speech-to-text helper 1.8
 BORN = time.time(); _slim_n = [0]
 
@@ -129,31 +129,58 @@ def guard(name="experiment", start=35., floor=30., room=1.8):
 
 
 def _guard(name, start, floor, room):
-    """For experiments (tests, comparisons, training the aligner): one at a time, started only while 35% of memory is free, and ended by itself when
-    less than 30% is free. The library run does not use this: it comes first."""
-    import fcntl, threading
+    """For experiments and side jobs (tests, comparisons, training the aligner, the speech sets): one at a time, started only while 35% of memory is
+    free and there is room in the budget, and ended by itself when less than 30% is free or the budget is passed for a minute. An experiment runs in
+    the first-look job's place: together they do not fit beside the library run (measured 12-28 03:40: 12.4 GB), and the first look is an hour ahead
+    of the separator. It is asked to step aside only while 40 tracks or more are waiting, and comes back when the experiment ends."""
+    import fcntl, threading, atexit
     f = open(f"{REC}/corpus-experiment.lock", "w")
     try: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError: log(f"{name}: another experiment is running; waiting for it to end"); fcntl.flock(f, fcntl.LOCK_EX)
-    # when the experiment does not fit beside the library run, the first-look job makes room and comes back when it ends: it is an hour ahead
-    # of the separator, so nothing waits on it meanwhile (it is not asked when fewer than 40 tracks are waiting)
-    import atexit
-    waiting = sum(1 for r in records("library").values() if r.get("status") == "ranked" and not r.get("regions_done"))
-    if sum(held(pid) for pid, _ in mine()) + room > BUDGET and _alive("corpus-rank.lock") and waiting >= 40:
-        open(f"{REC}/STOP-rank", "w").close(); t = time.time(); log(f"{name}: the first-look job is asked to step aside while this runs ({waiting} tracks are waiting, so nothing is held up)")
-        while _alive("corpus-rank.lock") and time.time() - t < 240: time.sleep(3)
-        def back():
-            try: os.remove(f"{REC}/STOP-rank")
-            except OSError: pass
-            if _alive("corpus.lock") and not os.path.exists(STOP): start_one("corpus-rank.lock", ["run", "--rank"], "corpus-rank.out")
-        atexit.register(back)
-    while free_memory() < start or sum(held(pid) for pid, _ in mine()) + room > BUDGET:
-        log(f"{name}: waiting, {free_memory():.0f}% of memory is free ({start:.0f}% is wanted) and this job's processes hold {sum(held(pid) for pid, _ in mine()):.1f} GB of {BUDGET:.0f}"); time.sleep(30)
+    total = lambda: sum(held(pid) for pid, _ in mine())
+    def back():
+        try: os.remove(f"{REC}/STOP-rank")
+        except OSError: pass
+        try:
+            if _alive("corpus.lock") and not os.path.exists(STOP) and not _alive("corpus-rank.lock") and any(r["status"] == "new" for r in records("library").values()): start_one("corpus-rank.lock", ["run", "--rank"], "corpus-rank.out")
+        except Exception as e: log(f"! the first-look job could not be started again: {e}")
+    def aside():
+        if not _alive("corpus-rank.lock"): return True
+        waiting = sum(1 for r in records("library").values() if r.get("status") == "ranked" and not r.get("regions_done"))
+        if waiting < 40: return False
+        if not os.path.exists(f"{REC}/STOP-rank"): open(f"{REC}/STOP-rank", "w").close(); log(f"{name}: the first-look job is asked to step aside while this runs ({waiting} tracks are waiting, so nothing is held up)")
+        return False
+    atexit.register(back); t = time.time(); k = 0
+    while not aside() and time.time() - t < 300: time.sleep(3)
+    while free_memory() < start or total() + room > BUDGET or _alive("corpus-rank.lock"):
+        if k % 6 == 0: log(f"{name}: waiting, {free_memory():.0f}% of memory is free ({start:.0f}% is wanted), this job's processes hold {total():.1f} GB of {BUDGET:.0f}" + (", the first look is still needed (fewer than 40 tracks wait)" if _alive("corpus-rank.lock") else ""))
+        k += 1; time.sleep(20); aside()
     def watch():
+        over = 0
         while True:
             time.sleep(10)
-            if free_memory() < floor: log(f"! {name} ended itself: only {free_memory():.0f}% of memory is free (under {floor:.0f}%). Run it again when there is room."); os._exit(3)
+            if free_memory() < floor: log(f"! {name} ended itself: only {free_memory():.0f}% of memory is free (under {floor:.0f}%). Run it again when there is room."); back(); os._exit(3)
+            over = over + 1 if total() > BUDGET else 0
+            if over: aside()
+            if over >= 6: log(f"! {name} ended itself: this job's processes held more than {BUDGET:.0f} GB for a minute ({total():.1f}). Run it again when there is room."); back(); os._exit(3)
     threading.Thread(target=watch, daemon=True).start(); guard.lock = f
+
+
+def experiment_running():
+    import fcntl
+    try:
+        with open(f"{REC}/corpus-experiment.lock", "a") as f: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB); fcntl.flock(f, fcntl.LOCK_UN)
+        return False
+    except OSError: return True
+
+
+def rank_keeper():
+    """The first look steps aside for experiments and is started again when they end; should one have died without doing that, the main job does it."""
+    if _alive("corpus-rank.lock") or experiment_running(): return
+    if not any(r["status"] == "new" for r in records("library").values()): return
+    try: os.remove(f"{REC}/STOP-rank")
+    except OSError: pass
+    start_one("corpus-rank.lock", ["run", "--rank"], "corpus-rank.out")
 
 
 def train_pace():
@@ -1240,6 +1267,8 @@ GATE = dict(
     # read -28. So this bar is set by that ear, not by the truth test.
     wet=dict(leak=-24., sub=-15.),
     words=.55, sure_dry=.5, sure_wet=.35, match_wet=1.3, match_dry=2., flat=.45, jumps=.8,   # match: on 60 library clips the words heard read 2.9 (5% under 1.15), another clip's words 1.5
+    match_wet2=2., match_dry2=2.5,   # the same two bars when the speech recogniser listens along (12-28 03:35, 60 library clips): the words heard read 5.3, another clip's words 1.4;
+                                     # at 2.0 95% of right words stay and 18% of wrong ones get through (alone at 1.3: 93% and 65%); at 2.5: 87% and 8%
     ramp=12., top=3000., sweep=1.6, thin=-25.)   # a fade over the phrase (dB), the voice's top (Hz), a moving filter (octaves), a missing bottom (dB)
 LANGS = ("en", "es", "it", "de", "fr", "zh", "ja", "ko", "ru")  # what the own model has a place for
 
@@ -1261,8 +1290,9 @@ def grade(m, al=None, wp=None, lang="en", prod=None):
     elif al is not False:
         if al.get("unknown"): drop.append("a word the dictionary does not have")
         if al.get("match") is not None:  # how much better the words fit than nonsense of the same shape: does not depend on how bold the aligner's numbers are
-            if al["match"] < g["match_wet"]: drop.append("sounds do not match the words")
-            elif al["match"] < g["match_dry"]: why.append("sounds match the words only loosely")
+            lo, hi = (g["match_wet2"], g["match_dry2"]) if al.get("both") else (g["match_wet"], g["match_dry"])
+            if al["match"] < lo: drop.append("sounds do not match the words")
+            elif al["match"] < hi: why.append("sounds match the words only loosely")
         elif al.get("sure", 0) < g["sure_wet"]: drop.append("sounds do not match the words")
         elif al.get("sure", 0) < g["sure_dry"]: why.append("sounds match the words only loosely")
     if wp is not None and wp < g["words"]: why.append("speech-to-text unsure of the words")
@@ -1385,16 +1415,66 @@ def label_clip(c, y, ctx):
     import align
     if not os.path.exists(align.CK): c["labels"] = "pending"; return c
     if c["lang"] != "en": c["labels"] = "waiting: no way yet to place the sounds of this language"; return c   # kept on disk with its voice; labelled when a recogniser for it exists
-    fc = np.asarray(c["f0"], "f4"); al = align.align(y, [(w, s_, e_) for w, s_, e_, _ in c["heard"]], match=True); c["match"] = (al or {}).get("match"); c["tier"], c["why"] = grade(c["checks"], al, c["words_sure"], c["lang"], c.get("prod")); c["labels"] = "none"
+    fc = np.asarray(c["f0"], "f4"); al = align.align(y, [(w, s_, e_) for w, s_, e_, _ in c["heard"]], match=True); c["match"] = (al or {}).get("match")
+    if al: al["both"] = align.with_speech()
+    c["tier"], c["why"] = grade(c["checks"], al, c["words_sure"], c["lang"], c.get("prod")); c["labels"] = "none"
     if al is None or c["tier"] is None: return c
     tune = c.get("tuning_cents", 0) / 100; ph, durs, notes, widx, syl = notes_of(al, fc, tune); durs[-1] = round(max(0., durs[-1] + (len(y) / SR - sum(durs))), 4)
-    st = align.state(); c.update(ph=ph, ph_durs=durs, notes=notes, words=widx, sure=al["sure"], syllables=syl, labels="done", labels_by=f"aligner after {st.get('steps')} steps", labels_ok=st.get("passed"))
+    st = align.state(); mine_ = align.with_speech() == bool(st.get("with_speech"))   # the bar was passed by the aligner as adopted: a job still listening the older way cannot claim it
+    c.update(ph=ph, ph_durs=durs, notes=notes, words=widx, sure=al["sure"], syllables=syl, labels="done", labels_by=align.labels_by(), labels_pass="all" if mine_ and st.get("passed") else "clean" if mine_ and st.get("passed_clean") else None)
+    c["labels_ok"] = labels_ok(c)
     if ctx.get("bpm") and ctx.get("t0") is not None:
         per = 60 / ctx["bpm"]; at = c["at"]
-        c.update(bpm=ctx["bpm"], beat0=round((ctx["t0"] - at) % per, 4), first_bar=round((ctx["t0"] - at) % (4 * per), 4), key=ctx.get("key"),
+        c.update(bpm=ctx["bpm"], beat0=round((ctx["t0"] - at) % per, 4), first_bar=round((ctx["t0"] - at) % (4 * per), 4), key=ctx.get("key"), key_sure=ctx.get("key_sure"),
                  grid=dict(source=ctx.get("grid_from"), steady=ctx.get("steady"), err_ms=ctx.get("err_ms"), beat_sure=ctx.get("beat_sure"), bar_sure=ctx.get("bar_sure")))
         for sy in syl: sy += list(beat_pos(at + sy[0], ctx))  # beat in the bar, ms from the nearest sixteenth
     return c
+
+
+def labels_ok(c):
+    """Are a clip's sound timings to be trusted? The aligner's bar has two parts (align.BAR): one voice alone, and voices pulled out of a band. A clip
+    records which part its aligner had passed (`labels_pass`); "clean" covers only a file that came as voice only and is dry."""
+    return bool(c.get("labels_pass") == "all" or (c.get("labels_pass") == "clean" and c.get("chain") == "acapella" and c.get("tier") == "dry"))
+
+
+def realign(src="web", which="acapella"):
+    """corpus.py realign [web|library] [acapella|all]: the aligner changed. The sounds of staged clips are placed again by the one in use now; words, pitch
+    and checks stay as they are (nothing is heard or separated again). A clip the own model already has gets a new name and the old one is retired
+    (`superseded`). Clips that were dropped only because their sounds did not fit get another chance."""
+    import align
+    name = "library" if src == "library" else "corpus-web"; by = align.labels_by(); n = 0; moved = {}; skip = _in_hand(src); t0 = time.time(); sec = 0.; new_ok = 0.
+    for d in sorted({os.path.dirname(j) for j in glob.glob(f"{H}/{src}/*/c[0-9]*.json")}):
+        key = os.path.basename(d)
+        if key in skip or os.path.exists(STOP): continue
+        J = [(js, jload(js)) for js in sorted(glob.glob(f"{d}/c[0-9]*.json"))]
+        J = [(js, c) for js, c in J if c and c.get("lang") == "en" and c.get("labels") in ("done", "none") and c.get("heard") and c.get("labels_by") != by and (which == "all" or c.get("chain") == "acapella") and os.path.exists(js[:-5] + ".wav")
+             and (c.get("labels") == "done" or all("sounds" in w or "words could not" in w for w in (c.get("why") or ["x"])))]
+        if not J: continue
+        r = claim(name, key)
+        if not r: continue
+        try:
+            ctx = jload(f"{d}/ctx.json", {}); nn = max(r.get("clip_n", 0), 1 + max([int(os.path.basename(j)[1:4]) for j in glob.glob(f"{d}/c[0-9]*.json")] or [-1]))
+            for js, c in J:
+                y, _ = sf.read(js[:-5] + ".wav", dtype="float32", always_2d=True); y = y.mean(1); old = c.get("tier"); was = c.get("exported"); keep = {k: c.get(k) for k in ("bpm", "beat0", "first_bar", "key", "grid")}
+                if was: _retire(c, f"sounds placed again by the {by}"); c.pop("exported", None)
+                label_clip(c, y, ctx)
+                if not ctx:   # a voice-only file has no track around it: what it had stays
+                    for k, v in keep.items():
+                        if v is not None and c.get(k) is None: c[k] = v
+                if c.get("labels") != "done": c["labels_by"] = by   # looked at by this aligner, so it is not taken up again
+                if was:   # a new name, so that the own model's analysis of the old one is never taken for the new one
+                    b = js[:-5]; nb = f"{d}/c{nn:03d}"; c["id"] = f"{key}-{nn:03d}"; nn += 1
+                    for e in (".wav", ".emb.npy"):
+                        if os.path.exists(b + e): os.replace(b + e, nb + e)
+                    os.remove(js); js = nb + ".json"
+                jsave(js, c); n += 1; sec += c["seconds"]; new_ok += c["seconds"] if c.get("tier") and labels_ok(c) else 0
+                if c.get("tier") != old: moved[(old, c.get("tier"))] = moved.get((old, c.get("tier")), 0) + c["seconds"]
+            allc = [c for c in (jload(j) for j in sorted(glob.glob(f"{d}/c[0-9]*.json"))) if c]; keep_ = lambda t: round(sum(c["seconds"] for c in allc if c.get("tier") == t and not c.get("repeat")), 1)
+            r["kept"] = dict(dry=keep_("dry"), wet=keep_("wet"), repeats=round(sum(c["seconds"] for c in allc if c.get("repeat")), 1)); r["clips"] = [c["id"] for c in allc if c.get("tier")]; r["clip_n"] = nn
+        finally: give_back(name, r)
+    log(f"{n} {src} clips ({sec / 60:.1f} min) had their sounds placed again by the {by}, in {(time.time() - t0) / 60:.0f} minutes; {new_ok / 60:.1f} min of them now carry trusted timings")
+    for (a, b), s_ in sorted(moved.items(), key=lambda q: -q[1]): log(f"  {s_ / 60:5.1f} min moved from {a or 'dropped'} to {b or 'dropped'}")
+    return n
 
 
 def regrade(src="library"):
@@ -1403,7 +1483,7 @@ def regrade(src="library"):
     for js in sorted(glob.glob(f"{H}/{src}/*/c[0-9]*.json")):
         c = jload(js)
         if not c: continue
-        al = dict(sure=c.get("sure", 0), match=c.get("match"), unknown=[]) if c.get("labels") == "done" else False; old = c.get("tier"); c["tier"], c["why"] = grade(c["checks"], al, c["words_sure"], c["lang"], c.get("prod"))
+        al = dict(sure=c.get("sure", 0), match=c.get("match"), unknown=[], both="speech recogniser" in str(c.get("labels_by"))) if c.get("labels") == "done" else False; old = c.get("tier"); c["tier"], c["why"] = grade(c["checks"], al, c["words_sure"], c["lang"], c.get("prod"))
         if c["tier"] != old: moved[(old, c["tier"])] = moved.get((old, c["tier"]), 0) + c["seconds"]; jsave(js, c)
         n += 1
     for (a, b), sec in sorted(moved.items(), key=lambda q: -q[1]): log(f"  {sec / 60:5.1f} min moved from {a or 'dropped'} to {b or 'dropped'}")
@@ -1623,15 +1703,17 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
 
 def steer_lines(src):
     """What the steering layer learns house phrasing from: one line per clip in TEMPORARY/steer/labels/SRC.jsonl. No names: clip ids only."""
-    out = f"{ROOT}/TEMPORARY/steer/labels"; os.makedirs(out, exist_ok=True); n = 0
+    out = f"{ROOT}/TEMPORARY/steer/labels"; os.makedirs(out, exist_ok=True); n = 0; KS = {}
     with open(f"{out}/{src}.jsonl.tmp", "w") as f:
         for js in sorted(glob.glob(f"{H}/{src}/*/c[0-9]*.json")):
             c = jload(js)
             if not c or not c.get("tier") or "syllables" not in c: continue
+            if c.get("key") and c.get("key_sure") is None:   # clips staged before 12-28 03:40 did not carry it: the track's own record has it
+                d_ = os.path.dirname(js); KS[d_] = KS[d_] if d_ in KS else (jload(f"{d_}/ctx.json", {}) or {}).get("key_sure"); c["key_sure"] = KS[d_]
             g = c.get("grid") or {}; sure = "high" if g.get("source") == "track" and g.get("steady") and (g.get("beat_sure") or 0) >= 1.3 else "low"
             f.write(json.dumps(dict(id=c["id"], source=c["track"], at=c["at"], seconds=c["seconds"], tier=c["tier"], repeat=bool(c.get("repeat")), bpm=c.get("bpm"), first_bar=c.get("first_bar"),
                                     tempo_sure=sure if c.get("bpm") else "none", bar_sure="high" if sure == "high" and (g.get("bar_sure") or 0) >= 1.5 else "low" if c.get("bpm") else "none",
-                                    grid_from=g.get("source"), key=c.get("key"), words=[q[0] for q in c.get("heard", [])], labels_ok=bool(c.get("labels_ok")),
+                                    grid_from=g.get("source"), key=c.get("key"), words=[q[0] for q in c.get("heard", [])], labels_ok=labels_ok(c), sure=c.get("sure"), match=c.get("match"), key_sure=c.get("key_sure"),
                                     syllables=[sy[:5] for sy in c["syllables"]],                       # [vowel start s, end s, sounds before the vowel, midi, index into words]
                                     beat=[sy[5] if len(sy) > 6 else None for sy in c["syllables"]],    # per syllable: where in the bar its vowel starts, in beats (0 = the bar's first beat)
                                     grid_ms=[sy[6] if len(sy) > 6 else None for sy in c["syllables"]])) + "\n"); n += 1   # per syllable: ms from the nearest sixteenth (minus = early)
@@ -1738,7 +1820,7 @@ def export(src="library", confirmed=None):
         if not c or not c.get("tier") or c.get("repeat") or c.get("labels") != "done" or c.get("exported") or not os.path.exists(wav): continue
         sg = _singer_id(c, os.path.dirname(js), S, bar); o = f"{dst}/{sg}/{c['id']}"; os.makedirs(os.path.dirname(o), exist_ok=True)
         j = dict(ph=c["ph"], ph_durs=c["ph_durs"], notes=c["notes"], words=c["words"], source=c.get("style", "house"), origin="web" if str(c["origin"]).startswith("web") else "library", tier=c["tier"], lang=c["lang"], clip=c["id"], chain=c["chain"],
-                 labels_by=c.get("labels_by", "aligner"), labels_ok=bool(c.get("labels_ok")))   # labels_ok false: the aligner was under its bar when it placed these sounds (the best available; fit for timing statistics, weak for tone)
+                 labels_by=c.get("labels_by", "aligner"), labels_ok=labels_ok(c))   # labels_ok false: the aligner was under its bar for this kind of clip when it placed these sounds (the best available; fit for timing statistics, weak for tone)
         for k in ("bpm", "beat0", "key", "first_bar", "lang_sure", "accent_hint", "why", "sure", "match", "words_by"):
             if c.get(k) is not None: j[k] = c[k]
         if c.get("sex") in ("f", "m"): j["sex"] = "woman" if c["sex"] == "f" else "man"; j["sex_from"] = c.get("sex_from", "voiceprint")   # the source's word, or the voiceprint when it is clear (97% right on known voices)
@@ -1861,7 +1943,7 @@ def run(once=False, limit=None):
     if os.path.exists(STOP): os.remove(STOP)
     done_now = 0; last = time.time(); n_last = None; mode = "first pass"; stop = lambda: os.path.exists(STOP) or (limit is not None and done_now >= limit); lastw = time.time(); nw_last = None
     while not stop():
-        slim("main", "corpus.lock")
+        slim("main", "corpus.lock"); rank_keeper()
         nw = sum(1 for r in records("corpus-web").values() if r.get("regions_done")); nw_last = nw if nw_last is None else nw_last   # what the listeners took from the web is handed over as well
         if nw - nw_last >= BATCH or (nw > nw_last and time.time() - lastw > 900): _hand_over("web", lastw, "web"); lastw = time.time(); nw_last = nw
         R = scan(quiet=True); new = sorted([r for r in R.values() if r["status"] == "new"], key=lambda r: (kind_of(r.get("name_key", "")) != "acapella", r["key"]))
@@ -2144,6 +2226,7 @@ def main():
     elif a[0] == "handover": _hand_over(a[1] if len(a) > 1 else "library", 0, "by hand, everything staged so far")
     elif a[0] == "mem": mem()
     elif a[0] == "again": again(a[1] if len(a) > 1 else "library")
+    elif a[0] == "realign": guard("placing sounds again", room=1.8); realign(a[1] if len(a) > 1 else "web", a[2] if len(a) > 2 else "acapella")
     elif a[0] == "superseded": superseded("--delete" in a)
     elif a[0] == "start": start(a[1] if len(a) > 1 else 2)
     elif a[0] == "stop": stop()

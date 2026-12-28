@@ -657,6 +657,42 @@ def test(hold=None, n=250):
     json.dump(R, open(f"{C}/align-test{'-hold' if hold else ''}.json", "w"), indent=1); return R
 
 
+def said_test():
+    """align.py said: does hearing the sounds as said (instead of forcing the American dictionary's) bring the labels nearer to what people wrote down
+    by hand? On 60 clips of the twelve NUS-48E singers (Singapore; sounds named and timed by hand), with the words known and no word times, as for
+    read speech. For each way: the share of the hand-written sounds that the labels contain (found), the share of the labels' sounds that the hand
+    labels contain (right), and the timing of the ones both have."""
+    import difflib, pickle, soundfile as sf
+    T = f"{ROOT}/TEMPORARY/corpus/truth"; N = json.load(open(f"{T}/nus/set.json")); cache = f"{T}/said-cache.pkl"; nw = lambda w: re.sub(r"[^a-z']", "", w.lower())
+    def words_of(it):
+        sg, cl = it["id"][4:].split("-"); m = json.load(open(f"{ROOT}/TEMPORARY/own/data/extra/NUS-{sg}/{cl}.json")); a, b = float(m["start"]), float(m["end"])
+        d = json.load(open(f"{ROOT}/TEMPORARY/web/sets/nus48e/whisper_align/{sg}/sing/{os.path.basename(m['made_from'])[:-4]}.json")); out = []
+        for w in d["whisper_words"]:
+            t = (w["start"] + w["end"]) / 2 if isinstance(w, dict) else (w[1] + w[2]) / 2; tx = w["word"] if isinstance(w, dict) else w[0]
+            if a <= t <= b and nw(tx): out.append(nw(tx))
+        return out
+    D = pickle.load(open(cache, "rb")) if os.path.exists(cache) else {}
+    for it in N:
+        if it["id"] in D: continue
+        y, _ = sf.read(it["voice"], dtype="float32", always_2d=True); y = y.mean(1); a = posteriors(y, mix=1.); c = speech_posteriors(y); n = min(len(a), len(c)); D[it["id"]] = (a[:n].astype("f4"), c[:n].astype("f4"), words_of(it), len(y))
+    pickle.dump(D, open(cache, "wb")); g = globals(); rows = []
+    ways = [("the dictionary's sounds, forced", False, False, 0, 0), ("another vowel allowed, as for singing until now", True, False, 0, 0)] + [(f"sounds as said, price {pv:g} for a vowel and {pc:g} for a consonant", True, True, pv, pc) for pv, pc in ((-3, -3), (-2, -2), (-1.5, -1.5), (-1, -1), (-.5, -.5), (-2, -3), (-1, -3), (-3, -1.5), (-1.5, -2.5))]
+    for mixn, mix in (("the speech recogniser alone", 0.), ("both listeners, 0.6 of the studio's", .6)):
+        log(mixn)
+        for nm, flex, said, pv, pc in ways:
+            g["PRICE_V"], g["PRICE_C"] = pv, pc; E = []; nt = 0; npred = 0; hit = 0; changed = 0
+            for it in N:
+                a, c, W, ny = D[it["id"]]; lp = c if mix == 0 else mix * a + (1 - mix) * c; lp = lp - np.logaddexp.reduce(lp, 1, keepdims=True)
+                al = align(np.zeros(ny, "f4"), [(w, None, None) for w in W], lp=lp, flex=flex, said=said)
+                if not al: continue
+                true = [(p_, t_) for p_, t_, _ in it["labels"] if p_ not in ("SP", "AP")]; pred = [(p_, t_) for p_, t_ in zip(al["ph"], al["starts"]) if p_ not in ("SP", "AP")]; nt += len(true); npred += len(pred); changed += len(al["heard"])
+                for blk in difflib.SequenceMatcher(a=[p_ for p_, _ in pred], b=[p_ for p_, _ in true], autojunk=False).get_matching_blocks():
+                    hit += blk.size; E += [(pred[blk.a + k][1] - true[blk.b + k][1]) * 1000 for k in range(blk.size)]
+            e = np.abs(E); r = dict(way=nm, mix=mix, found=round(hit / nt, 3), right=round(hit / npred, 3), median=round(float(np.median(e)), 1), p90=round(float(np.percentile(e, 90)), 1), changed=round(changed / npred, 3)); rows.append(r)
+            log(f"  {nm:62s} found {r['found']:.1%}, right {r['right']:.1%}, middle error {r['median']:5.1f} ms, 90% within {r['p90']:6.1f} ms; {r['changed']:.1%} of sounds heard differently from the dictionary")
+    json.dump(rows, open(f"{C}/align-said.json", "w"), indent=1); return rows
+
+
 def _parts(R):
     """The bar has two parts: one voice alone (singers it never heard), and voices pulled out of a band. (clean passed, stems passed)."""
     u = R.get(UNSEEN) or R.get("unseen") or {}; k = R.get(STEM) or R.get("stem") or {}
@@ -687,6 +723,9 @@ def main():
         if a[0] == "train": train(hold=opt("--hold"), steps=int(opt("--steps", 4000)), B=int(opt("--batch", 24)), lr=float(opt("--lr", 2e-3)), init=opt("--init"), more="--more" in a)
         else: test(hold=opt("--hold") if "--hold" in a else None)
     elif a[0] == "adopt": adopt()
+    elif a[0] == "said":
+        import corpus
+        corpus.guard("sounds as said", room=1.5); said_test()
     elif a[0] == "bands": bands()
     else:
         import soundfile as sf
