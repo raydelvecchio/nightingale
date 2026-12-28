@@ -1,24 +1,37 @@
 #!/usr/bin/env python3
-"""Chant: a spoken or chanted hook on the beat, from a described voice. Description + words + tempo + key in, a hook on the 16th grid out, with a dial from speech toward song.
+"""Chant: a spoken or chanted hook on the beat and on the song's notes, from a described voice. A GUIDE VOCAL: the listener rated these voices 2 to 3 of 5
+("the ai generated tiktok voice, not sang, just spoken"), so a hook made here marks where a hook goes and is replaced by a real or re-voiced singer before a track is finished.
 
-chant.py read NAME "who" "words" [styles=hype,cool,chant] [n=3] [seed=0] [heat=0.9] [text="how it is written for the speaker"]
-        the described voice says the line several ways (tools/cast.py's voice-design model). Each reading is measured: words heard, pace, pitch. -> cast/_chant/NAME/
+chant.py hook NAME "who" "words" --song house|FILE.song [--dial 0.9] [--notes key|"A E"|spoken] [--reading ID] [--hz LO-HI] [--more] [--repeat 4] [--chain lead] [--level -9] [--write NAME]
+        the one command: readings (made once, kept in cast/_chant/NAME), the best one put on the song's grid and notes, checked, and placed in the song's first drop as the lead
+        -> build/SET_SONG/mix.wav, sounds/SET/line-v1-1.wav, songs/SET.txt. "who" is a sentence for the first speech model ("A deep-voiced man from London ...") or, when it begins
+        with male or female, a list of attributes for the second ("male, low pitch, british accent"): only the second gave a measured accent.
+chant.py read NAME "who" "words" [styles=bored,shout,chant] [n=3] [rep=3] [seed=0] [heat=0.9] [text="how it is written for the speaker"]
+        the described voice says the line several ways (tools/cast.py's voice-design model, Qwen3-TTS). styles: hype cool chant tease whisper sung plain bored shout breath, or any
+        sentence. rep=3: the line is said three times in one breath and the middle one kept (no sentence start, no falling end). Each reading is measured. -> cast/_chant/NAME/
+chant.py omni NAME "male, low pitch, british accent" "words" [n=3] [rep=3] [seconds=7] [seed=0]     the same by the second speech model (OmniVoice, models/omnivoice)
+chant.py take NAME FILE ["words"]          a recording of a real person as a reading (a control, or a recorded line to put on the grid)
 chant.py readings NAME                     the table of what was made
-chant.py make NAME "words" --bpm 128 --key "A minor" [--dial 0] [--reading ID] [--via psola|nsf] [--line line] [--out SET] [--bars 2] [--once]
-        the reading whose own pace is nearest the written rhythm is put on the grid (gaps cut or opened, vowels stretched at most 1.3 times, consonants untouched),
-        then the dial moves its pitch toward the written notes. -> songs/SET.txt (the score) and sounds/SET/line-v1-1.wav (starts one bar before the line, like every score of steer.py)
-chant.py gang OUT_SET SET_A SET_B [SET_C ...] [--whisper SET] [--double] [--level -4]   several hooks on the same rhythm as one crowd: a lead and the others under it, spread left and right
-chant.py check SET                          vowels against the 16th grid (our own ruler, from the aligner), words heard, pitch against the written notes, defects (tools/ear.py)
-chant.py control FILE [--dial 0.5] [--via psola|nsf]   a real spoken clip through the same path: what the path itself costs
+chant.py make NAME "words" [--song house | --bpm 128 --key "A minor"] [--dial 0] [--notes spoken|key|"A E"|one] [--reading ID] [--hz LO-HI] [--via psola|nsf] [--repeat 2] [--chain lead]
+          [--steps "-3 0 1 4 ..."] [--tight stress|all] [--rhythm spoken|written] [--out SET]
+        the reading that needs the least handling and is most like a chant (narrow pitch range, no falling end, strong stresses) is put on the grid: its stressed syllables on
+        16ths, the weak ones between as spoken; pauses cut or opened only where the recording is silent, vowels stretched at most 1.3 times, consonants untouched. Then the dial
+        moves its pitch toward the notes. --dial 0,0.5,1 gives each statement its own setting. -> songs/SET.txt (a score steer.py can place) and sounds/SET/
+chant.py check SET                          stressed vowels against their 16ths (a loudness ruler, and the aligner run again), words heard, share of voiced moments on the key's notes
+chant.py scale NAME "words" [--reading ID] [--dials 0,0.5,1]     the dial by both ways against the clip as spoken: what each setting costs (slow: about 2 minutes)
+chant.py accent NAME...                     does a description steer the accent? readings of the test sentence (PROBE) scored on cues measured in the sound
+chant.py gang OUT_SET SET_A SET_B ...       several hooks on one rhythm as a crowd. Rated 1 of 5: kept for the record, not for use.
 
 The dial, 0 to 1
-  0    the speech melody as spoken (only timing moves)
-  0.5  each syllable's pitch is centred on its written note; its own movement inside the syllable stays
-  1    the note is held: movement inside the syllable is flattened to a tenth, with a short glide between notes (a dead-flat pitch is what "monotone" means)
-Two ways to move pitch and time, both whole-clip and seamless:
-  psola  Praat's pitch-synchronous overlap-add (parselmouth): the recording's own samples, re-spaced. Cleanest near 0; the default.
-  nsf    the published sound generator pc-nsf-hifigan: the reading's spectrogram, re-timed, sung on the new pitch curve.
-Nothing here is a singing model. The voice is speech from a described speaker; the rhythm is written by tools/steer.py say; the timing comes from tools/align.py.
+  0    the speech melody as spoken (only timing moves): rated "key mismatch" in a track
+  0.5  each syllable's pitch is centred on its note; its own movement inside the syllable stays
+  0.9  the default of hook: a third of the movement stays, 77 to 84% of voiced moments within 30 cents of a note of the key
+  1    the note is held: movement flattened to a tenth, with a short glide between notes (93% within 30 cents; a dead-flat pitch is what "monotone" means)
+Notes: key = the key's first note and fifth, each syllable to the nearer (never more than about 3.5 semitones); names ("A", "A C E"); spoken = the speech melody on the key's five
+chant notes; one = one note with the last two stresses lifted a third.
+Two ways to move pitch and time: psola (Praat's overlap-add: the recording's own samples re-spaced, consonants untouched; the default) and nsf (the sound generator
+pc-nsf-hifigan: fewer ticks, but it softens consonant starts by about 10 dB on these voices).
+Nothing here is a singing model. Notes and what failed: research/voice/notes/chant.md
 """
 import glob, json, math, os, re, subprocess, sys, time
 
@@ -452,7 +465,7 @@ def make(name, words, bpm=128., key="A minor", dial=0., reading=None, via="psola
             if len(Tg) % n: raise SystemExit(f"the score has {len(Tg)} syllables and the words {n}")
             T = [g["t"] for g in Tg[:n]]; last_end = Tg[n - 1]["end"]; q = None; bars = None; pace = None; A = anchors_of(S, tight)
         dl = delivery(sf.read(wav, dtype="float32")[0], S, segs, r.get("hz")); flat = .1 * max(0., dl["range_st"] - 4) + .12 * max(0., -dl["end_st"] - 1) + .12 * max(0., -dl["end_slide_st"] - 1) - .03 * min(6., max(0., dl["stress_db"]))
-        new, add, rep = plan(S, segs, T, last_end, A); cands.append(dict(r=r, S=S, segs=segs, al=al, T=T, A=A, last_end=last_end, q=q, bars=bars, pace=pace, rep=rep, dl=dl, cost=flat + cost(rep) + (.3 * abs(math.log(pace)) + .25 * sum((0 if k % 4 == 0 else .6 if k % 2 == 0 else 2.5) for k, y in zip(q, S) if y["stress"] >= 1) if pace else 0) + max(0, .6 - al["sure"])))
+        new, add, rep = plan(S, segs, T, last_end, A); cands.append(dict(r=r, S=S, segs=segs, al=al, T=T, A=A, last_end=last_end, q=q, bars=bars, pace=pace, rep=rep, dl=dl, cost=flat + cost(rep) + (.3 * abs(math.log(pace)) + .25 * sum((0 if k % 4 == 0 else .6 if k % 2 == 0 else 2.5) for k, y in zip(q, S) if y["stress"] >= 1) if pace else 0) + max(0, .6 - al["sure"]) + (5. if q is not None and any(b_ <= a_ for a_, b_ in zip(q, q[1:])) else 0.)))
     if not cands: raise SystemExit("no reading could be placed: make more with chant.py read")
     cands.sort(key=lambda c: c["cost"]); c = cands[0]; r = c["r"]; S = c["S"]; segs = c["segs"]; x, sr_ = sf.read(f"{d}/{r['id']}.wav", dtype="float32"); cen = speech_centres(x, S, segs, r["hz"])
     if not quiet:
@@ -764,7 +777,10 @@ def hook(name, who, words, song, styles=("bored", "shout", "chant"), n=3, dial=.
     """Readings are made once and kept (cast/_chant/NAME): a second run with another dial, notes or song starts from them and takes seconds. `more` adds new readings (new speakers)."""
     t0 = time.time(); song = song if os.path.exists(song) else f"{ROOT}/starters/{song}.song"; have = os.path.exists(f"{HOME}/{name}/readings.json")
     if more or not have:
-        subprocess.run([CASTPY, os.path.abspath(__file__), "read", name, who, words, f"styles={','.join(styles)}", f"n={n}", "rep=3", f"seed={int(time.time()) % 9000 if more else 3}"]); say(f"  readings made in {time.time() - t0:.0f} s (kept: the next run starts from them)")
+        sd = int(time.time()) % 9000 if more else 3
+        if re.match(r"^\s*(male|female)\b", who.lower()) and os.path.exists(OMNIPY): omni(name, who, words, n=2 * n, rep=3, seed=sd)   # a list of attributes: the second speech model
+        else: subprocess.run([CASTPY, os.path.abspath(__file__), "read", name, who, words, f"styles={','.join(styles)}", f"n={n}", "rep=3", f"seed={sd}"])
+        say(f"  readings made in {time.time() - t0:.0f} s (kept: the next run starts from them)")
     t1 = time.time(); m = make(name, words, dial=dial, notes=notes, repeat=repeat, song=song, chain=chain, low=low, reading=reading); say(f"  on the beat and on the notes in {time.time() - t1:.0f} s"); t1 = time.time()
     c = check(m["set"]); say(f"  checked in {time.time() - t1:.0f} s"); t1 = time.time(); wr = write or f"{m['set']}_{slug(os.path.splitext(os.path.basename(song))[0])}"
     q = subprocess.run([PY, f"{TOOLS}/steer.py", "place", m["score"], song, "--write", wr, "--short", "--level", str(level)], capture_output=True, text=True, cwd=ROOT)

@@ -44,7 +44,9 @@ CTL = dict(gender=0., breath=0., tension=0., energy=0., voicing=0., speed=1., ke
 # which voice sings each of vocal.py's bodies, and what of the body's character is passed on. Filled from what is installed: see cast().
 # Only banks recorded by native English singers are chosen automatically; the others (chiaki: Japanese and Chinese first, its English has an accent) sing when a score names them.
 PREFER = dict(female=["azure", "leona"], male=["tiger", "canary"])
-ACCENT = dict(tiger="English singer", canary="English singer", leona="English singer", azure="English and Japanese", chiaki="Japanese and Chinese first: English with an accent")
+ACCENT = dict(tiger="English singer", canary="English singer", triton="English singer", leona="English singer", azure="English and Japanese", chiaki="Japanese and Chinese first: English with an accent",
+              apollo="Brazilian singer, Portuguese first: English with an accent; no pitch model of its own", nishiren="English and Japanese", liee="Filipino singer: English, Tagalog and seven more recorded")
+LEND = dict(apollo="tiger")  # a bank that ships no pitch model sings with this voice's pitch movement (plain notes measured as machine pitch); any other such bank borrows the first preferred voice installed
 GENDER = dict(azure=1.)  # how far `gender` may go: azure takes all of it, the others turn to noise beyond a little (tiger at 0.35), so they are held to 0.15
 CHARACTER = dict(ana={}, leo={}, nox=dict(gender=.35), wisp=dict(breath=5., tension=-.4, energy=-2.), belt=dict(tension=.5, energy=3.))
 ort.set_default_logger_severity(3)
@@ -227,6 +229,7 @@ def perform(syl, spec, seed=1, lead=.6, tail=.5, sketch=False, **ctl):
         if nm_[k] is None and k + 1 < len(nm_) and nm_[k + 1] is not None: fill[k] = nm_[k + 1]
     nmidi = np.array(fill, float)[keep]; nrest = np.array([m is None for m in nm_])[keep]; nd = nd[keep]; step = np.repeat(nmidi, nd); sung = np.repeat(~nrest, nd)
     P = b.sub["dspitch"]; got = None
+    if not P and C["pitch"] == "model": C = dict(C, pitch=next((v for v in (LEND.get(b.name), *PREFER["male"], *PREFER["female"]) if v and v != b.name and v in banks() and bank(v).sub["dspitch"]), "model"))
     if C["pitch"] == "curve": got = drawn(syl, C["body"] or "ana", seed, N, hop, lead)
     elif C["pitch"] in banks() and C["pitch"] != b.name: got = np.interp(np.arange(N), *(lambda p_, h_, _: (np.arange(len(p_)) * h_ / hop, p_))(*perform(syl, C["pitch"], seed, lead, tail, sketch=True, **{k: v for k, v in ctl.items() if k in ("expr", "tune", "vib", "air", "steps", "key")})))  # another voice's pitch model draws it
     if got is not None: pit = got
