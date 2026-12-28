@@ -955,7 +955,7 @@ def steer_lines(src):
         for js in sorted(glob.glob(f"{H}/{src}/*/c*.json")):
             c = jload(js)
             if not c or not c.get("tier") or "syllables" not in c: continue
-            g = c.get("grid") or {}; sure = "high" if g.get("source") == "track" and g.get("steady") and (g.get("beat_sure") or 0) > 3 else "low"
+            g = c.get("grid") or {}; sure = "high" if g.get("source") == "track" and g.get("steady") and (g.get("beat_sure") or 0) >= 1.3 else "low"
             f.write(json.dumps(dict(id=c["id"], source=c["track"], at=c["at"], seconds=c["seconds"], tier=c["tier"], repeat=bool(c.get("repeat")), bpm=c.get("bpm"), first_bar=c.get("first_bar"),
                                     tempo_sure=sure if c.get("bpm") else "none", bar_sure="high" if sure == "high" and (g.get("bar_sure") or 0) >= 1.5 else "low" if c.get("bpm") else "none",
                                     grid_from=g.get("source"), syllables=[sy[:4] for sy in c["syllables"]], grid_ms=[sy[5] if len(sy) > 5 else None for sy in c["syllables"]])) + "\n"); n += 1
@@ -1144,5 +1144,5 @@ def main():
     else: print(__doc__)
 
 
-CHAIN = "bs1296"  # the chain used for real work; set by the truth test (see notes/data.md)
+CHAIN = "kimbl"  # the chain used for real work; set by the truth test (see notes/data.md): as clean as the best, twice as fast
 if __name__ == "__main__": main()

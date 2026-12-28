@@ -881,7 +881,20 @@ def cc_tasks(args):
     PROG.set(candidates=counts)
     details = CcDetails()
     base = os.path.join(TEMP, 'ccmixter')
-    for i in range(0, len(order), 20):
+
+    def cheap(p):
+        # hours of singing per byte: compressed audio first, lossless files and larger zips after
+        # every upload has been visited once (the site gives 10 to 20 KB a second per connection)
+        size = p['size'] or 0
+        if p['kind'] == 'text':
+            return True
+        if p['kind'] == 'zip':
+            return size <= 15e6
+        if p['ext'] in LOSSLESS:
+            return False
+        return not p['secs'] or size / max(p['secs'], 1) <= 45e3
+
+    for phase, i in [(ph, i) for ph in (1, 2) for i in range(0, len(order), 20)]:
         for up in details.get(order[i:i + 20]):
             meta = cc_meta(up)
             picks = cc_pick(up, args.big)
@@ -889,7 +902,7 @@ def cc_tasks(args):
             for p in picks:
                 f = p['f']
                 url = f.get('download_url')
-                if not url:
+                if not url or cheap(p) != (phase == 1):
                     continue
                 folder = os.path.join(base, str(up['upload_id']))
                 dest = os.path.join(folder, safe_name(f.get('file_name') or os.path.basename(url)))

@@ -948,7 +948,8 @@ def timeline(syl, durs, lead=.45, tail=.4):
         pv = syl[i - 1] if i and abs(syl[i - 1]["t"] + syl[i - 1]["d"] - y["t"]) < .02 else None  # consonants before a vowel are sung in the time of the syllable before: a long note after a short one must not take the short one's vowel
         on = [cd(c, "on", min(y["d"], pv["d"]) if pv else y["d"]) for c in y["on"]]; co = [max(.05, cd(c, "co", y["d"] if nx else max(y["d"], 1.))) for c in y["co"]]
         nxo = sum(cd(c, "on", min(nx["d"], y["d"])) for c in nx["on"]) if nx else 0
-        if not nx and co and y["co"][-1] in STOPS: co[-1] = min(.22, co[-1] * float(os.environ.get("OWN_FINLEN", FINLEN)))  # a stop that ends a phrase: people take 105 ms over it (40 to 190), the all-positions fit gives 81
+        if not nx and co and y["co"][-1] in STOPS:  # a stop that ends a phrase is longer than elsewhere: 105 ms in the studio singers (40 to 190), 128 ms in the teacher voices (T 110, K 134, P 151, against 70 to 104 elsewhere); fed 81 ms it was released 1 time in 16, fed 130 ms 5 times in 6
+            co[-1] = min(.22, co[-1] * float(os.environ.get("OWN_FINLEN", FINLEN if y["co"][-1] in "PTK" else 1 + (FINLEN - 1) / 2)))
         room = y["d"] - sum(co) - nxo; q = 1.
         if room < .07: q = max(.5, (y["d"] - .07) / max(1e-3, sum(co) + nxo)); room = max(.045, y["d"] - (sum(co) + nxo) * q)  # a crowded syllable gives up vowel before it gives up consonants
         y["_q"] = q; qp = syl[i - 1].get("_q", 1.) if i and abs(syl[i - 1]["t"] + syl[i - 1]["d"] - y["t"]) < .02 else 1.
@@ -1037,7 +1038,7 @@ def _models():
 
 
 VOWID = {PID[p] for p in VOWS}
-STOPS = set("P B T D K G".split()); FINLEN = 1.3
+STOPS = set("P B T D K G".split()); FINLEN = 1.6
 DURFIT = 2  # 2: consonants with few fast examples share the slope of the others (CH was kept at 134 ms at 128 BPM)
 def _durs():
     ck = _models().get("acoustic") or {}; d = ck.get("durs", {})
