@@ -19,7 +19,7 @@ Controls (after a take's own words in a score comment `# neural BODY = VOICE key
   tune     0..1    1 pulls every note's centre exactly onto the score; 0 leaves the model's own intonation. What it centres is the middle of the whole note, and a note runs on to the
                    next vowel: on a note that is half consonants ('left', 'shake') the consonants are centred and the vowel is thrown up to three semitones off
            vowel   the model's own intonation, with every note checked where it arrives (short for tune=0 near=35, or the `near` that is given)
-  near     cents   0: off. Above 0, each note is read where it ARRIVES (see `arrives`: the settled part of its vowel, not the slide into it) after `tune`; a note that arrives further
+  near     cents   0: off. Above 0, each note is read where it ARRIVES (see `arrives`: where the vowel and an l, m, n, r, w, y after it settle, not the slide in) after `tune`; a note that arrives further
                    than this from its written pitch is moved whole by the difference and joined smoothly to its neighbours. A shift, never a flattening: the slide in, the drift,
                    the vibrato and the release keep their shape and size, and a note that arrives within the limit is left exactly as it was sung. Meant for tune=vowel: after a
                    whole-note `tune` that threw a vowel off, the nearest settled stretch can be the slide's own shelf
