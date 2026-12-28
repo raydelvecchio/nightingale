@@ -1714,21 +1714,30 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
 
 
 def steer_lines(src):
-    """What the steering layer learns house phrasing from: one line per clip in TEMPORARY/steer/labels/SRC.jsonl. No names: clip ids only."""
-    out = f"{ROOT}/TEMPORARY/steer/labels"; os.makedirs(out, exist_ok=True); n = 0; KS = {}
+    """What the steering layer learns house phrasing from: one line per clip in TEMPORARY/steer/labels/SRC.jsonl. No names: clip ids only.
+    `repeats`: the id of the earliest earlier clip of the same track with the same words (four fifths of them or more, in order), or null: how
+    often a hook comes back, and on which notes, can be counted from it."""
+    import difflib
+    out = f"{ROOT}/TEMPORARY/steer/labels"; os.makedirs(out, exist_ok=True); n = 0; KS = {}; by = {}
+    for js in sorted(glob.glob(f"{H}/{src}/*/c[0-9]*.json")):
+        c = jload(js)
+        if not c or not c.get("tier") or "syllables" not in c: continue
+        if c.get("key") and c.get("key_sure") is None:   # clips staged before 12-28 03:40 did not carry it: the track's own record has it
+            d_ = os.path.dirname(js); KS[d_] = KS[d_] if d_ in KS else (jload(f"{d_}/ctx.json", {}) or {}).get("key_sure"); c["key_sure"] = KS[d_]
+        by.setdefault(c["track"], []).append(c)
     with open(f"{out}/{src}.jsonl.tmp", "w") as f:
-        for js in sorted(glob.glob(f"{H}/{src}/*/c[0-9]*.json")):
-            c = jload(js)
-            if not c or not c.get("tier") or "syllables" not in c: continue
-            if c.get("key") and c.get("key_sure") is None:   # clips staged before 12-28 03:40 did not carry it: the track's own record has it
-                d_ = os.path.dirname(js); KS[d_] = KS[d_] if d_ in KS else (jload(f"{d_}/ctx.json", {}) or {}).get("key_sure"); c["key_sure"] = KS[d_]
-            g = c.get("grid") or {}; sure = "high" if g.get("source") == "track" and g.get("steady") and (g.get("beat_sure") or 0) >= 1.3 else "low"
-            f.write(json.dumps(dict(id=c["id"], source=c["track"], at=c["at"], seconds=c["seconds"], tier=c["tier"], repeat=bool(c.get("repeat")), bpm=c.get("bpm"), first_bar=c.get("first_bar"),
-                                    tempo_sure=sure if c.get("bpm") else "none", bar_sure="high" if sure == "high" and (g.get("bar_sure") or 0) >= 1.5 else "low" if c.get("bpm") else "none",
-                                    grid_from=g.get("source"), key=c.get("key"), words=[q[0] for q in c.get("heard", [])], labels_ok=labels_ok(c), sure=c.get("sure"), match=c.get("match"), key_sure=c.get("key_sure"),
-                                    syllables=[sy[:5] for sy in c["syllables"]],                       # [vowel start s, end s, sounds before the vowel, midi, index into words]
-                                    beat=[sy[5] if len(sy) > 6 else None for sy in c["syllables"]],    # per syllable: where in the bar its vowel starts, in beats (0 = the bar's first beat)
-                                    grid_ms=[sy[6] if len(sy) > 6 else None for sy in c["syllables"]])) + "\n"); n += 1   # per syllable: ms from the nearest sixteenth (minus = early)
+        for tr in sorted(by):
+            seen = []   # (id, words) of the track's earlier clips, in the order they are sung
+            for c in sorted(by[tr], key=lambda c: c["at"]):
+                g = c.get("grid") or {}; sure = "high" if g.get("source") == "track" and g.get("steady") and (g.get("beat_sure") or 0) >= 1.3 else "low"
+                w = [re.sub(r"[^a-z']", "", str(q[0]).lower()) for q in c.get("heard", [])]; w = [x for x in w if x]
+                rep = next((i for i, w0 in seen if len(w) >= 2 and len(w0) >= 2 and difflib.SequenceMatcher(a=w0, b=w, autojunk=False).ratio() >= .8), None); seen.append((c["id"], w))
+                f.write(json.dumps(dict(id=c["id"], source=c["track"], at=c["at"], seconds=c["seconds"], tier=c["tier"], repeat=bool(c.get("repeat")), repeats=rep, bpm=c.get("bpm"), first_bar=c.get("first_bar"),
+                                        tempo_sure=sure if c.get("bpm") else "none", bar_sure="high" if sure == "high" and (g.get("bar_sure") or 0) >= 1.5 else "low" if c.get("bpm") else "none",
+                                        grid_from=g.get("source"), key=c.get("key"), words=[q[0] for q in c.get("heard", [])], labels_ok=labels_ok(c), sure=c.get("sure"), match=c.get("match"), key_sure=c.get("key_sure"),
+                                        syllables=[sy[:5] for sy in c["syllables"]],                       # [vowel start s, end s, sounds before the vowel, midi, index into words]
+                                        beat=[sy[5] if len(sy) > 6 else None for sy in c["syllables"]],    # per syllable: where in the bar its vowel starts, in beats (0 = the bar's first beat)
+                                        grid_ms=[sy[6] if len(sy) > 6 else None for sy in c["syllables"]])) + "\n"); n += 1   # per syllable: ms from the nearest sixteenth (minus = early)
     os.replace(f"{out}/{src}.jsonl.tmp", f"{out}/{src}.jsonl"); return n
 
 
