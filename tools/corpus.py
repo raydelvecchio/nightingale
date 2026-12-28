@@ -1327,6 +1327,8 @@ def _retire(c, why):
     for e in (".wav", ".json"):
         try: os.remove(o + e)
         except OSError: pass
+    try: os.rmdir(os.path.dirname(o))   # a singer folder left empty goes too (rmdir only removes an empty one)
+    except OSError: pass
     with open(OLD, "a") as f: f.write(json.dumps(dict(clip=c["id"], singer=c["exported"], when=time.strftime("%Y-%m-%d %H:%M"), why=why)) + "\n")
 
 
