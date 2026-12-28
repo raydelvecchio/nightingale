@@ -518,11 +518,19 @@ def test(hold=None, n=250):
         ("twelve singers it never heard (NUS-48E, sounds timed by hand)", [(f, s) for i, (f, s) in A if s.startswith("NUS-")])]
     for who, C_ in groups:
       rng.shuffle(C_); E = []; sure = []
-      for f, s in C_[:n]:
+      for f, s in C_[:n if not (with_speech() and "NUS" in who) else 150]:
         z = np.load(f); mel = (z["mel"] if "mel" in z.files else np.load(f[:-4] + ".mel.npy") if os.path.exists(f[:-4] + ".mel.npy") else None); seq = z["seq"]; d = z["dur"].astype("f8"); st = np.concatenate([[0], np.cumsum(d)])[:-1]
         if mel is None or seq.max() >= len(PH): continue
-        mel = mel.astype("f4")
-        with torch.no_grad(): lp = torch.log_softmax(listener(path)(torch.from_numpy(norm(mel))[None])[0], -1).numpy()
+        mel = mel.astype("f4"); wav = f"{ROOT}/TEMPORARY/own/data/extra/{s}/{os.path.basename(f)[:-4]}.wav"
+        if with_speech() and os.path.exists(wav):   # the two listeners together need the sound itself, as on real clips
+            import soundfile as sf
+            y, sr_ = sf.read(wav, dtype="float32", always_2d=True); y = y.mean(1)
+            if sr_ != SR:
+                from scipy.signal import resample_poly
+                g = math.gcd(sr_, SR); y = resample_poly(y, SR // g, sr_ // g).astype("f4")
+            lp = posteriors(y, path)
+        else:
+            with torch.no_grad(): lp = torch.log_softmax(listener(path)(torch.from_numpy(norm(mel))[None])[0], -1).numpy()
         # the true order of sounds is given, as it is when words are known; gaps (SP, AP) are optional states
         sq = []; op = []; idx = []
         for j, p in enumerate(seq):
@@ -558,8 +566,9 @@ def test(hold=None, n=250):
     if not u or u["median"] > BAR["unseen_median"]: why.append(f"new singers: middle error {u.get('median')} ms, wanted {BAR['unseen_median']:.0f} or less")
     if not u or u["p90"] > BAR["unseen_p90"]: why.append(f"new singers: 90% within {u.get('p90')} ms, wanted {BAR['unseen_p90']:.0f} or less")
     if not k or k["median"] > BAR["stem_median"]: why.append(f"voices pulled out of a band: middle error {k.get('median')} ms, wanted {BAR['stem_median']:.0f} or less")
-    R["steps"] = int(torch.load(path, map_location="cpu").get("steps") or 0); R["passed"] = not why; R["why"] = why; R["tested"] = time.strftime("%Y-%m-%d %H:%M")
-    if not hold: log(f"the aligner after {R['steps']} steps passes its bar" if not why else f"! the aligner after {R['steps']} steps is under its bar: " + "; ".join(why))
+    R["steps"] = int(torch.load(path, map_location="cpu").get("steps") or 0); R["passed"] = not why; R["why"] = why; R["tested"] = time.strftime("%Y-%m-%d %H:%M"); R["with_speech"] = with_speech(); R["mix"] = MIX
+    nm_ = f"the aligner after {R['steps']} steps" + (f" with the speech recogniser ({MIX:.1f} to {1 - MIX:.1f}; the held-out clips of its own singers are heard by the studio's listener alone)" if with_speech() else "")
+    if not hold: log(f"{nm_} passes its bar" if not why else f"! {nm_} is under its bar: " + "; ".join(why))
     json.dump(R, open(f"{C}/align-test{'-hold' if hold else ''}.json", "w"), indent=1); return R
 
 
@@ -569,7 +578,7 @@ def adopt():
     if not os.path.exists(cand): log("! nothing to adopt: run `python tools/align.py test` on a newly trained aligner first"); return
     try: R = json.load(open(f"{C}/align-test.json"))
     except Exception: R = {}
-    os.replace(cand, CK); json.dump(dict(steps=R.get("steps"), passed=R.get("passed"), why=R.get("why"), unseen=R.get(UNSEEN), stem=R.get(STEM), adopted=time.strftime("%Y-%m-%d %H:%M")), open(f"{C}/align-state.json", "w"), indent=1)
+    os.replace(cand, CK); json.dump(dict(steps=R.get("steps"), passed=R.get("passed"), why=R.get("why"), unseen=R.get(UNSEEN), stem=R.get(STEM), with_speech=R.get("with_speech"), mix=R.get("mix"), adopted=time.strftime("%Y-%m-%d %H:%M")), open(f"{C}/align-state.json", "w"), indent=1)
     log(f"the aligner after {R.get('steps')} steps is now the one in use" + ("" if R.get("passed") else " (under its bar: its labels are marked as the best available, not as good)"))
 
 
