@@ -50,24 +50,58 @@ import numpy as np, soundfile as sf
 SR = 44100; HOP = 512; NFFT = 2048; NMEL = 128; FMIN = 40; FMAX = 16000; FPS = SR / HOP
 VOWS = "IY IH EH AE AA AO UH UW AH ER EY AY OW AW OY".split()
 CONS = "P B T D K G CH JH F V TH DH S Z SH ZH HH M N NG L R W Y".split()
-PH = ["SP", "AP"] + VOWS + CONS; PID = {p: i for i, p in enumerate(PH)}
+# sounds English does not have, from the other languages the singers sing in: their own tokens, so they teach timbre without bending English vowels
+XVOW = ["e", "o", "y", "ø", "œ", "ʏ", "ɨ", "ɯ", "ʉ", "ɵ", "ɑ̃", "ɔ̃", "ɛ̃", "ɰ̃"] + ["zh:" + x for x in "an ang e en eng ia ian iang iao ie in ing iong iou ong ua uai uan uang uei uen uo van ve vn".split()]
+XCON = ["ts", "dz", "pf", "r", "ɾ", "ʁ", "ɥ", "ʔ", "zh:r"]
+PH = ["SP", "AP"] + VOWS + CONS + XVOW + XCON; PID = {p: i for i, p in enumerate(PH)}; NPH0 = 2 + len(VOWS) + len(CONS); NPH = 128
+ISV = np.zeros(NPH, bool); ISC = np.zeros(NPH, bool)
+for _i, _p in enumerate(PH): ISV[_i] = _p in VOWS or _p in XVOW; ISC[_i] = _p in CONS or _p in XCON
+IPA = {'p': 'P', 'b': 'B', 't': 'T', 'd': 'D', 'k': 'K', 'g': 'G', 'ɡ': 'G', 'c': 'K', 'ɟ': 'G', 'm': 'M', 'n': 'N', 'ŋ': 'NG', 'ɴ': 'NG', 'ɲ': 'N', 'f': 'F', 'v': 'V', 's': 'S', 'z': 'Z', 'ʃ': 'SH', 'ʒ': 'ZH', 'ɕ': 'SH', 'ʑ': 'ZH',
+       'ʂ': 'SH', 'ʐ': 'ZH', 'h': 'HH', 'ɦ': 'HH', 'x': 'HH', 'ç': 'HH', 'ɸ': 'F', 'β': 'V', 'θ': 'TH', 'ð': 'DH', 'ɣ': 'G', 'l': 'L', 'ɫ': 'L', 'ɭ': 'L', 'ʎ': 'L', 'j': 'Y', 'ʝ': 'Y', 'w': 'W', 'ɰ': 'W', 'tʃ': 'CH', 'dʒ': 'JH',
+       'tɕ': 'CH', 'dʑ': 'JH', 'ɟʝ': 'JH', 'a': 'AA', 'ɑ': 'AA', 'ɐ': 'AH', 'ə': 'AH', 'ʌ': 'AH', 'ɛ': 'EH', 'æ': 'AE', 'i': 'IY', 'ɪ': 'IH', 'ɔ': 'AO', 'u': 'UW', 'ʊ': 'UH', 'aj': 'AY', 'aw': 'AW', 'ɔʏ': 'OY'}
+ZHP = dict(b='B', p='P', m='M', f='F', d='D', t='T', n='N', l='L', g='G', k='K', h='HH', j='JH', q='CH', x='SH', zh='JH', ch='CH', sh='SH', s='S', z='ts', c='ts', a='AA', i='IY', u='UW', ai='AY', ei='EY', ao='AW', ou='OW', er='ER', o='o', v='y')
 TECH = ["mix", "falsetto", "breathy", "pharyngeal", "vibrato", "glissando", "belt", "fry", "straight", "trill", "spare1", "spare2"]
 NSPK = 96
 LANGS = ["en", "it", "es", "de", "fr", "zh", "ja", "ko", "ru", "xx"]; SRCS = ["real", "teacher", "house"]  # also the styles a voice can be asked to sing in ("studio" = "real")
 GLANG = dict(English="en", Italian="it", Spanish="es", German="de", French="fr", Chinese="zh", Japanese="ja", Korean="ko", Russian="ru")
-FEAT = f"{OWN}/data/feat"; CK = f"{OWN}/ckpt"
+FEAT = f"{OWN}/data/feat"; FEATX = f"{OWN}/data/featx"; CK = f"{OWN}/ckpt"  # featx: clips with non-English sounds (only models built for them read it)
+SPKM = f"{ROOT}/models/cast/spk/campplus.onnx"  # CAM++: 192 numbers that say whose voice a recording is
 SEM = dict(C=0, D=2, E=4, F=5, G=7, A=9, B=11)
 
 
 # ---------------------------------------------------------------- analysis: a recording -> what the models learn from
 _mb = None
-def melspec(y):
-    """ln mel spectrogram exactly as the vocoder was trained on, and the linear magnitudes it came from."""
+def melspec(y, key=0., speed=1.):
+    """ln mel spectrogram exactly as the vocoder was trained on, and the linear magnitudes it came from.
+    key: semitones the whole spectrum is moved up (analysed through a longer window, so every harmonic and formant lands that much higher: the same singing,
+    transposed, body and all). speed: above 1 the frames are taken further apart, so the same singing passes faster. Both are exact, not interpolated."""
     global _mb
     import librosa
     if _mb is None: _mb = librosa.filters.mel(sr=SR, n_fft=NFFT, n_mels=NMEL, fmin=FMIN, fmax=FMAX)
-    p = (NFFT - HOP) // 2; S = np.abs(librosa.stft(np.pad(y, (p, p + 1), mode="reflect"), n_fft=NFFT, hop_length=HOP, win_length=NFFT, window="hann", center=False))
+    nf = int(round(NFFT * 2 ** (key / 12))); hop = int(round(HOP * speed)); p = (nf - hop) // 2
+    S = np.abs(librosa.stft(np.pad(y, (p, nf - hop - p + 1), mode="reflect"), n_fft=nf, hop_length=hop, win_length=nf, window="hann", center=False))
+    if nf != NFFT: S = (np.pad(S, ((0, max(0, NFFT // 2 + 1 - len(S))), (0, 0)))[:NFFT // 2 + 1]) * (NFFT / nf)
     return np.log(np.clip(_mb @ S, 1e-5, None)).T.astype("f4"), S.T
+
+
+PEOPLE = 2  # invented people made from each real singer
+def person(name):
+    """What makes an invented person (SINGER~1, SINGER~2 ...) differ from the singer they are made from; always the same for the same name.
+    form: semitones the formants move (a longer or shorter throat) while the notes stay; tilt: dB per octave darker or brighter; vib: vibrato depth scale.
+    All small: within what real voices of one kind span, so it stays a believable person."""
+    import zlib
+    k = int(name.rpartition("~")[2]); r = np.random.default_rng(zlib.crc32(name.encode())); big = k <= 2
+    return dict(form=(1 if k % 2 else -1) * (r.uniform(1.3, 2.3) if big else r.uniform(.6, 1.2)), tilt=float(r.uniform(-.6, .6)), vib=float(r.uniform(.75, 1.3)))
+
+
+def alter(y, f0, P):
+    """The same performance from a different body. The spectrum is stretched and tilted, then sung again by the vocoder on the pitch that was sung
+    (so the notes, the words, the timing and the breath stay), with the vibrato a little deeper or shallower. Returns the audio and its pitch track."""
+    import librosa
+    mel = melspec(y, P["form"])[0]; fr = librosa.mel_frequencies(NMEL, fmin=FMIN, fmax=FMAX)
+    mel = mel + P["tilt"] * np.log2(np.clip(fr, 150, 9000) / 1000)[None] * math.log(10) / 20; n = len(mel); f0 = np.asarray(f0[:n], "f4")
+    v = f0 > 0; st = 12 * np.log2(interp_f0(f0)); sm = box(st, 21); f2 = np.where(v, 2 ** ((sm + P["vib"] * (st - sm)) / 12), 0).astype("f4")
+    x = vocode(np.maximum(mel, math.log(1e-5)), f2)[:len(y)]; return x * (np.sqrt(np.mean(y ** 2)) / (np.sqrt(np.mean(x ** 2)) + 1e-9)), f2
 
 
 def pitch(y, n):
@@ -98,8 +132,33 @@ def load_wav(path):
 
 
 def norm_ph(p):
-    p = re.sub(r"_[a-z]+$", "", p); p = re.sub(r"\d", "", p)
-    return {"<SP>": "SP", "<AP>": "AP", "sp": "SP", "ap": "AP"}.get(p, p)
+    """A phoneme label from a corpus -> ours. English: ARPABET without stress. Other languages (GTSinger's IPA, pinyin): the English sound when there is one, else its own token."""
+    if p in ("<SP>", "<AP>", "sp", "ap", "SP", "AP"): return p.strip("<>").upper()
+    m = re.fullmatch(r"(.+)_([a-z]{2})", p)
+    if not m or m[2] == "en": return re.sub(r"\d", "", m[1] if m else p)
+    if m[2] == "zh": return ZHP.get(m[1], "zh:" + m[1])
+    import unicodedata
+    b = "".join(ch for ch in unicodedata.normalize("NFD", m[1]) if ch not in "ːˑʰʷʲ" and unicodedata.name(ch, "") not in ("COMBINING RING BELOW", "COMBINING BRIDGE BELOW", "COMBINING DOUBLE VERTICAL LINE BELOW", "COMBINING VERTICAL LINE BELOW", "COMBINING LEFT ANGLE ABOVE", "COMBINING DOUBLE INVERTED BREVE"))
+    b = unicodedata.normalize("NFC", b); return IPA.get(b, b)
+
+
+_E = {}
+def embed(y):
+    """Whose voice: the CAM++ speaker embedding (length 1) of mono 44.1 kHz audio; None when the model file is not on this machine."""
+    if not os.path.exists(SPKM): return None
+    from scipy.signal import resample_poly
+    if "s" not in _E:
+        import onnxruntime as ort
+        o = ort.SessionOptions(); o.log_severity_level = 3; o.intra_op_num_threads = 1; _E["s"] = ort.InferenceSession(SPKM, o, providers=["CPUExecutionProvider"])
+        mel = lambda f: 1127 * np.log(1 + f / 700); e = np.linspace(mel(20), mel(8000), 82); f = mel(np.arange(256) * 16000 / 512); W = np.zeros((80, 256))
+        for i in range(80): l, c, r = e[i:i + 3]; W[i] = np.clip(np.minimum((f - l) / (c - l), (r - f) / (r - c)), 0, None)
+        _E["mel"] = W
+    x = resample_poly(y, 160, 441); x = x / (np.abs(x).max() + 1e-9) * .5
+    if len(x) < 8000: return None
+    x = x[:16000 * 20]; k = 1 + (len(x) - 400) // 160; F = x[np.arange(400)[None] + 160 * np.arange(k)[:, None]].astype(np.float64); F = F - F.mean(1, keepdims=True)
+    F = np.concatenate([F[:, :1] * .03, F[:, 1:] - .97 * F[:, :-1]], 1) * (.5 - .5 * np.cos(2 * np.pi * np.arange(400) / 399)) ** .85
+    M = np.log(np.maximum((np.abs(np.fft.rfft(F, 512, axis=1)[:, :256]) ** 2) @ _E["mel"].T, 1.19e-7)); M = (M - M.mean(0)).astype(np.float32)
+    v = _E["s"].run(None, {"x": M[None]})[0][0]; return (v / (np.linalg.norm(v) + 1e-9)).astype(np.float32)
 
 
 def vowel_notes(f0, en, vowel):
@@ -123,7 +182,11 @@ def vowel_notes(f0, en, vowel):
 def _prep_one(job):
     wav, out, singer, ph, durs, notes, tech, words, src, lang = job[:10]; more = job[10] if len(job) > 10 else {}
     try:
-        if os.path.exists(out): return 0
+        ef = out[:-4] + ".emb.npy"
+        if os.path.exists(out):
+            if not os.path.exists(ef) and os.path.exists(SPKM):
+                e = embed(load_wav(wav)); np.save(ef, e if e is not None else np.zeros(192, "f4"))
+            return 0
         y = load_wav(wav); pk = np.abs(y).max()
         if pk > .98: y = y * .98 / pk
         mel, f0, en, br, tilt = analyse(y); n = len(mel)
@@ -136,6 +199,7 @@ def _prep_one(job):
         os.makedirs(os.path.dirname(out), exist_ok=True)
         np.savez(out + ".tmp.npz", mel=mel.astype("f2"), f0=f0, en=en, br=br, tilt=tilt, ph=pf, note=nf, tech=tf, idx=idx, seq=np.array([PID[p] for p in ph], "u1"), dur=np.diff(ed).astype("f4"), word=np.array(words, "i2"), singer=singer, source=src, lang=lang,
                  wet=more.get("tier", "dry") != "dry", bpm=float(more.get("bpm") or 0), beat0=float(more.get("beat0") or 0))
+        if os.path.exists(SPKM): e = embed(y); np.save(ef, e if e is not None else np.zeros(192, "f4"))
         os.replace(out + ".tmp.npz", out); return 1
     except Exception as e:
         print("skip", wav, repr(e)[:200], flush=True); return 0
@@ -150,8 +214,9 @@ def jobs():
             if not os.path.exists(wav): continue
             ph = [norm_ph(p) for p in it["ph"]]
             if any(p not in PID for p in ph): continue
+            fd = FEAT if all(PID[p] < NPH0 for p in ph) and it.get("language", "English") == "English" else FEATX
             tb = [sum(int(it.get(f"{t}_tech", [0] * len(ph))[i] or 0) << k for k, t in enumerate(TECH[:6])) for i in range(len(ph))]
-            J.append((wav, f"{FEAT}/{it['singer']}/{it['item_name'].replace('#', '_').replace(' ', '-').replace('/', '_')}.npz", it["singer"], ph, it["ph_durs"], it["ep_pitches"], tb, it["ph2words"], "real", GLANG.get(it.get("language"), "xx")))
+            J.append((wav, f"{fd}/{it['singer']}/{it['item_name'].replace('#', '_').replace(' ', '-').replace('/', '_')}.npz", it["singer"], ph, it["ph_durs"], it["ep_pitches"], tb, it["ph2words"], "real", GLANG.get(it.get("language"), "xx")))
     VT = dict(belt="belt", breathy="breathy", vocal_fry="fry", straight="straight", vibrato="vibrato", trill="trill", trillo="trill"); VV = dict(a="AA", e="EH", i="IY", o="OW", u="UW")
     for wav in glob.glob(f"{OWN}/data/vocalset/**/*.wav", recursive=True):  # VocalSet: 20 trained singers, each vowel on scales, arpeggios and long tones in many techniques
         q = wav.split("/"); nm = os.path.basename(wav)[:-4]; v = nm.split("_")[-1]
@@ -168,7 +233,7 @@ def jobs():
 
 def prep(workers=8):
     import multiprocessing as mp
-    J = [j for j in jobs() if not os.path.exists(j[1])]; print(f"prep: {len(J)} new recordings", flush=True)
+    J = [j for j in jobs() if not os.path.exists(j[1]) or (os.path.exists(SPKM) and not os.path.exists(j[1][:-4] + ".emb.npy"))]; print(f"prep: {len(J)} recordings to analyse", flush=True)
     if not J: return
     with mp.get_context("spawn").Pool(workers) as p:
         k = 0
@@ -197,12 +262,12 @@ def vib_depth(st):
 
 class Data:
     def __init__(s):
-        s.items = []; s.seen = set(); s.spk = {}; s.stats = {}; s.durs = {}; s.nspk = NSPK; s.only = None
+        s.items = []; s.seen = set(); s.spk = {}; s.stats = {}; s.durs = {}; s.nspk = NSPK; s.only = None; s.nph = NPH0; s.semb = {}; s.rng = {}
 
     def scan(s, spk=None):
         """Load every analysed recording not yet in memory. Returns how many were added."""
         if spk: s.spk = dict(spk)
-        new = [f for f in sorted(glob.glob(f"{FEAT}/*/*.npz")) if f not in s.seen and not f.endswith(".tmp.npz")]
+        new = [f for f in sorted(glob.glob(f"{FEAT}/*/*.npz") + (glob.glob(f"{FEATX}/*/*.npz") if s.nph > NPH0 else [])) if f not in s.seen and not f.endswith(".tmp.npz")]
         for f in new:
             s.seen.add(f)
             try: z = np.load(f)
@@ -219,7 +284,8 @@ class Data:
                 off = np.median(st[ok] - note[ok]); note[note > 0] += round(off); noteok = np.median(np.abs(st[ok] - note[ok])) < 1.2
             src = SRCS.index(str(z["source"])) if "source" in z.files and str(z["source"]) in SRCS else 0; lang = LANGS.index(str(z["lang"])) if "lang" in z.files and str(z["lang"]) in LANGS else 0
             if src == 1: noteok = False  # a teacher's pitch is a machine's: the performance model learns from people only
-            s.items.append(dict(f=f, src=src, lang=lang, wet=bool(z["wet"]) if "wet" in z.files else False, bpm=float(z["bpm"]) if "bpm" in z.files else 0., spk=s.spk[nm], mel=z["mel"], f0=fi, uv=(f0 <= 0), st=st.astype("f4"), ph=z["ph"].astype("i8"), note=note, noteok=noteok, tech=z["tech"], idx=z["idx"], en=z["en"], br=z["br"], tilt=z["tilt"],
+            ef = f[:-4] + ".emb.npy"; emb = np.load(ef) if os.path.exists(ef) else np.zeros(192, "f4")
+            s.items.append(dict(f=f, emb=emb, src=src, lang=lang, wet=bool(z["wet"]) if "wet" in z.files else False, bpm=float(z["bpm"]) if "bpm" in z.files else 0., spk=s.spk[nm], mel=z["mel"], f0=fi, uv=(f0 <= 0), st=st.astype("f4"), ph=z["ph"].astype("i8"), note=note, noteok=noteok, tech=z["tech"], idx=z["idx"], en=z["en"], br=z["br"], tilt=z["tilt"],
                                 seq=z["seq"], dur=z["dur"], word=z["word"], n=n))
         if new: s.finish()
         ok = lambda it: s.only is None or SRCS[it["src"]] == s.only  # wet clips (effects, separation residue) never teach the sound of a voice
@@ -232,13 +298,13 @@ class Data:
         acc = {}
         for it in s.items:
             for k in ("en", "br", "tilt"):
-                x = it[k]; key = it["spk"] * 64 + it["ph"]
+                x = it[k]; key = it["spk"] * 256 + it["ph"]
                 for u in np.unique(key):
                     m = (key == u) & np.isfinite(x); a = acc.setdefault((k, int(u)), [0, 0., 0.])
                     if m.any(): a[0] += m.sum(); a[1] += x[m].sum(); a[2] += (x[m] ** 2).sum()
         st = {k: (v[1] / v[0], max(1., math.sqrt(max(1e-6, v[2] / v[0] - (v[1] / v[0]) ** 2)))) for k, v in acc.items() if v[0] > 30}
         for it in s.items:
-            C = np.zeros((it["n"], 4), "f4"); key = it["spk"] * 64 + it["ph"]
+            C = np.zeros((it["n"], 4), "f4"); key = it["spk"] * 256 + it["ph"]
             for j, k in enumerate(("en", "br", "tilt")):
                 mu = np.array([st.get((k, int(u)), (np.nan, 1.))[0] for u in key]); sd = np.array([st.get((k, int(u)), (0., 1.))[1] for u in key])
                 zc = (it[k] - mu) / sd; zc[~np.isfinite(zc)] = 0; C[:, j] = box(np.clip(zc, -3, 3), 27)
@@ -247,20 +313,26 @@ class Data:
             b = np.flatnonzero(np.diff(it["idx"], prepend=-1, append=-1)); pos = np.zeros((it["n"], 2), "f4")
             for a, z_ in zip(b[:-1], b[1:]):
                 pos[a:z_, 0] = (np.arange(z_ - a) + .5) / (z_ - a); pos[a:z_, 1] = math.log(z_ - a) / 4
-                if it["ph"][a] >= 2 + len(VOWS): C[a:z_, 3] = raw[a:z_].mean()
+                if ISC[it["ph"][a]]: C[a:z_, 3] = raw[a:z_].mean()
             it["ctrl"] = C
             it["pos"] = pos; it["vib"] = vib_depth(it["st"])
         # how long real singers hold each consonant before and after a vowel, and how that shrinks when the syllable is short (fast songs):
         # log(seconds) = a + b * log(seconds of the syllable), fitted per consonant, so quick lines get quick consonants instead of squeezed vowels
-        D = {}
+        D = {}; E = {}; R = {}
+        for it in s.items:  # who each singer is (mean embedding) and where their voice lives (pitch range), kept with the model for rendering
+            if np.any(it["emb"]) and not it["wet"]: E.setdefault(it["spk"], []).append(it["emb"])
+            v = it["st"][~it["uv"]]
+            if len(v) > 20 and not it["wet"]: R.setdefault(it["spk"], []).append(np.percentile(v, [5, 50, 95]))
+        inv = {v: k for k, v in s.spk.items()}; s.semb = {inv[k]: (lambda m: (m / (np.linalg.norm(m) + 1e-9)).tolist())(np.mean(v, 0)) for k, v in E.items()}; s.rng = {inv[k]: np.median(v, 0).round(1).tolist() for k, v in R.items()}
         for it in s.items:
+            if it["lang"] or it["src"] == 1: continue  # consonant lengths are learned from people singing English
             seq, dur, w = it["seq"], it["dur"], it["word"]; nw = {}; wd = {}
             for i, p in enumerate(seq):
-                wd[w[i]] = wd.get(w[i], 0) + float(dur[i]); nw[w[i]] = nw.get(w[i], 0) + (PH[p] in VOWS and (i == 0 or seq[i - 1] != p or w[i - 1] != w[i]))
+                wd[w[i]] = wd.get(w[i], 0) + float(dur[i]); nw[w[i]] = nw.get(w[i], 0) + (bool(ISV[p]) and (i == 0 or seq[i - 1] != p or w[i - 1] != w[i]))
             for i, p in enumerate(seq):
                 nm = PH[p]
                 if nm not in CONS or not nw.get(w[i]): continue
-                vs = [j for j in range(max(0, i - 8), min(len(seq), i + 9)) if w[j] == w[i] and PH[seq[j]] in VOWS]
+                vs = [j for j in range(max(0, i - 8), min(len(seq), i + 9)) if w[j] == w[i] and ISV[seq[j]]]
                 if not vs: continue
                 D.setdefault((nm, "on" if i < vs[0] else "co"), []).append((wd[w[i]] / nw[w[i]], float(dur[i])))
         s.durs = {}
@@ -336,15 +408,23 @@ class Flow(nn.Module):
 
 
 class Acoustic(nn.Module):
-    def __init__(s, d=256, w=384, layers=6, nctrl=3, dom=False, drop=0., nspk=NSPK):
-        super().__init__(); s.cfg = dict(d=d, w=w, layers=layers, nctrl=nctrl, dom=dom, drop=drop, nspk=nspk); s.ph = nn.Embedding(len(PH), d); s.spk = nn.Embedding(nspk, d); s.f0 = nn.Linear(1, d)
+    def __init__(s, d=256, w=384, layers=6, nctrl=3, dom=False, drop=0., nspk=NSPK, nph=NPH0, emb=0, shift=False):
+        super().__init__(); s.cfg = dict(d=d, w=w, layers=layers, nctrl=nctrl, dom=dom, drop=drop, nspk=nspk, nph=nph, emb=emb, shift=shift); s.ph = nn.Embedding(nph, d); s.spk = nn.Embedding(nspk, d); s.f0 = nn.Linear(1, d)
+        if emb: s.se = nn.Sequential(nn.Linear(emb, d), nn.GELU(), nn.Linear(d, d))  # a voice from its speaker embedding: any recording can be a singer
+        if shift: s.sh = nn.Linear(1, d, bias=False)  # how far the whole spectrum was moved (octaves): a bigger or smaller body
         s.tech = nn.Linear(len(TECH), d, bias=False); s.ctrl = nn.Linear(nctrl, d, bias=False); s.pos = nn.Linear(2, d)
         if dom: s.lang = nn.Embedding(len(LANGS), d); s.src = nn.Embedding(len(SRCS), d); nn.init.zeros_(s.lang.weight); nn.init.zeros_(s.src.weight)
         s.enc = nn.ModuleList([Block(d, 9, dl, 2) for dl in (1, 2, 4, 1, 2, 4)]); s.aux = nn.Linear(d, NMEL); s.flow = Flow(NMEL, d + NMEL, w, layers)
 
-    def cond(s, ph, f0, spk, tech, ctrl, pos, lang=None, src=None):
-        """spk: ids [B] or ready vectors [B,D] (a mix of singers). lang, src: ids [B] (None = English, a real singer)."""
+    def who(s, ids, emb=None, keep=None):
+        """The voice vector: the learned table entry of a known singer (unless dropped) plus what the speaker embedding says."""
+        e = s.spk(ids) if keep is None else s.spk(ids) * keep[:, None]
+        return e + s.se(emb) if s.cfg["emb"] and emb is not None else e
+
+    def cond(s, ph, f0, spk, tech, ctrl, pos, lang=None, src=None, shift=None):
+        """spk: ids [B] or ready vectors [B,D] (a mix of singers). lang, src: ids [B] (None = English, a real singer). shift [B]: octaves the spectrum is moved."""
         e = s.spk(spk) if spk.dtype == torch.long else spk
+        if s.cfg["shift"] and shift is not None: e = e + s.sh(shift[:, None])
         if s.cfg["dom"]: z = torch.zeros(len(ph), dtype=torch.long, device=ph.device); e = e + s.lang(z if lang is None else lang) + (s.src(z if src is None else src) if src is None or src.dtype == torch.long else src)
         h = s.ph(ph) + s.f0((1127 * torch.log1p(f0 / 700) / 500)[..., None]) + e[:, None] + s.tech(tech) + s.ctrl(ctrl[..., :s.cfg["nctrl"]]) + s.pos(pos)
         for b in s.enc: h = b(h)
@@ -364,8 +444,8 @@ class Acoustic(nn.Module):
 PSC = 2.  # pitch is trained as semitones away from the written note, / PSC
 class Pitcher(nn.Module):
     """The performance: how the pitch moves around the written notes, and how loudness, breath and tension move with it, drawn together so a held note lives as one gesture."""
-    def __init__(s, d=192, w=256, layers=6, dom=False, nspk=NSPK):
-        super().__init__(); s.cfg = dict(d=d, w=w, layers=layers, dom=dom, nspk=nspk); s.ph = nn.Embedding(len(PH), d); s.spk = nn.Embedding(nspk, d); s.src = nn.Embedding(len(SRCS), d) if dom else None; s.num = nn.Linear(8, d); s.tech = nn.Linear(len(TECH), d, bias=False)
+    def __init__(s, d=192, w=256, layers=6, dom=False, nspk=NSPK, nph=NPH0):
+        super().__init__(); s.cfg = dict(d=d, w=w, layers=layers, dom=dom, nspk=nspk, nph=nph); s.ph = nn.Embedding(nph, d); s.spk = nn.Embedding(nspk, d); s.src = nn.Embedding(len(SRCS), d) if dom else None; s.num = nn.Linear(8, d); s.tech = nn.Linear(len(TECH), d, bias=False)
         s.enc = nn.ModuleList([Block(d, 9, dl, 2) for dl in (1, 2, 4, 8)]); s.flow = Flow(4, d, w, layers)
 
     def cond(s, ph, num, spk, tech, src=None):

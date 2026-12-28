@@ -15,7 +15,7 @@ import neural
 from neural import ROOT, SR, VOW
 from phones import say, syllables
 
-OUT = f"{ROOT}/models/own/data/extra"; LOG = f"{ROOT}/models/own/data/teacher"
+OUT = os.environ.get("TEACH_OUT") or f"{ROOT}/models/own/data/extra"; LOG = f"{OUT}/log" if os.environ.get("TEACH_OUT") else f"{ROOT}/models/own/data/teacher"  # TEACH_OUT: write somewhere else, to try things
 VOICES = ["azure", "leona", "tiger", "canary"]
 BLOCK = 5  # clips in a row by one voice, so only one voice's models are in memory
 # colours of each bank that are worth learning, how often, and the technique the own model calls them
@@ -39,6 +39,7 @@ ENDS = dict(P="up stop deep keep hope drop step trip sleep top", B="club job rub
             S="kiss place voice face bass loose chase dance peace this", Z="eyes days rise lose please these noise skies ways cause", SH="rush fresh wish crash push flash", ZH="garage mirage beige massage",
             M="time dream home flame name calm room come same", N="sun run alone again rain down moon line one mine", NG="long song sing bring young strong wrong thing ring",
             L="feel soul all fall call real still whole smile tell", R="fire higher more star near here together forever over", open="free sky day you me go way true blue stay glow now why")
+TOP = dict(azure=76)  # the highest note the teacher is asked for (E5): azure reaches B5, but above this a listener no longer makes out the words, and words are what it is teaching
 LINKS = "the my your a this our in on to with and for all so just".split()
 NOTE = "C C# D D# E F F# G G# A A# B".split()
 
@@ -50,13 +51,13 @@ def known(w):
 
 def plan(n):
     """Everything about clip n, decided by its number alone."""
-    rng = np.random.default_rng(n * 7919 + 13); voices = plan.voices; v = voices[(n // BLOCK) % len(voices)]; lo, hi = neural.span(v) or (48, 72); lo, hi = lo + 1, hi - 1
+    rng = np.random.default_rng(n * 7919 + 13); voices = plan.voices; v = voices[(n // BLOCK) % len(voices)]; lo, hi = neural.span(v) or (48, 72); lo, hi = lo + 1, min(hi - 1, TOP.get(v, 99))
     cs = COLOURS.get(v, [(None, 1, None)]); col, _, tech = cs[rng.choice(len(cs), p=np.array([c[1] for c in cs], float) / sum(c[1] for c in cs))]; spec = f"{v}/{col}" if col else v
     u = rng.random(); bpm = float(rng.integers(100, 151) if u < .6 else rng.choice([120, 124, 126, 128, 130, 140]) if u < .9 else rng.integers(80, 100)); beat = 60 / bpm
     kind = str(rng.choice(["hook", "fast", "hold", "ends"], p=[.35, .25, .2, .2])); hooks = [h.strip() for h in HOOKS.split("|") if h.strip()]; cons = [k for k in ENDS if k != "open"]
     # the melody walks a scale inside the voice's range; the rhythm is of its kind
     root = int(rng.integers(0, 12)); minor = rng.random() < .7; sc = [(root + s) % 12 for s in ([0, 2, 3, 5, 7, 8, 10] if minor else [0, 2, 4, 5, 7, 9, 11])]; notes = [m for m in range(int(np.ceil(lo)), int(hi) + 1) if m % 12 in sc]
-    mid = int(rng.uniform(.1, .9) * (len(notes) - 1)); width = int(rng.integers(3, 7)); i = mid; nm = lambda j: NOTE[notes[j] % 12] + str(notes[j] // 12 - 1)
+    mid = int(rng.beta(1.6, 2.2) * (len(notes) - 1)); width = int(rng.integers(3, 7)); i = mid; nm = lambda j: NOTE[notes[j] % 12] + str(notes[j] // 12 - 1)
     lens = dict(hook=([.5, 1, 1.5, 2], [.35, .4, .15, .1]), fast=([.25, .5, 1], [.4, .45, .15] if beat > .48 else [.2, .6, .2]), hold=([.5, 1, 2, 3, 4], [.2, .3, .2, .15, .15]), ends=([.5, 1, 1.5, 2], [.25, .45, .15, .15]))[kind]
     toks = []; text = []; sylw = []; t = 0.; target = rng.uniform(4., 8.); again = None; np_ = 0
     while t < target and np_ < 9:
@@ -72,11 +73,12 @@ def plan(n):
         if not ph: continue
         if toks: r = float(rng.choice([.5, 1, 1, 2])); toks.append(f"_:{r:g}"); t += r * beat
         for wi, w in enumerate(ph):
-            ns = []; bs = []; k = known(w)
+            ns = []; bs = []; sy = syllables(say(w)); k = len(sy)
             for s_ in range(k):
                 i = int(np.clip(i + rng.choice([-3, -2, -1, -1, 0, 0, 1, 1, 2, 3]), max(0, mid - width), min(len(notes) - 1, mid + width)))
                 b = float(rng.choice(lens[0], p=lens[1])); b = float(rng.choice([2, 3, 4])) if wi == len(ph) - 1 and s_ == k - 1 and kind in ("hold", "hook", "ends") and rng.random() < (.6 if kind != "ends" else .3) else b
                 b = min(b, max(.5, round((9.3 - t) / beat * 2) / 2))  # a clip stays under ten seconds
+                if b * beat < .15 and len(sy[s_][0]) + len(sy[s_][2]) >= 2: b = .5  # nobody sings "hearts" in a tenth of a second
                 if b >= 1 and rng.random() < .08 and 0 < i < len(notes) - 1: j = i + int(rng.choice([-1, 1])); ns.append(f"{nm(i)}~{nm(j)}"); bs.append(f"{b / 2:g}~{b / 2:g}"); i = j  # one syllable over two notes
                 else: ns.append(nm(i)); bs.append(f"{b:g}")
                 t += b * beat

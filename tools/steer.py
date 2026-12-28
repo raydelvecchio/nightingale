@@ -196,12 +196,13 @@ def fit(path, song_path=None, bpm=None, key=None, swing=None, out=None, half=Fal
 
 # ---------------------------------------------------------------- the ear: where every vowel really starts
 # A singer is on the beat when the vowel opens on it; the consonants before it are sung early. So timing is measured at vowel starts.
-# A small network looks at 100 ms of sound around each 5 ms frame and says what kind of speech sound it is. It learned that from real singers whose every sound
-# was marked by hand (GTSinger), and is tested on a singer it never heard. Its weights are in models/steer/ (made by `steer.py learn`, never committed).
+# Two small networks look at 200 ms of sound around each 5 ms frame. One says what kind of speech sound it is, the other whether a vowel opens right there.
+# They learned that from real singers whose every sound was marked by hand (GTSinger), and are tested on songs they never heard and on a singer they never heard.
+# Their weights are in models/steer/ (made by `steer.py learn`, never committed).
 SRA, HOP, WIN, NFFT, NMEL = 22050, 110, 441, 1024, 32
 FPS = SRA / HOP
-CTX = (-10, -7, -5, -3, -2, -1, 0, 1, 2, 3, 5, 7, 10)
-VOWELS = set("IY IH EH AE AA AO UH UW AH ER EY AY OW AW OY".split())
+CTX = (-20, -14, -10, -7, -5, -3, -2, -1, 0, 1, 2, 3, 5, 7, 10, 14, 20)
+VOWELS = set("IY IH EH AE AA AO UH UW AH ER EY AY OW AW OY AX".split())
 KINDS = ("pause", "vowel", "nasal", "glide", "buzz", "hiss", "stop", "plosive")
 KIND = dict({v: 1 for v in VOWELS}, **{c: 2 for c in ("M", "N", "NG")}, **{c: 3 for c in "LRWY"}, **{c: 4 for c in ("V", "DH", "Z", "ZH")}, **{c: 5 for c in ("F", "TH", "S", "SH", "HH")},
             **{c: 6 for c in ("B", "D", "G", "JH")}, **{c: 7 for c in ("P", "T", "K", "CH")}, SP=0, AP=0)
@@ -226,40 +227,49 @@ def picture(x, sr):
 
 
 def around(M, idx=None):
-    """Each frame with the frames around it (50 ms each way), which is what tells an l from the vowel after it."""
+    """Each frame with the frames around it (100 ms each way), which is what tells a held l from the vowel after it."""
     import numpy as np
     k = max(CTX); P = np.pad(M, ((k, k), (0, 0)), mode="edge"); idx = np.arange(len(M)) if idx is None else np.asarray(idx)
     return np.concatenate([P[idx + k + c] for c in CTX], 1)
 
 
-def hear(M):
-    """For every frame, how sure the ear is that a vowel is sounding (0 to 1), and the same for each kind of sound."""
+def ear():
     import numpy as np
     global _ear
     if _ear is None:
         if not os.path.exists(EAR): raise ValueError("the ear has not been trained on this computer: run `steer.py learn` (needs the real singers in models/own/data)")
         _ear = dict(np.load(EAR))
-    W = _ear; out = []
-    for a in range(0, len(M), 20000):
-        h = (around(M, np.arange(a, min(len(M), a + 20000))) - W["mu"]) / W["sd"]; n = sum(k.startswith("w") for k in W)
-        for k in range(n): h = h @ W[f"w{k}"] + W[f"b{k}"]; h = np.maximum(h, 0) if k < n - 1 else h
-        h -= h.max(1, keepdims=True); p = np.exp(h); out.append(p / p.sum(1, keepdims=True))
-    P = np.concatenate(out); return P[:, 1], P
+    return _ear
 
 
-def onsets(pv, T, free, band=.15):
-    """Where each vowel starts. pv: how sure the ear is of a vowel, per frame. T: where the score expects each vowel (seconds, in order). free[j]: something that is not a vowel
-    comes before vowel j (if not, two vowels run together and the join cannot be timed). The sound is split into not-vowel, vowel, not-vowel ... in the one way that fits the ear best
-    with every vowel starting within `band` seconds of where it was expected. Returns the start of each vowel in seconds and how sure it is (0 to 1)."""
+def hear(M):
+    """For every frame: how sure the ear is that a vowel is sounding, and how sure it is that a vowel opens right there (both 0 to 1)."""
     import numpy as np
-    n = len(T); F = len(pv); K = 2 * n + 1; lv = np.log(np.clip(pv, 1e-4, 1)); ln = np.log(np.clip(1 - pv, 1e-4, 1)); inf = 1e18
-    lo = np.zeros(K, int); hi = np.full(K, F); skip = np.zeros(K, bool)
+    W = ear(); pv = []; pe = []
+    def net(h, pre):
+        n = sum(k.startswith(pre + "w") for k in W)
+        for k in range(n): h = h @ W[f"{pre}w{k}"] + W[f"{pre}b{k}"]; h = np.maximum(h, 0) if k < n - 1 else h
+        h = h - h.max(1, keepdims=True); p = np.exp(h); return p / p.sum(1, keepdims=True)
+    for a in range(0, len(M), 20000):
+        X = (around(M, np.arange(a, min(len(M), a + 20000))) - W["mu"]) / W["sd"]; pv.append(net(X, "k")[:, 1]); pe.append(net(X, "e")[:, 1])
+    return np.concatenate(pv), np.concatenate(pe)
+
+
+def onsets(pv, pe, T, free, band=.15, lam=None):
+    """Where each vowel starts. pv, pe: what hear() gives. T: where the score expects each vowel (seconds, in order). free[j]: something that is not a vowel comes before vowel j
+    (if not, two vowels run together and the join cannot be timed). The sound is split into not-vowel, vowel, not-vowel ... in the one way that fits the ear best, with every vowel
+    starting within `band` seconds of where it was expected. Returns the start of each vowel in seconds and how sure it is (0 to 1)."""
+    import numpy as np
+    lam = float(ear().get("lam", 1.)) if lam is None else lam
+    n = len(T); F = len(pv); K = 2 * n + 1; lv = np.log(np.clip(pv, 1e-4, 1)); ln = np.log(np.clip(1 - pv, 1e-4, 1)); le = lam * np.log(np.clip(pe, 1e-3, 1)); inf = 1e18
+    lo = np.zeros(K, int); hi = np.full(K, F); skip = np.zeros(K, bool); odd = np.arange(K) % 2 == 1
     for j in range(n): lo[2 * j + 1] = int(round((T[j] - band) * FPS)); hi[2 * j + 1] = int(round((T[j] + band) * FPS)); skip[2 * j] = j > 0 and not free[j]
-    a = max(0, lo[1] - int(.5 * FPS)); z = min(F, hi[K - 2] + int(2 * FPS)); odd = np.arange(K) % 2 == 1  # only the stretch that holds the singing
-    D = np.full(K, -inf); D[0] = ln[a]; back = np.zeros((z - a, K), np.int8)
+    a = max(0, lo[1] - int(.5 * FPS)); z = min(F, hi[K - 2] + int(2 * FPS))  # only the stretch that holds the singing
+    D = np.full(K, -inf); D[0] = ln[a]; back = np.zeros((z - a, K), np.int8); sk = np.concatenate([[False], skip[:-1]])
     if lo[1] <= a: D[1] = lv[a]
     for t in range(a + 1, z):
-        ok = (t >= lo) & (t <= hi); m1 = np.concatenate([[-inf], D[:-1]]); m2 = np.concatenate([[-inf, -inf], D[:-2]]); m1[~ok] = -inf; m2[~(ok & np.concatenate([[False], skip[:-1]]))] = -inf
+        ok = (t >= lo) & (t <= hi); m1 = np.concatenate([[-inf], D[:-1]]); m2 = np.concatenate([[-inf, -inf], D[:-2]]); m1[~ok] = -inf; m2[~(ok & sk)] = -inf
+        m1[odd] += le[t]; m2[odd] += le[t]  # a vowel is entered where the ear hears one open
         c = np.stack([D, m1, m2]); b = c.argmax(0); D = c[b, np.arange(K)] + np.where(odd, lv[t], ln[t]); back[t - a] = b
     k = K - 1 if D[K - 1] >= D[K - 2] else K - 2; start = np.full(K, -1)
     for t in range(z - 1, a, -1):
@@ -268,13 +278,13 @@ def onsets(pv, T, free, band=.15):
     start[k] = a; out = np.full(n, np.nan); sure = np.zeros(n)
     for j in range(n):
         f = start[2 * j + 1]
-        if f < 1 or not free[j] and j: continue
-        out[j] = (f - 1 + (.5 - pv[f - 1]) / (pv[f] - pv[f - 1])) / FPS if pv[f - 1] < .5 <= pv[f] else (f - .5) / FPS
-        sure[j] = min(1 - pv[max(a, f - 6):f].mean(), pv[f:f + 6].mean())
+        if f < 2 or f > F - 3 or not free[j] and j: continue
+        w = pe[f - 2:f + 3]; out[j] = ((np.arange(f - 2, f + 3) * w).sum() / w.sum() - .5) / FPS if w.sum() > .3 else (f - .5) / FPS  # the middle of the moment the ear heard it open
+        sure[j] = min(1 - pv[max(a, f - 6):f].mean(), pv[f:f + 6].mean(), 1 if w.max() > .25 else .4)
     return out, sure
 
 
-def gts(limit=None):
+def gts():
     """The real singers used to teach and test the ear: (singer, song, wav path, sounds, seconds of each)."""
     import json
     D = f"{ROOT}/models/own/data"; meta = f"{D}/dl/gts_en_meta.json"
@@ -286,48 +296,59 @@ def gts(limit=None):
     return out
 
 
-def learn(per=450, hold=None, save=True, seed=1):
+def learn(per=900, hold=None, save=True, seed=1):
     """Teach the ear from real singers, then test it on what it did not hear: songs kept aside, or a whole singer (hold=NAME)."""
-    import numpy as np, soundfile as sf, zlib, time
+    import numpy as np, soundfile as sf, zlib, time, warnings
     from sklearn.neural_network import MLPClassifier
-    rng = np.random.default_rng(seed); clips = gts(); by = {}
+    warnings.filterwarnings("ignore"); rng = np.random.default_rng(seed); clips = gts(); by = {}
     for c in clips: by.setdefault(c[0], []).append(c)
     held = lambda c: c[0] == hold if hold else zlib.crc32(c[1].encode()) % 8 == 0
-    tr = [c for s in by for c in [by[s][i] for i in rng.permutation(len(by[s]))] if not held(c)][:]; tr = [c for s in by for c in [x for x in tr if x[0] == s][:per]]
-    te = [c for s in by for c in [x for x in [by[s][i] for i in rng.permutation(len(by[s]))] if held(x)][:120 if not hold else 300]]
+    mix = {s: [by[s][i] for i in rng.permutation(len(by[s]))] for s in by}; tr = [c for s in mix for c in [x for x in mix[s] if not held(x)][:per]]; te = [c for s in mix for c in [x for x in mix[s] if held(x)][:300 if hold else 120]]
     print(f"teaching on {len(tr)} clips of {', '.join(sorted({c[0] for c in tr}))}; testing on {len(te)} clips " + (f"of {hold}, a singer it never hears" if hold else "from songs it never hears"), flush=True)
     def read(c):
-        x, sr = sf.read(c[2], dtype="float32"); M = picture(x, sr); e = np.cumsum(c[4]); t = np.arange(len(M)) / FPS; lab = np.array([KIND[p] for p in c[3]])[np.minimum(np.searchsorted(e, t, side="right"), len(e) - 1)]; return M, lab, e
-    X = []; Y = []; t0 = time.time()
+        x, sr = sf.read(c[2], dtype="float32"); M = picture(x, sr); e = np.cumsum(c[4]); t = np.arange(len(M)) / FPS; lab = np.array([KIND[p] for p in c[3]])[np.minimum(np.searchsorted(e, t, side="right"), len(e) - 1)]
+        st = np.r_[0, e[:-1]]; v = [k for k, p in enumerate(c[3]) if p in VOWELS and k and c[3][k - 1] not in VOWELS]; return M, lab, e, st[v] if v else np.zeros(0)
+    X = []; Y = []; Z = []; t0 = time.time()
     for c in tr:
-        M, lab, e = read(c)
+        M, lab, e, vs = read(c)
         if abs(e[-1] - len(M) / FPS) > .3: continue
-        near = np.zeros(len(M), bool)
-        for b in e[:-1]: near[max(0, int((b - .05) * FPS)):int((b + .05) * FPS) + 1] = True
-        i = np.flatnonzero(near | (rng.random(len(M)) < .3)); X.append(around(M, i)); Y.append(lab[i])
-    X = np.concatenate(X); Y = np.concatenate(Y)
-    if len(X) > 420000: i = rng.choice(len(X), 420000, replace=False); X = X[i]; Y = Y[i]
-    mu = X.mean(0); sd = X.std(0) + 1e-3; X = (X - mu) / sd; print(f"  {len(X)} frames read in {time.time() - t0:.0f} s; training", flush=True); t0 = time.time()
-    net = MLPClassifier((160, 80), batch_size=512, max_iter=14, early_stopping=True, validation_fraction=.05, n_iter_no_change=3, random_state=seed).fit(X, Y)
-    W = dict(mu=mu.astype("f4"), sd=sd.astype("f4"), **{f"w{k}": w.astype("f4") for k, w in enumerate(net.coefs_)}, **{f"b{k}": b.astype("f4") for k, b in enumerate(net.intercepts_)})
-    full = np.zeros((W[f"w{len(net.coefs_) - 1}"].shape[0], len(KINDS)), "f4"); fb = np.full(len(KINDS), -30, "f4"); full[:, net.classes_] = W[f"w{len(net.coefs_) - 1}"]; fb[net.classes_] = W[f"b{len(net.coefs_) - 1}"]; W[f"w{len(net.coefs_) - 1}"] = full; W[f"b{len(net.coefs_) - 1}"] = fb
-    global _ear; _ear = W; print(f"  trained in {time.time() - t0:.0f} s ({net.n_iter_} passes)", flush=True)
+        near = np.zeros(len(M), bool); opens = np.zeros(len(M), np.int8)
+        for b in e[:-1]: near[max(0, int((b - .06) * FPS)):int((b + .06) * FPS) + 1] = True
+        for b in vs: f = int(round(b * FPS + .5)); opens[max(0, f - 1):f + 1] = 1  # the two frames either side of the moment it opens
+        i = np.flatnonzero(near | (rng.random(len(M)) < .25)); X.append(around(M, i)); Y.append(lab[i]); Z.append(opens[i])
+    X = np.concatenate(X); Y = np.concatenate(Y); Z = np.concatenate(Z)
+    if len(X) > 520000: i = rng.choice(len(X), 520000, replace=False); X = X[i]; Y = Y[i]; Z = Z[i]
+    mu = X.mean(0); sd = X.std(0) + 1e-3; X -= mu; X /= sd; print(f"  {len(X)} frames read in {time.time() - t0:.0f} s ({Z.mean():.0%} of them where a vowel opens); training", flush=True); t0 = time.time()
+    W = dict(mu=mu.astype("f4"), sd=sd.astype("f4"), lam=np.float32(1))
+    for pre, y, size in (("k", Y, (256, 128)), ("e", Z, (192, 96))):
+        net = MLPClassifier(size, batch_size=512, max_iter=40, early_stopping=True, validation_fraction=.05, n_iter_no_change=4, random_state=seed).fit(X, y); L = len(net.coefs_)
+        W.update({f"{pre}w{k}": w.astype("f4") for k, w in enumerate(net.coefs_)}, **{f"{pre}b{k}": b.astype("f4") for k, b in enumerate(net.intercepts_)})
+        if pre == "k": full = np.zeros((size[-1], len(KINDS)), "f4"); fb = np.full(len(KINDS), -30, "f4"); full[:, net.classes_] = W[f"kw{L - 1}"]; fb[net.classes_] = W[f"kb{L - 1}"]; W[f"kw{L - 1}"] = full; W[f"kb{L - 1}"] = fb
+        elif net.coefs_[-1].shape[1] == 1: W[f"ew{L - 1}"] = np.concatenate([np.zeros_like(W[f"ew{L - 1}"]), W[f"ew{L - 1}"]], 1); W[f"eb{L - 1}"] = np.concatenate([[0], W[f"eb{L - 1}"]]).astype("f4")
+        print(f"  {'kinds of sound' if pre == 'k' else 'vowel openings'} trained in {time.time() - t0:.0f} s ({net.n_iter_} passes)", flush=True); t0 = time.time()
+    del X; global _ear; _ear = W
     # ---- the test: the score is given wrong on purpose (the whole clip up to 60 ms off, each vowel 30 ms more), and the ear has to find where the singer really was
-    err = []; kind = []; right = []; unsure = 0
+    data = []
     for c in te:
-        M, lab, e = read(c)
+        M, lab, e, _ = read(c)
         if abs(e[-1] - len(M) / FPS) > .3: continue
-        pv, P = hear(M); right.append((P.argmax(1) == lab).mean()); ph = c[3]; st = np.r_[0, e[:-1]]
-        v = [k for k, p in enumerate(ph) if p in VOWELS and not (k and ph[k - 1] == p)]
-        if not v: continue
-        T = np.array([st[k] for k in v]); free = [k == 0 or ph[k - 1] not in VOWELS for k in v]; got, sure = onsets(pv, np.sort(T + rng.uniform(-.06, .06) + np.clip(rng.normal(0, .03, len(T)), -.08, .08)), free)
-        for k, t, g, s, fr in zip(v, T, got, sure, free):
-            if not fr: continue
-            if not np.isfinite(g) or s < .5: unsure += 1; continue
-            err.append((g - t) * 1000); kind.append(KINDS[KIND[ph[k - 1]]] if k else "pause")
-    err = np.array(err); kind = np.array(kind); print(f"  frames named right: {np.mean(right):.0%}; vowel or not: tested on {len(err)} vowel starts ({unsure} more it was not sure of and left out)")
+        pv, pe = hear(M); ph = c[3]; st = np.r_[0, e[:-1]]; v = [k for k, p in enumerate(ph) if p in VOWELS and not (k and ph[k - 1] == p)]
+        if v: data.append((pv, pe, np.array([st[k] for k in v]), [k == 0 or ph[k - 1] not in VOWELS for k in v], [KINDS[KIND[ph[k - 1]]] if k else "pause" for k in v], rng.uniform(-.06, .06) + np.clip(rng.normal(0, .03, len(v)), -.08, .08)))
+    def test(lam):
+        err = []; kind = []; unsure = 0
+        for pv, pe, T, free, kd, wrong in data:
+            got, sure = onsets(pv, pe, np.sort(T + wrong), free, lam=lam)
+            for t, g, s, fr, k in zip(T, got, sure, free, kd):
+                if not fr: continue
+                if not np.isfinite(g) or s < .5: unsure += 1; continue
+                err.append((g - t) * 1000); kind.append(k)
+        return np.array(err), np.array(kind), unsure
     rep = lambda e: f"{np.mean(e):+.1f} ms on average, half within {np.median(np.abs(e)):.1f} ms, 90% within {np.percentile(np.abs(e), 90):.0f} ms, mean miss {np.mean(np.abs(e)):.1f} ms"
-    print(f"  against the hand-marked start: {rep(err)}")
+    best = None
+    for lam in (0, .5, 1, 2, 4):
+        err, kind, unsure = test(lam); print(f"  weight {lam} on openings: {rep(err)} ({len(err)} vowel starts, {unsure} unsure)")
+        if best is None or np.mean(np.abs(err)) < best[0]: best = (np.mean(np.abs(err)), lam)
+    W["lam"] = np.float32(best[1]); err, kind, unsure = test(best[1]); print(f"  kept weight {best[1]}. Against the hand-marked start: {rep(err)}")
     for k in KINDS:
         if (kind == k).sum() > 20: print(f"    after a {k:<8}{rep(err[kind == k])}  ({(kind == k).sum()})")
     if save: os.makedirs(os.path.dirname(EAR), exist_ok=True); np.savez(EAR, **W); print(f"  kept in {rel(EAR)}")
