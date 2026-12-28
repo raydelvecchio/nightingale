@@ -8,7 +8,7 @@ process.chdir(ROOT);
 if (existsSync(`${homedir()}/.cache/huggingface/hub/models--Systran--faster-whisper-small`)) process.env.HF_HUB_OFFLINE = "1"; // the listening model is already here: never wait on the network for it
 const [cmd = "help", ...a] = process.argv.slice(2);
 const fail = (m: string): never => { console.error(m); process.exit(1); };
-const run = (c: string[]) => { const p = Bun.spawnSync(c, { stdout: "pipe", stderr: "pipe" }); return { ok: p.exitCode === 0, out: p.stdout.toString().trim(), err: p.stderr.toString().trim() }; };
+const run = (c: string[], env?: Record<string, string>) => { const p = Bun.spawnSync(c, { stdout: "pipe", stderr: "pipe", ...(env ? { env: { ...process.env, ...env } } : {}) }); return { ok: p.exitCode === 0, out: p.stdout.toString().trim(), err: p.stderr.toString().trim() }; };
 const read = (p: string) => readFileSync(p, "utf8");
 const names = () => readdirSync("songs").filter(f => f.endsWith(".song")).map(f => f.slice(0, -5));
 const clean = (s: string) => /^[a-z0-9][a-z0-9_-]{0,60}$/i.test(s) ? s : fail(`bad name '${s}': use letters, numbers and dashes`);
@@ -40,18 +40,43 @@ function engine() {
   const c = run(["cc", "-O3", "-ffast-math", "-pthread", "engine/tt.c", "-o", "bin/tt", "-lm"]); if (!c.ok) fail(c.err);
 }
 const SUNG = "4"; // the same number as SUNGV in tools/steer.py: raise both when a sung line would come out sounding different
-let waiting = false, held: string[] = [], slower: string[] = [], took = { sung: "0.0", render: "0.0" }; const sec = (t: number) => ((Date.now() - t) / 1000).toFixed(1);
+let waiting = false, held: string[] = [], slower: string[] = [], took = { sung: "0.0", render: "0.0", who: "" }; const sec = (t: number) => ((Date.now() - t) / 1000).toFixed(1);
+// The singer that stays loaded (`tools/neural.py serve`, which is bin/sing when that is built): a changed line then pays no start-up and no loading of the voice. Nothing else starts it, so the
+// studio does: the first render that has a line to sing, and `open` on a song with a sung line. One small shell does the work in the background and this command never waits for it: it takes a
+// lock that only one can hold (shlock: .cache/singer.starting, with its own number), starts the singer unless one answers, waits until it answers, and has it sing one word in the line's voice so
+// the voice and the sound stage are loaded; then it lets the lock go. The singer ends by itself after 30 minutes without a job.
+// Returns "up" (a singer is loaded: the line is sung there), "starting" (one is loading, from here or from another command: this line is sung by one call and waits for nothing) or
+// "none" (not started: less than 35% of memory is free).
+const STARTER = `mark=.cache/singer.starting; shlock -f "$mark" -p $$ || exit 0; trap 'rm -f "$mark"' EXIT
+answers() { port=$(head -1 .cache/singer 2>/dev/null); [ -n "$port" ] && nc -z -w 1 127.0.0.1 "$port" 2>/dev/null; }
+if ! answers; then nohup nice -n 10 .venv/bin/python tools/neural.py serve 30 >> .cache/singer.log 2>&1 &
+  i=0; while [ $i -lt 150 ] && ! answers; do sleep 0.1; i=$((i+1)); done; fi
+answers && nice -n 10 .venv/bin/python tools/neural.py write .cache/warm/warm.txt --again >> .cache/singer.log 2>&1`;
+function singer(voice: string): "up" | "starting" | "none" {
+  const mark = ".cache/singer.starting", alive = (pid: string) => { try { process.kill(parseInt(pid), 0); return true; } catch { return false; } };
+  if (existsSync(mark) && alive(read(mark).trim())) return "starting";
+  const port = existsSync(".cache/singer") ? read(".cache/singer").split("\n")[0].trim() : "";
+  if (/^\d+$/.test(port) && run(["nc", "-z", "-w", "1", "127.0.0.1", port]).ok) return "up";
+  if (parseInt(run(["memory_pressure"]).out.match(/(\d+)%\s*$/)?.[1] ?? "100") < 35) return "none";
+  mkdirSync(".cache/warm", { recursive: true }); writeFileSync(".cache/warm/warm.txt", `bpm 120\nkey A minor\n# neural w = ${voice}\nsound warm\ntake body=w seed=1\n@0 oh:C4:1\n`);
+  Bun.spawn(["sh", "-c", STARTER], { cwd: ROOT, stdio: ["ignore", "ignore", "ignore"], detached: true } as any).unref(); return "starting";
+}
 // Sung lines (`sing NAME voice=V | @BEAT word:NOTE:BEATS ...`). Beside each sung file is the text it was made from, with the song's tempo, swing and groove.
 // A render with no sung line, or with none changed, starts nothing here; otherwise tools/steer.py sings the changed ones in one call. draft: a line waiting to be re-recorded as a real singer plays as sung first.
 function sung(song: string, src: string, draft = false) {
   const t = read(src).split("\n").map(l => l.replace(/(^|\s)#.*/, "").trim().replace(/\s+/g, " ")), last = (k: string) => t.findLast(l => l.startsWith(k + " ")) ?? "", vox = `build/${song}/vox`, under = t.filter(l => /^(key|pattern|section) /.test(l)); waiting = false; held = []; slower = []; // under: what a line's notes are read against (the key check runs again when it changes; nothing is sung again)
   if (!t.filter(l => l.startsWith("sing ") || l.startsWith("chant ")).some(l => { const p = `${vox}/${l.split(" ")[1]}`; return !existsSync(`${p}.wav`) || !existsSync(`${p}.txt`) || read(`${p}.txt`) !== [SUNG, l, last("bpm"), last("swing"), last("groove"), ...under].join("\n"); })) return;
-  const v = run([".venv/bin/python", "tools/steer.py", "lines", src, vox, ...(draft ? ["--draft"] : [])]); if (!v.ok) fail(v.err || v.out); if (v.out) console.log(v.out); waiting = /^draft /m.test(v.out); held = [...v.out.matchAll(/^held\s+(\w+)/gm)].map(m => m[1]); slower = [...v.out.matchAll(/^slower\s+(\w+)/gm)].map(m => m[1]);
+  const tosing = t.filter(l => l.startsWith("sing ")).filter(l => { const p = `${vox}/${l.split(" ")[1]}`; return !existsSync(`${p}.wav`) || !existsSync(`${p}.txt`) || read(`${p}.txt`).split("\n").slice(0, 5).join("\n") !== [SUNG, l, last("bpm"), last("swing"), last("groove")].join("\n"); }); // the lines whose own text, or the song's tempo, swing or groove, changed: only these are sung
+  const how = tosing.length ? singer(tosing[0].match(/ voice=(\S+)/)?.[1] ?? "azure") : "";
+  const v = run([".venv/bin/python", "tools/steer.py", "lines", src, vox, ...(draft ? ["--draft"] : [])], how === "starting" ? { NEURAL_LOADED: "0" } : undefined); if (!v.ok) fail(v.err || v.out); if (v.out) console.log(v.out);
+  const by = [...v.out.matchAll(/^sung\s+\w+: .*?; (\d+) of \d+ phrases sung by ([^,]+),/gm)].filter(m => m[1] !== "0").map(m => m[2]);
+  took.who = !by.length ? "" : by.some(w => w.includes("loaded")) ? "the loaded singer" : "one call" + (how === "starting" ? ", while a singer loads in the background for the next line" : how === "none" ? ", no singer loaded: less than 35% of memory is free" : "");
+  if (how === "starting" && by.length) console.log("singer  sung by one call; a singer that stays loaded is starting in the background for the next line (it ends after 30 minutes without a job)"); waiting = /^draft /m.test(v.out); held = [...v.out.matchAll(/^held\s+(\w+)/gm)].map(m => m[1]); slower = [...v.out.matchAll(/^slower\s+(\w+)/gm)].map(m => m[1]);
 }
 function build(song: string, src: string, out: string, extra: string[] = [], draft = false) {
   engine(); for (const d of ["stems", "live"]) mkdirSync(`${out}/${d}`, { recursive: true }); mkdirSync(`build/${song}/vox`, { recursive: true });
   if (/^voice\s/m.test(read(src))) { const v = run([".venv/bin/python", "tools/voice.py", "vox", src, `build/${song}/vox`]); if (!v.ok) fail(v.err); }
-  let t0 = Date.now(); sung(song, src, draft); took.sung = sec(t0); t0 = Date.now();
+  let t0 = Date.now(); took.who = ""; sung(song, src, draft); took.sung = sec(t0); t0 = Date.now();
   const r = run(["bin/tt", src, out, `build/${song}/vox`, "--live", ...extra]); if (!r.ok) fail(r.err); took.render = sec(t0); return r.out;
 }
 const LIB = resolve(homedir(), "Music/Nightingale");
@@ -69,7 +94,9 @@ async function render(song: string, note: string, draft = false) {
   writeFileSync(`build/${song}/version`, String(n)); console.log(`v${n}  ${line}\n${aiff(`build/${song}/mix.wav`, master(song), song)}`); await send({ do: "load", song, version: n });
 }
 const C: Record<string, (...x: any[]) => any> = {
-  async open() { if (!names().length) { copyFileSync("starters/house.song", "songs/first.song"); } const s = current(); if (!existsSync(`build/${s}/info.json`)) await render(s, "first render"); await up(); run(["open", URL_]); console.log(`studio open at ${URL_}`); },
+  async open() { if (!names().length) { copyFileSync("starters/house.song", "songs/first.song"); } const s = current(); if (!existsSync(`build/${s}/info.json`)) await render(s, "first render");
+    const v1 = read(`songs/${s}.song`).match(/^sing\s+\w+\s[^|#]*?voice=(\S+)/m)?.[1]; if (v1) singer(v1); // a song with a sung line: the singer loads now, so the first change to a line is already fast
+    await up(); run(["open", URL_]); console.log(`studio open at ${URL_}`); },
   stop_server() { run(["pkill", "-f", "bun server.ts"]); },
   songs() { for (const s of names()) console.log(s === current() ? "*" : " ", s, `${field(s, "bpm", "?")} BPM, ${field(s, "key", "?")}, ${versions(s).length} versions`); },
   async new() { const g = a[0], s = clean(a[1] ?? ""); if (!existsSync(`starters/${g}.song`)) fail(`starters: ${readdirSync("starters").map(f => f.slice(0, -5)).join(", ")}`); if (names().includes(s)) fail(`'${s}' already exists`); copyFileSync(`starters/${g}.song`, `songs/${s}.song`); await render(s, `new ${g} track`); },
@@ -151,7 +178,7 @@ const C: Record<string, (...x: any[]) => any> = {
       const w2 = run([".venv/bin/python", "tools/steer.py", "line", `songs/${s}.song`, ...a.filter((x, j) => !drop.includes(x) && !dropv.includes(x) && !dropv.includes(a[j - 1])), "--name", name, "--slower"]);
       if (!w2.ok) { console.log(`! ${name}: ${w2.err.replace(/^! /, "")}`); break; } console.log(w2.out); await render(s, note, true);
     }
-    await hear(); console.log(`${held.length || quiet ? "ready" : "heard"} after ${sec(t0)} s (${a.includes("--spoken") ? "the voice" : "singing"} ${took.sung} s, render ${took.render} s)`);
+    await hear(); console.log(`${held.length || quiet ? "ready" : "heard"} after ${sec(t0)} s (${a.includes("--spoken") ? "the voice" : "singing"} ${took.sung} s${took.who ? " by " + took.who : ""}, render ${took.render} s)`);
     if (waiting) { const t1 = Date.now(); await render(s, note); await hear(); console.log(`re-recorded and heard after ${sec(t1)} s more (re-recording ${took.sung} s, render ${took.render} s)`); }
   },
   async audition() { // (open the page) | add GROUP FILE... [--line "text"] | line GROUP "Title" [NAME] [--line "text"] | about GROUP "Title" "what it is" [PLACE] | ratings | drop GROUP[/NAME] | shelve [GROUP[/NAME]...] | unshelve GROUP[/NAME]...

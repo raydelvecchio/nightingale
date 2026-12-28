@@ -207,7 +207,7 @@ def gate(argv, listen=False):
     if (N is None or (o.get("words") and wkey and W is None)) and not listen: return None
     sung = sc is not None and sc["text"].startswith("sing ") and o["kind"] == "sung"; skey = hashlib.sha1(open(song, "rb").read()).hexdigest()[:16] + " " + o["line"] if sung else None; C = K["clash"].get(skey) if skey else None; ask = None
     if sung and C is None: ask = subprocess.Popen([sys.executable, f"{ROOT}/tools/steer.py", "check", song, "--line", o["line"]], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, cwd=ROOT)  # the notes against the track, while this listens
-    if N is None: N = numbers_of(wav, sc); K["audio"] = {akey: N}
+    if N is None: N = numbers_of(wav, sc); K["audio"] = dict(list(K["audio"].items())[-3:], **{akey: N})  # the last few readings of this sound stay: `prove` keeps its own beside the gate's
     if o.get("words") and wkey and W is None: t1 = time.time(); W = dict(zip(("share", "heard"), heard_words(wav, sc["words"]))); W["seconds"] = round(time.time() - t1, 1); W["new"] = True; K["words"] = {wkey: dict(W, new=False)}
     N = dict(N, **reach(sc)); notes = []
     if W: N["words"] = W["share"]
