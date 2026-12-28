@@ -31,7 +31,7 @@ Sounds, drums and the bass engines for wubs and growls (details in the skill's s
     ./nightingale hear SET | SET/SOUND | RECORDING ...     play sounds or recordings as pads
     ./nightingale sound list | fetch | make | vary | keep | info | all | add | chop | resample | pack
 
-Voices (details in vocals.md and voice-lab.md). Recordings of real people, or the built voice once it passes `vocal check`:
+Voices (details in vocals.md). Recordings of real people, or sung takes from an engine the person rated 4 or more. The built voice behind `vocal` is ended (rated 1 to 2); its commands remain for the score format:
 
     ./nightingale sing SCORE                               write voice files word by word, from real singers, as a playable sound set
     ./nightingale sing who [SINGER] | sing fetch           what each singer sang: note and length of every word

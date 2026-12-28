@@ -11,7 +11,7 @@ Nightingale is a toolkit you operate to produce electronic music with a person l
 
 ## Strict rules
 
-1. **NO VOICE MAY SOUND LIKE AI.** A voice is a recording of a real person, or one the studio built and that passed the checks: `./nightingale vocal check FILE` must print no `!` line, and the person has the last word. Their ears outrank every score: line takes up with `./nightingale audition add`, let them rate, and read what they said with `./nightingale audition ratings`. If nothing passes, the track has no voice.
+1. **NO VOICE MAY SOUND LIKE AI.** A voice is a recording of a real person, or a sung take from an engine the person has rated 4 or more on the auditions page. Their ears outrank every score: line takes up with `./nightingale audition add`, let them rate, and read what they said with `./nightingale audition ratings`. The hand-built voice (`./nightingale vocal`) was rated 1 to 2 and is ended: do not use it or work on it. Where each engine stands is in [the voice research report](research/voice/README.md). If nothing passes, the track has no voice.
 2. **Nothing may sound small, thin or fizzy.** Set `tone=` on the master and `level=` on every track, and fix every line that starts with `!` before the person hears it.
 
 ## Which file for which job
@@ -41,9 +41,11 @@ Nightingale is a toolkit you operate to produce electronic music with a person l
 | `tools/sounds.py` | free recorded sounds and instruments, chopping, adding files |
 | `tools/voice.py`, `tools/people.py` | recordings: words, timing, cutting; finding real speakers |
 | `tools/sing.py`, `scores/` | voice files written word by word from real singers |
-| `tools/vocal.py`, `tools/throat.py`, `tools/phones.py` | the built voice: a score of words and notes sung by a modelled larynx and mouth |
+| `tools/vocal.py`, `tools/phones.py` | the score format for sung words and notes, and the phoneme tables, read by every singing engine |
+| `tools/throat.py` | the hand-built voice. Ended: rated 1 to 2 of 5 |
 | `tools/ear.py` | scores any vocal against ranges measured on real singers, and names what is wrong |
-| `tools/mimic.py` | the voice lab: study a real vocal, re-sing it, score how close it is, fit a body to it |
+| `tools/mimic.py` | the voice lab for the hand-built voice. Ended with it |
+| `research/voice/` | singing-voice research: the report, running notes per approach, and what each experimental tool (`tools/neural.py`, `tools/own.py`, `tools/steer.py`, `tools/judge.py` and others) is for |
 | `tools/booth.py` | the vocal booth: de-ess, level, tone, doubles, reverb, delay, ad-lib effects |
 | `tools/listen.py` | measures a mix, checks it, compares it with a reference |
 | `tools/pack.py` | export to Ableton, FL Studio and others |
