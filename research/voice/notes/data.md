@@ -1,30 +1,33 @@
 # House vocals for the own model (`tools/corpus.py`, `tools/align.py`)
 
-Status file of the data agent. A fresh agent can continue from this file alone. Last update: 2026-12-28 00:50.
+Status file of the data agent. A fresh agent can continue from this file alone. Last update: 2026-12-28 01:00.
 
 ## Forecast (read this first)
 
-First numbers from the full run (4 library tracks, 5.8 minutes of singing taken; the run prints a fresh forecast any time with `python3 tools/corpus.py status`):
+`python3 tools/corpus.py status` prints this forecast fresh at any time, from the pace of the last 40 tracks. At 00:58, after 8 library tracks (8.3 minutes of singing taken), with the graphics chip given to this job at 00:54:
 
 | | now | what it rests on |
 | --- | --- | --- |
-| Share of a track that is singing | 37% | first look at 16 tracks picked at random (0.39 h of 1.05 h) |
-| Kept as clips, of the singing taken | 81% | 200 s of 247 s; the rest: between phrases, no words, too much band |
-| Of that, voice-only and dry (tier `dry`) | 0% so far | every clip so far carries a delay or reverb, or has band audible under it; see "What dry means on real records" |
-| Computing per minute of singing | 2.4 minutes | separation 1.5 (graphics chip, shared with training), listening and labelling 0.6, reading the track and its beat grid 0.3 |
-| Kept singing per hour of computing | 20 minutes | all `wet` so far |
+| Tracks with singing | 20 of 22 looked at | the cheap first look (a pitch tracker on the full mix) |
+| Share of a track that is singing | 35% | 22 tracks |
+| Kept as clips, of the singing taken | 73% | the rest: between phrases, no words heard, too much band |
+| Of that, voice-only and dry (tier `dry`) | 0% so far | every clip so far has a delay or reverb on the voice, or band audible under it; see "What dry means on real records" |
+| Computing per track on the first pass | 73 s falling toward 45 s | first tracks shared the chip with training; the latest took 42 s |
+| Computing per second of singing | 1.7 s (two thirds of it separation) | falls as the chip is free |
+| First look | 16 s per track, in a job of its own on the processor | so it does not hold up the main job |
 
-- **Their library (580 tracks, 43.4 hours)**: about 16 hours of singing -> **about 13 hours of clips**, expected nearly all tier `wet` (pitch, timing, phrasing); the `dry` share is not known yet and looks small (under 1 hour). Computing: about 42 hours. **First pass (every track visited once, its clearest 30 to 45 s of singing: all singers in) done around Mon 28 Dec 21:00; everything done around Tue 29 Dec 19:00**, if the job runs without a break.
-- **Web queue as it stands (1197 files)**: 1042 files stated to be voice only (2.1 hours: no separation, about 1.2 hours of computing), 125 full tracks (8.6 hours of music, about 3 hours of singing, about 9 hours of computing), 14 stem pairs (0.9 hours, half an hour). **About 11 hours more: done around Wed 30 Dec 06:00** if run after the library. The acapellas alone could be in within 90 minutes of being started; 250 of them are Spanish and wait for a way to place Spanish sounds (see "Who sings").
-- **What would bring the date forward**, largest first: (1) the graphics chip to itself: the separator ran 1.0 times real time when measured and 0.6 to 0.7 in the run beside the training job; (2) one pass of the separator instead of two halves the largest cost (about 10 hours saved): it measures the same on the truth test but leaves the joins between its 8 s windows unblended, and my cross-faded version measured 0.4 to 3 dB worse, not yet understood: open; (3) this job runs at the lowest priority beside four other heavy jobs on the processor.
-- The forecast is from 4 tracks: treat the hours as good to within a third. It tightens with every batch.
+- **First pass of their library** (580 tracks; the clearest 30 s or so of singing from every track, so every singer is in): **done around Mon 28 Dec 11:30** at the pace so far; around 08:30 if the latest pace (42 s a track) holds. The line "first pass of the library finished" is written to `research/voice/LOG.md` when it is.
+- **Their whole library** (about 14 hours of singing in 43.4 hours of music): **about 10 hours of clips, done around Tue 29 Dec 00:00**, expected nearly all tier `wet` (pitch, timing, phrasing); the `dry` share is 0 so far and will be small.
+- **Web queue as it stands** (849 files for this job: 6.1 hours stated to be voice only, 12.7 hours of full tracks; 481 GTSinger clips are left to the own model, which reads their hand-made labels): first visit right after the library's first pass (about 2 hours for the voice-only files, 3 hours for the clearest stretch of each track), the rest after the library: **about 12 hours in all, done around Tue 29 Dec 12:00**.
+- **What would bring the dates forward**: (1) the MLX separator the coordinator is timing (claimed 2.2 to 2.5 times faster): separation is two thirds of the cost, so that alone would cut the whole library to about 13 hours; (2) speech-to-text on the graphics chip between separations; (3) one pass of the separator instead of two (same truth numbers, but joins every 8 s are unblended: open).
+- These hours are good to within a third; they tighten with every batch.
 
 ## Where it stands
 
 - **Gate lifted** (00:19, recorded with `corpus.py confirm`): the listener heard a plain separator stem from their library ("pretty good not bad") and asked for all the house material to be brought in before more listening. The checks below decide each clip's tier; nothing waits on their ears.
-- **Running now**: `corpus.py run` on the library since 00:41 (log `data-record/corpus.out`, record `data-record/library.jsonl`, clips staged in `TEMPORARY/corpus/library/KEY/`); and the aligner's training on the processor (`TEMPORARY/corpus/align-train.log`, 82 minutes). Until the aligner is tested and adopted (`align.py test`, `align.py adopt`) clips are staged with `labels: pending` and none is in the own model's folder; the first hand-over after that labels and exports everything staged.
-- **Start**: `CORPUS_DEVICE=mps nohup python3 tools/corpus.py run > data-record/corpus.out 2>&1 &`  **Stop** (after the track in hand; safe to start again, nothing is done twice): `touch data-record/STOP-corpus`.
-- **Order of work** (diversity first): a dozen tracks get their first look, then the clearest stretch of singing of each is taken, six tracks to a batch, low voices (most likely men) first; when every track has been visited, the rest of each track; then the web queue. Each batch ends with one line in `research/voice/LOG.md`.
+- **Running now**: `corpus.py run` on the graphics chip since 00:56 (log `data-record/corpus.out`, record `data-record/library.jsonl`, clips staged in `TEMPORARY/corpus/library/KEY/`); `corpus.py run --rank`, the cheap first look, beside it on the processor (log `data-record/corpus-rank.out`); and the aligner's training on the processor, not on the chip (`TEMPORARY/corpus/align-train.log`, done about 02:05). Until the aligner is tested and adopted (`align.py test`, `align.py adopt`) clips are staged with `labels: pending` and none is in the own model's folder; the first hand-over after that labels and exports everything staged. Training of the own model is paused until the first pass is done.
+- **Start**: `CORPUS_DEVICE=mps nohup python3 tools/corpus.py run >> data-record/corpus.out 2>&1 &` and `nohup python3 tools/corpus.py run --rank >> data-record/corpus-rank.out 2>&1 &`.  **Stop both** (after the track in hand; safe to start again, nothing is done twice): `touch data-record/STOP-corpus`.
+- **Order of work** (diversity first): the clearest stretch of singing (about 30 s) of every library track, twelve tracks to a batch, low voices (most likely men) first; then the first visit of the web queue (voice-only files whole, the clearest stretch of each full track; men, Spanish and UK-tagged first); then the rest of each library track; then the rest of the web tracks. Each batch ends with one line in `research/voice/LOG.md`.
 - **Chain in use**: `kimbl` (Mel-Band RoFormer, Kim ft2 bleedless) on the graphics chip. It measures the same as `bs1296` (the one the listener heard) on the truth test and runs three times as fast there (1.0 against 0.36 times real time; `bs1296` gains nothing from the chip). Each clip records the chain that made it; `CORPUS_CHAIN=bs1296` switches back.
 - **Echo removal by a model**: `bs1296+dereverb` was heard and rejected by the listener ("took away voice ... thinner, and it's choppy"). The rule: an echo pass must return a dry voice within 1 dB and with the same share of sung pitch (`corpus.py truth echo NAME`), or it is not used. Not yet run for the other models; until then echo is handled by selection only (below).
 - **Next, in order**: (1) aligner: test, adopt, restart the run so clips flow to the own model; (2) `samples` -> six "acapella check" files in `~/Downloads` (for the retest, no longer a gate); (3) `truth echo dereverb deecho` -> yes or no on echo models; (4) `truth rules` -> how well the repeat, fade and filter rules work, minutes each re-tiers; (5) a way to place Spanish sounds; (6) the one-pass separator question.

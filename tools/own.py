@@ -1,5 +1,5 @@
 """The studio's own singer: a singing model trained on this computer from recordings of real singers. It reads the same scores as vocal.py.
-own.py write scores/NAME.txt [--voice V] [--set key=value,...] [--stage bank|net] [--out SET] | try "words" [VOICE] [NOTE] | voices | train [acoustic|pitch|all] [--steps N] [--only house] [--as NAME] [--from NAME] [--grow] [--batch B] [--lr R] | check SET | verify [VOICE] [NOTE] | data | prep [--workers N] [--budget SECONDS] [--invent] | sweep SCORE [SETTINGS...] | demo KEY LOW HIGH [VOICE] | people WAV | record | forget | setup
+own.py write scores/NAME.txt [--voice V] [--set key=value,...] [--stage bank|net] [--out SET] | try "words" [VOICE] [NOTE] | voices | train [acoustic|pitch|all] [--steps N] [--only house] [--as NAME] [--from NAME] [--grow] [--batch B] [--lr R] | check SET | verify [VOICE] [NOTE] | data | prep [--workers N] [--budget SECONDS] [--invent] | sweep SCORE [SETTINGS...] | demo KEY LOW HIGH [VOICE] | people WAV | round3 | cast [--seeds N] | use [acoustic=NAME pitch=NAME | newest | device=cpu|gpu] | record | forget | setup
 
 What it is
   Nothing here is a hand-set formant. Three learned parts, all in models/own (never committed):
@@ -29,6 +29,8 @@ Voices
     depth    0..1    how much of the sound the flow decoder re-imagines from the smooth first guess (0 = smooth and plain, 1 = everything; default .3)
     temp     0..1    how large the chance is that the flow decoder starts from (1 = as trained; lower = steadier loudness inside held notes, the decoder's detail and the word endings kept; default .6, where the flutter equals a real alto's)
     accent   american | southern | london | caribbean | westafrican | spanish | native, with an optional amount (london:0.7): how the words are pronounced (version 3, once that accent has been heard)
+  Any singer the model learned is a voice by its own id (--voice ES-Soprano-1); `own.py cast` sings the same lines in a list of clearly different real singers.
+  A render sings with the checkpoints named in models/own/ckpt/use.json when it holds any (`own.py use`), else with the newest; OWN_ACOUSTIC / OWN_PITCH name one outright.
   In a score, `take body=NAME` picks the voice (ana, leo, nox, wisp, belt exist, so every vocal.py score sings unchanged), and a take may override
   breath= tension= energy= vibrato= tech= (any voice key) for that take alone. A word ending in ! is sung with more effort, ? with less,
   and one word can set its own: hold:A4:2:energy=2,vibrato=0,breath=1,clarity=1,tech=falsetto (added to the voice's settings; vibrato multiplies).

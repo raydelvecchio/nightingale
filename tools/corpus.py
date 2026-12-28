@@ -23,7 +23,7 @@ H = f"{ROOT}/TEMPORARY/corpus"      # working audio: truth mixes, stems, clips. 
 REC = f"{ROOT}/data-record"         # one line per source file: what it was and what was taken from it. Kept, never committed
 THREADS = os.environ.get("CORPUS_THREADS", "3")
 for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS", "NUMEXPR_NUM_THREADS"): os.environ[k] = THREADS
-if os.path.exists(PY) and os.path.realpath(sys.prefix) != os.path.realpath(f"{C}/.venv") and not (len(sys.argv) > 1 and sys.argv[1] == "setup"):
+if os.path.exists(PY) and os.path.realpath(sys.prefix) != os.path.realpath(f"{C}/.venv") and not (len(sys.argv) > 1 and sys.argv[1] in ("setup", "mlxworker")):
     os.execv(PY, [PY, os.path.abspath(__file__), *sys.argv[1:]])
 os.environ.update(TORCH_HOME=f"{C}/torch", TOKENIZERS_PARALLELISM="false", PYTORCH_ENABLE_MPS_FALLBACK="1")
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
@@ -140,10 +140,65 @@ def _load(name):
     _sep[name] = m; return m
 
 
+ENGINE = os.environ.get("CORPUS_ENGINE", "torch")   # which program runs the RoFormer models: "torch" (audio-separator, in this tool's own Python) or "mlx"
+MLXPY = f"{ROOT}/models/mlx/.venv/bin/python"       # (mlx-audio-separator: the same model files through Apple's MLX, in a helper process with its own Python)
+
+
+def release():
+    """Let go of every separation model: the ones in this process and the MLX helper."""
+    import gc
+    for k in [k for k in _sep if k.startswith("mlx:")]:
+        try: _sep[k].stdin.close(); _sep[k].wait(timeout=20)
+        except Exception: _sep[k].kill()
+    for k in [k for k in _sep if not k.startswith("keys:")]: del _sep[k]
+    gc.collect()
+
+
+def _mlx(x, name):
+    """One model through MLX. The helper keeps the model loaded and is handed one stretch of audio at a time as a file; it answers with the voice's file."""
+    kind, fn, stem = SEPS[name]; w = _sep.get("mlx:" + name); os.makedirs(f"{H}/tmp", exist_ok=True)
+    if w is None or w.poll() is not None:
+        for k in [k for k in _sep if not k.startswith("keys:")]: release(); break
+        if not os.path.exists(MLXPY): raise SystemExit("! the MLX environment is not there (models/mlx/.venv); run without CORPUS_ENGINE=mlx")
+        w = subprocess.Popen([MLXPY, os.path.abspath(__file__), "mlxworker", fn, stem], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(f"{H}/tmp/mlx-worker.log", "a"), text=True); _sep["mlx:" + name] = w
+    fi = f"{H}/tmp/mlx-{os.getpid()}-in.wav"; sf.write(fi, x, SR, subtype="FLOAT"); w.stdin.write(json.dumps(dict(file=fi)) + "\n"); w.stdin.flush()
+    while True:
+        l = w.stdout.readline()
+        if not l: raise RuntimeError("the MLX helper stopped (see TEMPORARY/corpus/tmp/mlx-worker.log)")
+        if l.startswith("@@"): r = json.loads(l[2:]); break
+    if r.get("error"): raise RuntimeError(f"MLX separator: {r['error']}")
+    v, _ = sf.read(r["out"], dtype="float32", always_2d=True)
+    for f in (fi, r["out"]):
+        try: os.remove(f)
+        except OSError: pass
+    return np.repeat(v, 2, 1) if v.shape[1] == 1 else v
+
+
+def mlx_worker(fn, stem):
+    """The helper's side (runs under models/mlx/.venv): load the model once, then answer one line per stretch."""
+    import logging
+    from mlx_audio_separator import Separator
+    out = f"{H}/tmp/mlx-out-{os.getpid()}"; os.makedirs(out, exist_ok=True)
+    m = Separator(log_level=logging.ERROR, model_file_dir=f"{C}/sep", output_dir=out, output_format="WAV", normalization_threshold=1.0, sample_rate=SR, output_single_stem=stem.capitalize(),
+                  mdxc_params=dict(segment_size=256, override_model_segment_size=False, batch_size=int(os.environ.get("CORPUS_BATCH", "1")), overlap=int(os.environ.get("CORPUS_OVERLAP", "2")), pitch_shift=0))
+    m.load_model(fn)
+    for l in sys.stdin:
+        try:
+            q = json.loads(l); f = m.separate(q["file"]); f = [x for x in f if stem in os.path.basename(x).lower()] or f
+            if not f: raise ValueError("; ".join(str(e) for _, e in getattr(m, "failed_files", [])) or "nothing came back")
+            r = dict(out=f[0] if os.path.isabs(f[0]) else os.path.join(out, f[0]))
+        except Exception as e: r = dict(error=f"{type(e).__name__}: {e}")
+        sys.stdout.write("@@" + json.dumps(r) + "\n"); sys.stdout.flush()
+
+
 def separate(x, name):
     """The voice stem of stereo audio x (n, 2) by one model. Same length and scale as x, so x - stem is everything else."""
+    kind, fn, stem = SEPS[name]; x = np.asarray(x, "f4"); pk = float(np.abs(x).max()) + 1e-9; g = min(1., .9 / pk)
+    if ENGINE == "mlx" and kind == "uvr":
+        v = _mlx(x * g, name)[:len(x)] / g
+        return np.pad(v, ((0, len(x) - len(v)), (0, 0))).astype("f4") if len(v) < len(x) else v.astype("f4")
     import torch
-    m = _load(name); kind, fn, stem = SEPS[name]; x = np.asarray(x, "f4"); pk = float(np.abs(x).max()) + 1e-9; g = min(1., .9 / pk)
+    m = _load(name)
     if kind == "demucs":
         from demucs.apply import apply_model
         w = torch.tensor(x.T * g); ref = w.mean(0); mu, sd = ref.mean(), ref.std() + 1e-8
@@ -342,7 +397,7 @@ def truth_run(names, only=None):
             m = truth_measure(st, read(f"{T}/voice/{it['id']}.wav"), read(f"{T}/band/{it['id']}.wav"), it["labels"]); m["time"] = round(dt, 1); res[it["id"]] = m; jsave(f"{out}/result.json", res)
             t_all += dt; sec += it["seconds"]; log(f"  {nm} {it['id']} vbr {it['vbr']:+d} {'wet' if it['wet'] else 'dry'}: left {m['left']} gap {m['gap']} lost {m['lost']} sdr {m['sdr']}  ({dt:.0f} s)")
         if sec: log(f"{nm}: {sec / t_all:.1f} times faster than real time on {device()}; training pace {pace0} -> {train_pace()} s/step")
-        _sep.clear()
+        release()
 
 
 def truth_remeasure():
@@ -1287,7 +1342,7 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
         f = f"{d}/voice-{ri:03d}-{chain_name.replace('&', 'and')}.flac"
         if kind == "track" and not os.path.exists(f):
             wait_for_memory(); t = time.time(); stem = chain(x[int(reg[0] * SR):int(reg[1] * SR)], chain_name); t_sep += time.time() - t; save(f, stem, sub="PCM_24")
-    if kind == "track": import gc; _sep.clear(); gc.collect()
+    if kind == "track" and ENGINE != "mlx": release()   # the listening that follows needs the memory; the MLX helper keeps its model, it sits outside this process
     for ri, reg in todo:
         a, b = reg[0], reg[1]; seg = x[int(a * SR):int(b * SR)]; sung += b - a; done_r.add(ri)
         if kind == "track": stem = read(f"{d}/voice-{ri:03d}-{chain_name.replace('&', 'and')}.flac")[:len(seg)]; rest = seg - stem
@@ -1307,7 +1362,7 @@ def take(rec, src="library", kind="track", chain_name=None, origin="library", on
                 if len(on) and on[-1] + int(.15 * SR) < len(y): y = y[:on[-1] + int(.15 * SR)]
             fc = f0[int(ca * FPS):int(ca * FPS) + int(len(y) / SR * FPS) + 1]; m = L.measure(ca, ca + len(y) / SR); wp = float(np.mean([q[3] for q in cw]))
             tier, why = grade(m, False, wp, lang, pr); cid = f"{key}-{n:03d}"; n += 1; used += cb - ca
-            c = dict(id=cid, src=src, origin=origin, track=key, region=ri, at=round(a + ca, 3), seconds=round(len(y) / SR, 3), tier=tier, why=why, chain=chain_name if kind == "track" else "acapella", checks=m, prod=pr,
+            c = dict(id=cid, src=src, origin=origin, track=key, region=ri, at=round(a + ca, 3), seconds=round(len(y) / SR, 3), tier=tier, why=why, chain=chain_name if kind == "track" else "acapella", engine=ENGINE if kind == "track" else None, checks=m, prod=pr,
                      text=" ".join(q[0] for q in cw), heard=cw, words_sure=round(wp, 3), lang=lang, lang_sure=round(lp_, 2), tuning_cents=round(tune * 100), f0=[int(round(q)) for q in fc], labels="none", made=time.strftime("%Y-%m-%d %H:%M"))
             y = y.copy(); k = int(.008 * SR); y[:k] *= np.linspace(0, 1, k); y[-k:] *= np.linspace(1, 0, k); save(f"{d}/c{n - 1:03d}.wav", y)  # kept whatever the tier, so the bars can be moved without separating again
             if tier is not None:
@@ -1578,28 +1633,36 @@ def _batch_log(b):
 
 
 def status():
-    """Where the job is, what it kept, how fast it goes and when it should be done, in plain lines."""
-    for src in ("library", "web"):
-        R = records("library" if src == "library" else "corpus-web")
-        if not R: continue
-        st = {}
-        for r in R.values(): k = r["status"].split(":")[0]; st[k] = st.get(k, 0) + 1
-        todo = [r for r in R.values() if r["status"] in ("new", "ranked", "done")]; seen = [r for r in todo if "sung" in r] + [r for r in R.values() if r["status"].startswith("skip: no singing")]; vis = [r for r in todo if r.get("regions_done")]
-        dry = sum(r["kept"]["dry"] for r in vis); wet = sum(r["kept"]["wet"] for r in vis); rep = sum(r["kept"].get("repeats", 0) for r in vis); t = sum(r.get("compute_s", 0) for r in vis); sd = sum(r.get("sung_done", 0) for r in vis)
-        log(f"{src.capitalize()}: {len(R)} files in the record; {len(todo)} to process; first look done on {len(seen)}; visited {len(vis)}; finished {st.get('done', 0)}; no singing in {sum(1 for r in R.values() if r['status'].startswith('skip: no singing'))}; failed {st.get('failed', 0)}.")
-        if not vis: continue
-        log(f"  kept so far: {dry / 60:.1f} min voice-only (dry), {wet / 60:.1f} min for pitch and timing (wet), {rep / 60:.1f} min looped copies set aside, from {sd / 60:.1f} min of singing taken ({(dry + wet) / max(sd, 1):.0%} kept, {dry / max(sd, 1):.0%} dry).")
-        log(f"  pace: {sd / max(t, 1):.2f} minutes of singing worked through per minute of computing; {(dry + wet) / 60 / max(t / 3600, 1e-9):.0f} minutes kept per hour ({dry / 60 / max(t / 3600, 1e-9):.0f} dry).")
-        per = np.mean([r.get("sung", 0) for r in seen]) if seen else 0; unseen = [r for r in todo if "sung" not in r]; rk = np.mean([r["rank_s"] for r in seen if r.get("rank_s")] or [30.])
-        left = sum(max(0., r.get("sung", 0) - r.get("sung_done", 0)) for r in todo if "sung" in r and r["status"] != "done") + per * len(unseen); hrs = (left / max(sd / max(t, 1), 1e-9) + rk * len(unseen)) / 3600
-        log(f"  still to do: about {left / 3600:.1f} hours of singing ({len(unseen)} tracks not looked at yet, {per / 60:.1f} min of singing per track so far) -> about {hrs:.0f} hours of computing, done around {time.strftime('%a %H:%M', time.localtime(time.time() + hrs * 3600))} if it runs without a break.")
-        log(f"  expected in the end: about {(dry + wet) / max(sd, 1) * (sd + left) / 3600:.1f} hours of clips ({dry / max(sd, 1) * (sd + left) / 3600:.1f} dry).")
-    log("Clips handed to the own model: " + str(len(glob.glob(f"{ROOT}/TEMPORARY/own/data/house/*/*.json"))) + f"; singers named: {len([k for k in (jload(f'{REC}/singers.json') or {}) if not k.startswith('_')])}")
-    lk = jload(f"{REC}/corpus.lock", {}); alive = False
-    if lk.get("pid"):
-        try: os.kill(lk["pid"], 0); alive = True
-        except OSError: pass
-    log(f"A job is running since {lk['since']}. Stop it: touch data-record/STOP-corpus" if alive else "No job is running. Start it: CORPUS_DEVICE=mps nohup nice -n 5 python3 tools/corpus.py run > data-record/corpus.out 2>&1 &")
+    """Where the job is, what it kept, how fast it goes and when it should be done, in plain lines. The pace is taken from the last 40 tracks worked on."""
+    when = lambda h: time.strftime("%a %d %b %H:%M", time.localtime(time.time() + h * 3600)); R = records("library")
+    if R:
+        todo = [r for r in R.values() if r["status"] in ("new", "ranked", "done")]; none = [r for r in R.values() if r["status"].startswith("skip: no singing")]; vis = [r for r in todo if r.get("regions_done")]
+        new = [r for r in todo if r["status"] == "new"]; wait = [r for r in todo if r["status"] == "ranked" and not r.get("regions_done")]; seen = [r for r in todo if "sung" in r]
+        dry = sum(r["kept"]["dry"] for r in vis); wet = sum(r["kept"]["wet"] for r in vis); rep = sum(r["kept"].get("repeats", 0) for r in vis); sd = sum(r.get("sung_done", 0) for r in vis)
+        log(f"Library: {len(todo) + len(none)} tracks; first look done on {len(seen) + len(none)} ({len(none)} have no singing); visited {len(vis)}; finished whole {sum(1 for r in todo if r['status'] == 'done')}; failed {sum(1 for r in R.values() if r['status'].startswith('failed'))}.")
+        if vis:
+            log(f"  kept so far: {dry / 60:.1f} min voice-only (dry), {wet / 60:.1f} min for pitch and timing (wet), {rep / 60:.1f} min looped copies set aside, from {sd / 60:.1f} min of singing taken ({(dry + wet) / max(sd, 1):.0%} kept, {dry / max(sd, 1):.0%} dry).")
+            V = sorted([r for r in vis if r.get("chain") in (CHAIN, "acapella")], key=lambda r: r.get("date", ""))[-40:] or vis; tv = float(np.median([r["compute_s"] for r in V])); rate = sum(r["compute_s"] for r in V) / max(1., sum(r["sung_done"] for r in V))
+            share = len(seen) / max(1, len(seen) + len(none)); per = float(np.mean([r["sung"] for r in seen])) if seen else 0.; rk = float(np.median([r["rank_s"] for r in seen if r.get("rank_s")] or [30.])); look = _alive("corpus-rank.lock")
+            h1 = ((len(wait) + share * len(new)) * tv + (0 if look else len(new) * rk)) / 3600; left = sum(max(0., r["sung"] - r.get("sung_done", 0)) for r in seen if r["status"] != "done") + per * share * len(new)
+            h2 = max(h1, (left * rate + (0 if look else len(new) * rk)) / 3600); tot = sd + left
+            log(f"  pace (last {len(V)} tracks): {tv:.0f} s of computing per track visited, {rate:.1f} s per second of singing ({sum(r.get('separate_s', 0) for r in V) / max(1., sum(r['compute_s'] for r in V)):.0%} of it separation); first look {rk:.0f} s per track{' (running beside the main job)' if look else ''}.")
+            log(f"  first pass (every track visited once): {len(wait)} tracks waiting, {len(new)} not looked at yet -> about {h1:.1f} hours, done around {when(h1)}.")
+            log(f"  whole library: about {left / 3600:.1f} hours of singing still to take -> about {h2:.0f} hours of computing, done around {when(h2)}, if it runs without a break.")
+            log(f"  expected in the end: about {(dry + wet) / max(sd, 1) * tot / 3600:.1f} hours of clips ({dry / max(sd, 1) * tot / 3600:.1f} dry) from {tot / 3600:.1f} hours of singing.")
+    W = records("corpus-web")
+    try: Q = [json.loads(l) for l in open(f"{REC}/queue.jsonl") if l.strip()]
+    except FileNotFoundError: Q = []
+    if Q:
+        mine = [q for q in Q if q.get("source") != "gtsinger-more" and (q.get("role") != "mix" or q.get("kind") == "track") and (q.get("seconds") or 0) >= 3]; op = [q for q in mine if not str(W.get((q.get("sha1") or "")[:12], {}).get("status", "new")).startswith(("done", "skip", "failed"))]
+        ac = sum(q["seconds"] for q in op if q["kind"] != "track") / 3600; tr = sum(q["seconds"] for q in op if q["kind"] == "track") / 3600; wv = [r for r in W.values() if r.get("regions_done")]
+        log(f"Web queue: {len(mine)} files for this job ({len(Q) - len(mine)} left to the own model or too short); {len(op)} still open: {ac:.1f} hours stated to be voice only, {tr:.1f} hours of full tracks; "
+            f"kept so far {sum(r['kept']['dry'] for r in wv) / 60:.1f} min dry, {sum(r['kept']['wet'] for r in wv) / 60:.1f} min wet from {len(wv)} files.")
+    S = jload(f"{REC}/singers.json") or {}
+    log(f"Clips in the own model's folder: {len(glob.glob(f'{ROOT}/TEMPORARY/own/data/house/*/*.json'))} under {len([k for k in S if not k.startswith('_')])} singers. " + ("" if os.path.exists(f"{C}/align.pt") else "None yet: the aligner that places the sounds is still being trained (tools/align.py); staged clips are labelled and handed over at the first batch after it."))
+    lk = jload(f"{REC}/corpus.lock", {})
+    log((f"The main job is running since {lk.get('since')} on {'the graphics chip' if lk.get('device') == 'mps' else 'the processor'}" if _alive("corpus.lock") else "! The main job is not running") + ("; the first-look job runs beside it." if _alive("corpus-rank.lock") else "; no first-look job is running.") +
+        " Stop both: touch data-record/STOP-corpus. Start: CORPUS_DEVICE=mps nohup python3 tools/corpus.py run >> data-record/corpus.out 2>&1 &  and  nohup python3 tools/corpus.py run --rank >> data-record/corpus-rank.out 2>&1 &")
 
 
 def samples(src="library", n_sec=20.):
@@ -1652,6 +1715,7 @@ def main():
             if "--chains" in a: i = a.index("--chains"); chains = set(a[i + 1].split(",")); a = a[:i] + a[i + 2:]
             truth_calibrate(float(a[2]) if len(a) > 2 else -27., only, chains)
         else: truth_report()
+    elif a[0] == "mlxworker": mlx_worker(a[1], a[2])
     elif a[0] == "check": check_file(a[1], a[a.index("--mix") + 1] if "--mix" in a else None)
     elif a[0] == "scan": scan()
     elif a[0] == "run" and "--rank" in a: look_ahead()

@@ -50,7 +50,7 @@ Analysed at 00:45 on 12-28: **39.4 hours of recordings in 39 voices**: 35 real s
 
 | shelf (`_cat`) | what | hours | voices |
 | --- | --- | --- | --- |
-| `studio` | GTSinger English: EN-Alto-1 3.44 h, EN-Alto-2 4.86 h, EN-Tenor-1 4.76 h (complete). NUS-48E's 12 English singers join this shelf when their phone timings arrive | 13.1 | 3 |
+| `studio` | GTSinger English: EN-Alto-1 3.44 h, EN-Alto-2 4.86 h, EN-Tenor-1 4.76 h (complete). NUS-48E's 12 English singers (1.75 h) joined this shelf at 00:58 and are being analysed | 13.1 (+1.75) | 3 (+12) |
 | `world` | GTSinger in the singers' own languages: Italian (two basses, a soprano) 4.95 h, Korean (two sopranos, a tenor) 4.51 h, French (soprano, tenor) 3.36 h, Spanish (bass, soprano) 2.80 h, German (soprano, tenor) 2.64 h; Japanese and Chinese are fetched and being analysed, Russian arriving (500 clips per singer, `models/own/src/dl_all.sh`). The web collector fetches the clips beyond those 500 into `TEMPORARY/web/gtsinger/` (Spanish first); prep reads them from there | 18.3 | 12 |
 | `vow` | VocalSet: 20 trained singers (9 women `VS-f1..9`, 11 men `VS-m1..11`), one vowel per take on scales, arpeggios and long tones; techniques belt, breathy, fry, straight, vibrato, trill as `tech` flags (`vowel_notes` finds the notes from the pitch). They teach 20 more throats, not words | 7.2 | 20 |
 | `teach` | lines sung by the four DiffSinger voices rated 4, exact timings (`tools/teach.py`, `extra/T-*`): at most 15% of an acoustic batch, never in the performance model | 0.9 | 4 |
@@ -58,7 +58,7 @@ Analysed at 00:45 on 12-28: **39.4 hours of recordings in 39 voices**: 35 real s
 
 Known flaw: 20 VocalSet takes whose file names lack the singer were filed under two false singers (`feat/VS-arpeggios`, `feat/VS-scales`, 0.03 h). Prep now names the singer by folder; delete those two folders at the next restart of training (not while it runs: a running training reads its clips from disk).
 
-**NUS-48E** (12 singers, sung and read English, phone timings by hand): `models/own/src/nus.py` cuts each recording at its silences into clips of 3 to 15 seconds in the data contract (`extra/NUS-SINGER/sNN_KKK.wav` as `studio`; with `--read` the spoken takes as `spoken` under the same singer id; syllables stand in for words; no notes, so acoustic model only; one line per source recording in `data-record/nus48e-cuts.jsonl`). The prep loop runs it every pass. Tested on a made-up annotation only: at 00:45 the recordings of four singers had arrived under `TEMPORARY/web/sets/nus48e/corpus/` without their `.txt` timings, so no clip exists yet. When they do: check `own.py data` shows `NUS-*` voices on the `studio` shelf and listen to one clip against its labels.
+**NUS-48E** (12 singers, 48 sung English recordings, phone timings by hand; research use only): in since 00:58. `models/own/src/nus.py` (run by the prep loop every pass) cut each recording at its silences into **673 clips of 3 to 15 seconds, 1.75 hours, 7 to 10 minutes a singer**, in the data contract: `extra/NUS-SINGER/sNN_KKK.wav` + `.json` as `studio` clips (syllables stand in for words; no notes in this set, so they teach the acoustic model only); one line per source recording with every cut in `data-record/nus48e-cuts.jsonl`. They join the `studio` shelf as 12 more English singers, which is the most direct remedy for new words. This copy of the set has no read-aloud takes (`--read` would make them `spoken` clips under the same singer id). The timings leave small holes between neighbouring sounds (in 21 clips the labels were 0.05 to 0.45 s shorter than the sound); the converter closes them and re-labels clips already cut, keeping cuts and names, and prep then analyses the changed ones again. To check after the next prep pass: `python tools/own.py data` lists twelve `NUS-*` voices on the `studio` shelf; the prep log line "NUS-48E sing: ... given corrected labels" appears once.
 
 What prep makes of each recording (`own.py prep`, run by `models/own/src/loop.sh` with 2 workers at low priority: every pass cuts NUS-48E, analyses every new recording, then spends five minutes on invented-person copies, then waits three minutes):
 
@@ -137,6 +137,91 @@ Reading: (1) with real input the model releases as often as its singers do, so i
 
 For version 3 the release is a sound of its own (`RELS`, `relflags`, `sounds`): in every clip the release of each stop and affricate is found (the quietest moment of the highs inside the stop, then a rise of 10 dB or more) and those frames get their own phoneme id (120 to 127), their own place-and-length input, and weight 6 in the loss; firmness is then the loudness of the release, never of the closure. In the 23 hours analysed: 2.6% of all frames are releases; before a vowel a stop is released 68 to 79% of the time; before a rest T 47%, K 50%, D 29%, P 18%; before another sound T 33%, D 36%, K 62%. At render a release is asked for at every stop before a vowel and at every word ending; `ending=-1` leaves endings as people often leave them, `ending=1` also releases the ones people usually swallow. A release token starts as a copy of its stop, so the grown model still equals version 2 on its first step (difference 0 with the same positions).
 
+## Shake ("voices are getting a bit shakier")
+
+The listener said it of the 15k and 16k milestone files and of default renders of that snapshot, and asked whether the variance had entered the training set. Measured on the sound, real altos against renders at 128 BPM (`models/own/src/shake3_test.py` held vowels by band, `shake4_test.py` any finished file, `shake5_test.py` remedies, `shake6_test.py` note starts and short notes; all on version 2 at 17,000 with the performance model at 20,000):
+
+| inside held vowels (0.4 s and more) | loudness, 3 to 10 Hz (dB) | loudness, over 10 Hz (dB) | pitch, 3 to 10 Hz (cents) | pitch, over 10 Hz (cents) |
+| --- | --- | --- | --- | --- |
+| real altos (353 vowels) | 0.41 | 0.24 | 13.3 | 5.8 |
+| version 1 at 12k | 0.85 | 0.54 | 10.1 | 4.9 |
+| version 2 at 10k | 0.70 | 0.47 | 9.2 | 4.6 |
+| version 2 at 17k | 0.65 | 0.42 | 9.0 | 4.7 |
+| the same without the flow decoder (`depth=0`) | 0.41 | 0.14 | 9.3 | 4.7 |
+| the same with the performance model's curves off (`life=0`) | 0.66 | 0.37 | 10.1 | 4.9 |
+| the same with `vibrato=0` | 0.65 | 0.38 | 4.8 | 1.4 |
+| the same with `temp` 0.8, 0.6, 0.5, 0.4 | 0.59, 0.52, 0.49, 0.49 | 0.32, 0.24, 0.20, 0.17 | unchanged | unchanged |
+
+| note starts and short notes | first 150 ms: pitch wobble around its own glide | first 150 ms: loudness wobble | notes under 0.3 s: pitch wobble | notes under 0.3 s: loudness wobble |
+| --- | --- | --- | --- | --- |
+| real altos (746 and 928 notes) | 10.3 cents | 0.64 dB | 8.7 cents | 0.49 dB |
+| version 2 at 17k | 10.0 | 0.95 | 8.6 | 0.80 |
+| `life=0` | 10.3 | 0.81 | 9.0 | 0.83 |
+| `depth=0` | 9.4 | 0.71 | 8.9 | 0.54 |
+
+Which it is:
+
+1. **Not the performance model's pitch.** Everywhere measured (held notes, note starts, short notes) the pitch it draws moves as much as a real alto's or less; a first note arrives 30 cents from where it settles against 52 for the real altos.
+2. **The flow decoder's loudness.** Inside every kind of note the loudness moves about 1.6 times as much as a real alto's; without the decoder it is at the real figure, and switching the performance model's curves off leaves it. The decoder builds its detail from chance drawn afresh for every frame, and some of that chance ends up as level.
+3. **Not the new variety in the training set.** The same shake was larger in version 1 and fell from 10k to 17k while teacher clips (6% of batches) and two invented copies of one alto came in. VocalSet's trills and vibrato takes and the other-language singers were in no file heard so far (they joined at 17,000, after those files). VocalSet cannot teach pitch wobble at all: the acoustic model is given the pitch, and the performance model never sees VocalSet. One real leak was closed anyway: a clip sung with vibrato, trill, fry or a slide could lose its technique flag 15% of the time and so count as plain singing (about 3% of the plain examples); it no longer can (`STRONG`).
+4. What is new in version 2 and may be what the ear calls shaky: version 1's held notes carried the rule's regular vibrato (10 cents in the files heard), version 2's at 15k carried 3 to 6 cents of irregular drift, so the loudness shake stands alone on a nearly straight note.
+
+**Remedy adopted: `temp`** (the chance the decoder starts from, made smaller). At 0.6 the flutter equals a real alto's and the tremor band is half way there; the hook's words are unchanged over three seeds (94%, 94%, 94%, 97% at 1, 0.8, 0.6, 0.4) and final stops are released as often (67% at 1, 72% at 0.6, 78% at 0.4, 18 endings). Default 0.6. Rejected: chance that changes slowly inside a vowel (the flutter moves into the tremor band: 1.05 dB). Not done, because the numbers do not support it: scaling `life` by note length, smoothing the drawn curves.
+
+**Not proven**: that this is what the listener hears. It needs their ears: the same line and seed with `--set temp=1` against `temp=0.6` isolates the decoder; `life=0.3,vibrato=0.4` (the coordinator's B take) isolates the performance model. To be measured again on version 3 at each checkpoint (`shake3_test.py "name:ACOUSTIC,PITCH:settings"`).
+
+## New words
+
+The listener asked for a new line ("my booty shake from the left to the right"); "booty" was heard as "birdie". Ten club phrases the studio singers never sang, every syllable on one note, three seeds (`models/own/src/word_test.py`; version 2 at 17k; the hook's own words read 94% the same way):
+
+| | words heard |
+| --- | --- |
+| alto, eighth notes on A4 | 39% |
+| alto, eighth notes on A4, without the flow decoder | 50% |
+| alto, eighth notes on A3 | 52% |
+| alto, quarter notes on A4 | 67% |
+| tenor, eighth notes on A3 | 53% |
+
+Reading: the model sings the words of its 13 hours of English studio lyrics far better than new ones; speed and height both cost (the vowel has 100 ms at eighth notes; at A4 an alto's vowels crowd together). "oo" is the worst vowel in new words: "blue moon" 0% in every condition, "mood" and "groove" rarely, "booty" right at quarter notes and rarely at eighths; "boom", "move", "too", "true" are fine when slow. It is not a shortage of that vowel (28.7 minutes of it in the English clips, 4,428 t or d between two vowels): it is new words. Remedies, all data: NUS-48E's twelve English singers; house vocals; teacher lines with club vocabulary: `models/own/words/house_hooks.txt` holds 79 phrases (150 words, all in the studio's dictionary, the last lines heavy in "oo") in the format of `HOOKS` in `tools/teach.py`, for its owner to add (the generator has no option to read a list; a clip's number decides its words, so new phrases change only clips not yet made if they are appended and the choice is made to depend on the old count for old numbers; simplest is a second list used for clip numbers above the last one made).
+
+## Voices: what can and cannot be asked for today
+
+With the pinned pair (what every render uses now):
+
+- **Three singers**: the two English altos and the English tenor of GTSinger, and blends of them. Names: `ana`, `alto1` (first alto); `wisp`, `belt`, `soft`, `alto2` (second alto, with different breath, tension, energy and technique); `duo` (both altos); `husky` (first alto 70%, tenor 30%); `leo`, `tenor`, `bright` and `nox` (the tenor; `nox` is meant to become a bass and is only the tenor sung softer). The four teacher voices are also in the table (`--voice T-leona` and so on: the model's own copy of the DiffSinger voices).
+- Per voice, take or word: breath, tension, energy, vibrato, life, technique (mix, falsetto, breathy, pharyngeal, vibrato, glissando), octave, tuning, and the decoder's depth and temp.
+- **Cannot be asked for**: a description ("a Latina woman"), any accent, any singer but those three, a house style (no house clip is trained in), a voice from a recording as a new voice (`ref=` picks the three known singers nearest to it), `size`, `ending`.
+
+With the newest version 3 save (`OWN_ACOUSTIC=acoustic OWN_PITCH=pitch` in front of the command; acoustic step 20,000, still learning, not for the listener yet):
+
+- **Any learned singer by its id** (`--voice ES-Soprano-1`): 12 other-language studio singers (6 women, 6 men; see the cast) and VocalSet's 20 (`VS-f1..9`, `VS-m1..11`, known from vowels only). They sing English words with their own timbre; nobody has checked by ear how well.
+- `ref=FILE` gives the speaker embedding of a recording to the model (the input exists and is trained on every clip's own embedding); how closely a take follows a reference is measured by `own.py verify` and has not been run on version 3.
+- `accent=`: the input exists; the only accent with data is `native` (a language sung by its own speakers). English in a Spanish, London, Caribbean or West African accent **cannot be asked for**: no such clip is trained in, and asking raises a clear error instead of singing something unaccented.
+- `style=house`: accepted, without effect until house clips are in.
+
+### The cast (for the retest: the same lines in clearly different real singers)
+
+`CAST` in `tools/own.py`; `own.py cast [--seeds N] [--downloads]` sings the two hook lines in each voice the model has learned, each in its singer's own octave, and measures: words heard; whether the speaker model takes the take for its own singer (first guess among all real singers analysed); how alike the cast's voices are to each other beside how alike the real singers behind them are. One line goes to the log. Files: `models/own/renders/cast-STEP/SINGER (who).wav`; `--downloads` writes `own model - cast - ...` and is for the coordinator's retest only.
+
+| cast voice (its id is its name) | the real singer behind it |
+| --- | --- |
+| `ES-Soprano-1`, `DE-Soprano-1`, `IT-Soprano-1`, `FR-Soprano-1`, `KO-Soprano-1` | five women: GTSinger's Spanish, German, Italian and French sopranos and a Korean soprano, each recorded singing her own language |
+| `EN-Tenor-1`, `ES-Bass-1`, `DE-Tenor-1`, `IT-Bass-1`, `FR-Tenor-1`, `KO-Tenor-1` | six men: GTSinger's English tenor, Spanish bass, German tenor, an Italian bass, French tenor, Korean tenor |
+| `EN-Alto-1`, `EN-Alto-2` | the two English altos every voice heard so far was made from, for comparison |
+| to come | NUS-48E's twelve English singers (`NUS-*`), house singers from the separated clips (`H-*`), speakers of the accent sets |
+
+CAST_RESULT
+
+### Accents (design, decided 12-28; no accent data is trained in yet)
+
+The person: "different accents too for each of them, representing different genre. like latina women and roadman english black men". An accent is pronunciation, so it is learned from people who sing or talk that way and never made by bending sound.
+
+- **A table of its own** beside singer, language and style (`ACCENTS`, 16 slots: any, native, american, southern, london, caribbean, westafrican, spanish; the rest spare). Separate from the language table so that "English words, Spanish accent" (`lang=en`, `accent=spanish`) and "Spanish words, native" (`lang=es`, `accent=native`) can both be asked for. Set per clip from the sidecar's `"accent"`; other-language studio singers without a label count as `native`; dropped 15% of the time in training like the other conditions; starts silent. At render: `accent=london`, `accent=spanish:0.7` (a direction with an amount, like `style`).
+- **Speech** is a style of its own (`source: "spoken"`, the fifth style): accented speech sets give the accent's sounds and many more voices at speaking pitch. Shelf `spoken`: at most 10% of an acoustic batch, never in the performance model. NUS-48E's read takes are the first such clips and come from people who also sing in the set, which is what lets the model learn what stays the same between a person speaking and singing.
+- **What the clips need** (data agents): phoneme timings in the data contract from `tools/align.py`, with `accent`, `sex`, `lang` and `source` in the sidecar. An aligner that recognises the phones actually said is preferred over one that forces the dictionary's American pronunciation: otherwise the accent is labelled away and the model is taught that a London vowel is an American one sung strangely.
+- **The held-out test** to run once spoken clips are trained in: sing the hook with a voice known from speech only (`--voice SPEAKER`), three seeds: words heard, the take's speaker similarity to the speaker's speech beside the same figure for sung-trained voices, and the evaluation agent's numbers; and by ear at the accents round. Not run yet: nothing to test.
+- **Named voices tied to genres** (planned, none exists): singer + accent + style, for example `latina` = a Spanish-accented woman (the Spanish soprano's throat, `accent=spanish`, `style=house`) for Latin house; `london` = a London man from the speech sets (`accent=london`, `style=house`) for garage and grime. They go into `BUILTIN` and into this file when the accents round has passed the listener's ears.
+
 ## Data contract (for the data agents: how a new clip becomes training data)
 
 Put each clip in `TEMPORARY/own/data/extra/SINGER/NAME.wav` (studio, teacher) or `TEMPORARY/own/data/house/SINGER/NAME.wav` (anything taken from records) with a sidecar `NAME.json` beside it. The old paths under `models/own/data/` still work (it is a link). The prep loop analyses every clip that has no `feat/SINGER/NAME.npz` yet; a running training picks new clips up at its next 1000-step save and writes the new size of the set to `research/voice/LOG.md`. To redo a clip, delete its `.npz`, `.mel.npy`, `.alt.npy` and `.emb.npy`.
@@ -148,7 +233,9 @@ Put each clip in `TEMPORARY/own/data/extra/SINGER/NAME.wav` (studio, teacher) or
   - `"ph_durs"`: seconds of each phoneme, adding up to the clip length (within 0.5 s, else rescaled, which hurts). Aim for 20 ms at consonants.
   - `"notes"`: the written pitch under each phoneme as a MIDI number, 0 for `SP`/`AP`. A whole-clip transposition is corrected automatically. Without notes the clip trains the acoustic model only.
   - `"words"`: for each phoneme the index of its word. Used to learn consonant lengths. Wanted.
-  - `"source"`: `"studio"` (a person recorded dry; `"real"` means the same), `"house"` (a vocal from a house or melodic techno record: acapella or separated stem), `"song"` (a sung vocal of any other kind of music), `"teacher"` (rendered by another model). It is also the style the model can be asked for.
+  - `"source"`: `"studio"` (a person recorded dry; `"real"` means the same), `"house"` (a vocal from a house or melodic techno record: acapella or separated stem), `"song"` (a sung vocal of any other kind of music), `"teacher"` (rendered by another model), `"spoken"` (speech: acoustic model only, at most 10% of a batch). It is also the style the model can be asked for.
+  - `"accent"`: how the words are pronounced, one of `american southern london caribbean westafrican spanish native` (`native` = a language sung or spoken by its own speakers). Left out means not known. Only label what a person or a labelled set says; a guess teaches the wrong thing.
+  - `"sex"`: `"woman"` or `"man"` when the source says so (kept with the clip; an invented person made from the singer must stay inside that sex's range).
   - `"origin"`: for `house` clips, `"library"` (from the listener's own records: the highest share of training) or `"web"`. Left out means library.
   - `"tier"`: `"dry"` (voice only AND free of audible reverb, delay, doubling and separation residue) or `"wet"`. Default `"dry"`; when in doubt say `"wet"`. Dry clips train everything; wet clips never reach the acoustic model, they train the performance model and the timing statistics only, so they still need correct `ph`, `ph_durs` and `notes`.
   - `"bpm"`, `"beat0"` (seconds inside the clip of any one beat), `"key"`: wanted for every clip from a record.
@@ -245,6 +332,9 @@ The same keys work per take in a score and (energy, breath, tension, clarity, vi
 - **tone against the real recordings of the same singer**, in that singer's standard deviations (`tone`, `realstats`, cached in `models/own/realstats.json`): contrast (spectral peaks against valleys, 300 to 3000 Hz), air (6 to 12 kHz against 300 to 3000 Hz), definition (how sharply neighbouring bands differ under 2.5 kHz), movement (frame-to-frame change). "Muddy" reads as contrast and definition far below 0.
 - **consonants**: each consonant's loudness against the vowel beside it, compared with how people make that consonant (`conlev`); the mean over the line in sd, and a list of weak ones (below -1.5 sd), marked when they end a word before a silence.
 - **verify**: one line sung with each control low, neutral and high on the same seed, and the thing the control should change is measured. Appends to `models/own/logs/verify.log`.
+- **shake**: `models/own/src/shake3_test.py "name:ACOUSTIC,PITCH:settings" ...` (loudness and pitch movement inside held vowels by band, beside the real altos), `shake4_test.py FILE...` (the same on any finished file, any engine), `shake6_test.py [settings]` (note starts and short notes).
+- **new words**: `NOTE=A4 BEATS=0.5 models/own/src/word_test.py VOICE [settings]` (ten club phrases the singers never sang, three seeds).
+- **the cast**: `own.py cast` (see "Voices").
 - **timing**: `python tools/steer.py prove own --takes 2` (the steering agent's ruler: 48 test lines at 128 and 140 BPM, where each vowel opens against the boundary it was fed, by the sound before it; five minutes), or the simpler `python tools/neural.py timing FILE.wav SCORE [SOUND]`.
 - **word endings**: `models/own/src/ending_test.py [settings]` (share of final stops with a clear release, words, on 18 endings), `models/own/src/resynth_test.py` (the same on real clips sung again from their own labels), and the evaluation agent's "word endings found" in `judge.py`.
 - A single render is noisy (the same checkpoint gave 30% and 60% of the words on one sound minutes apart): judge by three-seed averages (`judge.py sweep`).
@@ -258,14 +348,18 @@ The same keys work per take in a score and (energy, breath, tension, clarity, vi
 | v2, 5,000 steps (performance model at 12k) | words 100%, pitch 10 cents, 100% of notes within 50 | 100%, 17 cents | 51% (hook 30%, alt 32%, soft 60%, belt 45%, man 90%); pitch 9 to 40 cents, 64 to 73% of notes within 50 | alto: contrast -0.2, definition -1.0, consonants -0.4; man: contrast -4.7, definition -3.8 |
 | v2, 8,000 steps (performance model at 20k, finished) | - | - | 58% (hook 73%, alt 50%, soft 30%, belt 45%, man 90%); pitch 14 cents, 75% of notes within 50 | grid: contrast -0.6, definition -1.8, consonants -0.3 |
 | v2, 14,000 steps, with the repaired feed, depth .3, one take | - | - | 79% (hook 73%, alt 70%, soft 80%, belt 73%, man 100%); pitch 6 to 17 cents, 73 to 91% of notes within 50 | - |
+| v2, 15,000 to 16,000 steps, one take | 100% | 100% | 62% at depth .5, 74% at depth .3 (hook 73%, alt 70%, soft 80%, belt 45%, man 100%) | - |
+| v3, 20,000 steps (3,000 after growing, 1,000 after the shares moved), one take, performance model of v2 | 60% | 33% | 63% (hook 67%, alt 70%, soft 80%, belt 10%, man 90%); pitch 10 cents | grid: contrast -0.7, definition -2.0, consonants -0.1 |
 
-The evaluation agent's three-seed numbers on the hook (its measures: words, word endings found of 6, harmonics over the gaps as "mud"): version 2 at step 6,000: 80%, 2.3, 37 dB; at 7,000: 74%, 2, 38 dB; version 1 at 12k (rated 2): 73%, 3, 37 dB; DiffSinger (the 4-star bar): 100%, 4, 45 dB. Its bar for sending a take: all three above version 1's row. Those were measured before the word-ending repair.
+The evaluation agent's three-seed numbers on the hook (its measures: words, word endings found of 6, harmonics over the gaps as "mud"): version 2 at step 6,000: 80%, 2.3, 37 dB; at 7,000: 74%, 2, 38 dB; version 1 at 12k (rated 2): 73%, 3, 37 dB; DiffSinger (the 4-star bar): 100%, 4, 45 dB. Its bar for sending a take: all three above version 1's row. Those were measured before the word-ending repair. **After it, version 2 at step 15,000 (`judge.py sweep depth=0,0.2,0.3,0.5`, three seeds): depth 0.3: words 84% (73 to 100), word endings 4 of 6, mud 39 dB, pitch 11 cents; depth 0.5: 79%, 4, 39; depth 0.2: 84%, 3.7, 39; depth 0: 84%, 3.3, 39.** Every number is above version 1's row; word endings equal DiffSinger's; mud (39 against 45) and words (84 against 100) do not yet. On that the milestone files were sent.
+
+Version 3's first snapshot (one take) reads lower on the two first lines than version 2 did: it is 3,000 steps into learning 30 new singers, new sounds and the release tokens, which is why renders stay pinned to version 2's last pair. Its three-seed numbers have not been taken (the chip was handed to the separation at 00:52).
 
 Reading: the alto's tone is already near the real recordings on a slow line at 5,000 steps (v1 never was); the fast second half of the hook and the man's tone are what is missing. `tools/judge.py` on v1: smooth picture 1.6 to 1.8 stars, flow 1.9 to 2.3; real singer 4.8. Nothing here is claimed to sound human: the listener's ratings decide (v1: 3 and 2 of 5; the bar is 4).
 
 `verify` on v1 (12k): breath, tension, vibrato, life and oct work; energy uneven; clarity and sharp had no effect (v1 has no such inputs). To be repeated on v2 at the milestone.
 
-Listening files sent (`~/Downloads`): `own model - early alto hook (12k steps).wav`, `own model - early alto soft (12k steps).wav` (v1); `own model - invented people check 1 (original) ... 4`; `own model - invented people round 2 - 1 (original) ... 4`.
+Listening files sent (`~/Downloads`): `own model - early alto hook (12k steps).wav`, `own model - early alto soft (12k steps).wav` (v1, rated 2 and 3); `own model - invented people check 1 (original) ... 4`; `own model - invented people round 2 - 1 (original) ... 4`; **version 2 milestone (00:09)**: `own model - hook, alto (15k steps).wav` (the sweep's best-understood take at depth 0.3: all words heard), `own model - hook, man (16k steps).wav` (the tenor, all words heard), `own model - one line, breath low then high (16k steps).wav` (the same line and seed at breath -1.5 then +2: noise between the harmonics -25.2 to -16.3 dB, loudness unchanged); the listener's answer: "voices are getting a bit shakier", no stars yet; **`own model - invented people round 3 - 1 ... 6`** (00:16, not rated yet). By the coordinator's order nothing else goes to `~/Downloads` until the retest it will call, after the house material is trained in.
 
 ## What the steering agent measured, and what was done (acoustic step 6,000 to 10,000)
 
@@ -287,19 +381,22 @@ Its ruler (576 vowel starts): no overall lean (+3 ms at 128 BPM, 0 at 140; mean 
 
 ## What I need from the other agents
 
-- Data agents: clips in the contract above; `origin` on every house clip; `tier` honest (wet when in doubt); `bpm` and `beat0` on everything from a record. Men and fast lines (syllables under 0.25 s) are the most useful studio additions.
-- Steering agent: use `--out` so sets do not collide; report timing errors you measure (which phonemes come early or late against the beat) so the duration model can be corrected at the source.
-- Evaluation agent: sweep `depth`, `sharp`, `steps`, `clarity`, `life` on `scores/grid.txt` at each numbered checkpoint (`OWN_ACOUSTIC=acoustic-20000 python tools/own.py write ... --set ...`) and say which setting wins on words, word endings, mud and pitch.
+- Data agents: clips in the contract above; `origin` on every house clip; `tier` honest (wet when in doubt); `bpm` and `beat0` on everything from a record; `accent`, `sex`, `lang` on speech and on anything whose source states them. One singer id per real person across all their clips (the cast and the singer-first drawing depend on it). Men and fast lines (syllables under 0.25 s) are the most useful additions; so are new words (see "New words").
+- Aligner (`tools/align.py`): timings for speech and unlabelled singing in the contract; phones as said, not as the American dictionary has them, wherever the accent is the point.
+- Teacher (`tools/teach.py`): add the club phrases of `models/own/words/house_hooks.txt` to its lines (and the words from the house acapellas' transcripts when they exist).
+- Steering agent: use `--out` so sets do not collide; report timing errors you measure (which phonemes come early or late against the beat) so the duration model can be corrected at the source. The ruler's reading of CH on the hand-marked singers is still wanted.
+- Evaluation agent: `judge.py progress` reads the newest save, renders by default read the pinned pair: when a version 3 save beats the pinned pair on your three-seed numbers, say so and the pin moves. Sweep `temp` (1, 0.6, 0.4) beside `depth` at the next checkpoint: I measured loudness shake, words and endings, not your mud figure.
+- Coordinator: for the listener's A/B on shakiness, `--set temp=1` against `--set temp=0.6` on the same line and seed isolates the decoder (the measured cause); your B take (`life=0.3,vibrato=0.4`) isolates the performance model.
 
 ## Known problems and next steps (in order)
 
-1. Version 2 milestone at 20k acoustic steps (about 00:25): `judge.py sweep` and `own.py sweep` on the hook, pick depth and the rest by three-seed numbers, send the best one or two as `own model - ... (20k steps).wav` plus one `own.py demo` line that proves a control, only if words, word endings and mud beat version 1's row; run `verify`; numbers here and in the log.
-2. Start version 3 (commands under "Versions") for the overnight run: release tokens, speaker embedding, every language, teacher clips, invented people as they are made. Check after 1,000 steps that the log shows the growing set and the shares, and at the first snapshot that words did not fall and that final stops are released (`ending_test.py` should read near 100% once the release tokens are learned).
-3. Depth: the flow decoder still costs words. If that has not turned by 30k to 40k steps of version 3, look at the flow itself (more steps do not help now; the first guess may be too blurred a start, or the flow needs its loss weighted toward consonant and release frames as the first guess is).
-4. Mud ("harmonics over the gaps" 37 to 38 dB against DiffSinger's 45): no render setting moves it; it should come with training steps and the larger decoder. Watch it at every snapshot.
-5. CH: ask the steering agent for the ruler's reading of CH on real singers; lean the feed only if the lateness is the model's.
-6. When house clips arrive: confirm with `own.py data` that they land in `lib`/`house`, watch words at the next snapshots, then the neutral-against-house listening files.
-7. Invented people: about six hours of making at 2 workers; check `own.py data` in the morning, and that every one has a line in `data-record/altered.jsonl`.
-8. `verify` has measures for `size` and `ref` now (formant position; similarity of a take's speaker embedding to the reference), to be run on version 3.
-9. Voices: once more singers are trained, define mixes in `BUILTIN` and `models/own/voices/*.voice` (husky alto, bright tenor, soft soprano, a bass from the Italian and Spanish singers).
-10. VocalSet: the download stalled at 2.36 of 2.49 GB; resume with `pdl.sh`, unzip to `TEMPORARY/own/data/vocalset/`, prep picks it up.
+1. **Resume training** when `research/voice/LOG.md` has the data agent's line "first pass of the library finished" (both runs are stopped since 00:53: acoustic saved at 20,000, performance model at 31,000). Before starting: `rm -r TEMPORARY/own/data/feat/VS-arpeggios TEMPORARY/own/data/feat/VS-scales`; `python tools/own.py data` to see that house clips landed on `lib`/`house` and what the shares are; `python tools/own.py use device=gpu`. Then the two commands under "Versions". Log the resume with the step numbers; check the header (shares, voices, invented share) and the first 1,000 steps.
+2. **At every 5,000 steps** (the snapshot logs itself): `python tools/judge.py progress` (three seeds), `OWN_ACOUSTIC=acoustic OWN_PITCH=pitch python tools/own.py cast`, `ending_test.py`, `shake3_test.py`. Move the pin (`own.py use newest`, or a numbered pair) when version 3 beats the pinned pair on words, word endings and mud. Watch words as the shares move (rule under "What each batch is made of"); next step up for `world` is 50%.
+3. **The retest** (called by the coordinator after the house material is trained in): the cast on the same lines (`own.py cast --downloads`), the hook neutral against `style=house`, the temp A/B, round 3 of the invented people. Nothing goes to `~/Downloads` before that.
+4. **Round 3's verdict**: if the two invented men are heard as the tenor, cut same-sex copies back to range-teaching only; if the changes of sex are rated 4 or more, let `cross()` copies into training as voices of their own (they are out now).
+5. **Accents**: nothing to train on yet. When the aligner's speech clips and the labelled sung clips arrive: check `own.py data` shows the `spoken` shelf and accents other than `native`, run the held-out test (a voice known from speech only sings the hook), then define the named voices. NUS-48E's clips appear by themselves when its `.txt` timings arrive (`nus.py` in the prep loop); look at the first ones.
+6. **New words** read about half as well as trained words at eighth notes: data (NUS-48E, house, teacher lines with club vocabulary); measure with `word_test.py` at each checkpoint.
+7. Mud ("harmonics over the gaps" 39 dB against DiffSinger's 45): no render setting moves it; it should come with steps and the larger decoder. Depth: the flow still costs a few words (79% at 0.5 against 84% at 0.3); if that has not turned by 40k steps of version 3, look at the flow's loss weights on consonant and release frames.
+8. `own.py check` reads pitch between 30% and 90% of each note including consonant frames, so its "notes within 50 cents" is too low (the evaluation agent's and the steering agent's readings are 11 to 16 cents); read inside vowels from `phones.json` instead.
+9. `verify` for `size`, `ref`, `ending`, `accent` on version 3; CH lateness (waiting for the ruler's reading on real singers); voices in `BUILTIN` for the cast once the listener has chosen among them; a bass for `nox`.
+10. MLX: the coordinator is timing one training step of a network shaped like the acoustic model in MLX against PyTorch on the same chip; nothing is to be ported on speculation. If it wins clearly, the natural moment is the long version 3 run (the model is two classes and a loss; the data pipeline is numpy already).
