@@ -1,14 +1,33 @@
 # House vocals for the own model (`tools/corpus.py`, `tools/align.py`)
 
-Status file of the data agent. A fresh agent can continue from this file alone. Last update: 2026-12-28 00:15.
+Status file of the data agent. A fresh agent can continue from this file alone. Last update: 2026-12-28 00:50.
 
-## Where it stands (read this first)
+## Forecast (read this first)
 
-- **Gate**: nothing past the pilot (30 library tracks) is processed, and no clip is handed to the own model, until the listener has rated the "acapella check" files. `corpus.py confirm "what they said"` lifts it.
-- **Chain in use**: `bs1296` (BS-RoFormer, viperx ep 368). The listener heard one stem of it from their library: "pretty good not bad". `kimbl` (Mel-Band RoFormer, Kim ft2 bleedless) measures the same on the truth test and is 2.3 times faster: the candidate for the full run once their ear has heard it.
-- **Echo removal by a model**: `bs1296+dereverb` was heard and rejected by the listener ("took away voice ... thinner, and it's choppy"); measured on that file: 11.8 dB quieter while singing, sung pitch found in 46% of the file against 77%. The rule now: an echo pass must return a dry voice within 1 dB and with the same share of sung pitch (`corpus.py truth echo NAME`), or it is not used. Fallback already built: repeats, fades and filters are found by rule; what stands alone is cut, the rest goes to the wet tier.
-- **Running now** (one job at a time): `corpus.py pilot` on the 8 library tracks with most singing (100 s each), log in `TEMPORARY/corpus/pilot.log`.
-- **Next, in order**: (1) `truth calibrate` and set `GATE`; `redo` (listens to the pilot's saved stems again with today's rules, no separation); `samples` -> the files in `~/Downloads`. (2) `truth echo dereverb deecho dereverb~50` -> yes or no on echo models. (3) `truth rules` -> how well the repeat, fade and filter rules work. (4) `voices` (sex and same-singer bars). (5) `align.py train --hold EN-Alto-2`, `align.py test --hold`, `align.py train`, `align.py test`; then `corpus.py labels`. (6) finish the pilot, yield and pace numbers here, `kimbl` on the same stretches for a comparison on real records.
+First numbers from the full run (4 library tracks, 5.8 minutes of singing taken; the run prints a fresh forecast any time with `python3 tools/corpus.py status`):
+
+| | now | what it rests on |
+| --- | --- | --- |
+| Share of a track that is singing | 37% | first look at 16 tracks picked at random (0.39 h of 1.05 h) |
+| Kept as clips, of the singing taken | 81% | 200 s of 247 s; the rest: between phrases, no words, too much band |
+| Of that, voice-only and dry (tier `dry`) | 0% so far | every clip so far carries a delay or reverb, or has band audible under it; see "What dry means on real records" |
+| Computing per minute of singing | 2.4 minutes | separation 1.5 (graphics chip, shared with training), listening and labelling 0.6, reading the track and its beat grid 0.3 |
+| Kept singing per hour of computing | 20 minutes | all `wet` so far |
+
+- **Their library (580 tracks, 43.4 hours)**: about 16 hours of singing -> **about 13 hours of clips**, expected nearly all tier `wet` (pitch, timing, phrasing); the `dry` share is not known yet and looks small (under 1 hour). Computing: about 42 hours. **First pass (every track visited once, its clearest 30 to 45 s of singing: all singers in) done around Mon 28 Dec 21:00; everything done around Tue 29 Dec 19:00**, if the job runs without a break.
+- **Web queue as it stands (1197 files)**: 1042 files stated to be voice only (2.1 hours: no separation, about 1.2 hours of computing), 125 full tracks (8.6 hours of music, about 3 hours of singing, about 9 hours of computing), 14 stem pairs (0.9 hours, half an hour). **About 11 hours more: done around Wed 30 Dec 06:00** if run after the library. The acapellas alone could be in within 90 minutes of being started; 250 of them are Spanish and wait for a way to place Spanish sounds (see "Who sings").
+- **What would bring the date forward**, largest first: (1) the graphics chip to itself: the separator ran 1.0 times real time when measured and 0.6 to 0.7 in the run beside the training job; (2) one pass of the separator instead of two halves the largest cost (about 10 hours saved): it measures the same on the truth test but leaves the joins between its 8 s windows unblended, and my cross-faded version measured 0.4 to 3 dB worse, not yet understood: open; (3) this job runs at the lowest priority beside four other heavy jobs on the processor.
+- The forecast is from 4 tracks: treat the hours as good to within a third. It tightens with every batch.
+
+## Where it stands
+
+- **Gate lifted** (00:19, recorded with `corpus.py confirm`): the listener heard a plain separator stem from their library ("pretty good not bad") and asked for all the house material to be brought in before more listening. The checks below decide each clip's tier; nothing waits on their ears.
+- **Running now**: `corpus.py run` on the library since 00:41 (log `data-record/corpus.out`, record `data-record/library.jsonl`, clips staged in `TEMPORARY/corpus/library/KEY/`); and the aligner's training on the processor (`TEMPORARY/corpus/align-train.log`, 82 minutes). Until the aligner is tested and adopted (`align.py test`, `align.py adopt`) clips are staged with `labels: pending` and none is in the own model's folder; the first hand-over after that labels and exports everything staged.
+- **Start**: `CORPUS_DEVICE=mps nohup python3 tools/corpus.py run > data-record/corpus.out 2>&1 &`  **Stop** (after the track in hand; safe to start again, nothing is done twice): `touch data-record/STOP-corpus`.
+- **Order of work** (diversity first): a dozen tracks get their first look, then the clearest stretch of singing of each is taken, six tracks to a batch, low voices (most likely men) first; when every track has been visited, the rest of each track; then the web queue. Each batch ends with one line in `research/voice/LOG.md`.
+- **Chain in use**: `kimbl` (Mel-Band RoFormer, Kim ft2 bleedless) on the graphics chip. It measures the same as `bs1296` (the one the listener heard) on the truth test and runs three times as fast there (1.0 against 0.36 times real time; `bs1296` gains nothing from the chip). Each clip records the chain that made it; `CORPUS_CHAIN=bs1296` switches back.
+- **Echo removal by a model**: `bs1296+dereverb` was heard and rejected by the listener ("took away voice ... thinner, and it's choppy"). The rule: an echo pass must return a dry voice within 1 dB and with the same share of sung pitch (`corpus.py truth echo NAME`), or it is not used. Not yet run for the other models; until then echo is handled by selection only (below).
+- **Next, in order**: (1) aligner: test, adopt, restart the run so clips flow to the own model; (2) `samples` -> six "acapella check" files in `~/Downloads` (for the retest, no longer a gate); (3) `truth echo dereverb deecho` -> yes or no on echo models; (4) `truth rules` -> how well the repeat, fade and filter rules work, minutes each re-tiers; (5) a way to place Spanish sounds; (6) the one-pass separator question.
 
 ## Separator comparison (truth test)
 

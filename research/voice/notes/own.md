@@ -46,9 +46,21 @@ Ideas weighed and not taken, with the reason: attention blocks in the decoder (t
 
 Where it is: `TEMPORARY/own/data/` (`gts/` GTSinger recordings, `dl/` metadata and download parts, `extra/` and `house/` clips from the other agents, `feat/` analysed English clips, `featx/` clips with non-English sounds). Rule: nothing outside `TEMPORARY/` holds training data.
 
-Analysed at midnight: **23.2 hours, 8,000 clips, 16 voices**. Version 2 trains on the English part (13.6 h: EN-Alto-1 3.44 h, EN-Alto-2 4.86 h, EN-Tenor-1 4.76 h, complete, plus teacher clips: 0.4 h so far, arriving at about 360 an hour in `extra/T-azure|T-canary|T-leona|T-tiger`, at most 15% of an acoustic batch, never in the performance model). Version 3 also gets the other GTSinger languages, analysed into `featx/` (so far Italian: two basses and a soprano, 4.95 h; German: soprano and tenor, 2.64 h; Spanish: bass and soprano, 1.95 h; French, Korean, Japanese, Chinese, Russian are arriving: 500 clips per singer, 4 connections, `models/own/src/dl_all.sh`). VocalSet: 2.36 of 2.49 GB (`PAR=4 bash models/own/src/pdl.sh URL TEMPORARY/own/data/dl/VocalSet.zip 2488206010 32`); once the zip exists unzip it to `TEMPORARY/own/data/vocalset/` and prep picks up its vowel takes by itself (`vowel_notes`: one vowel per take, notes found from the pitch; singers `VS-f1` ... `VS-m11`; techniques belt, breathy, fry, straight, vibrato, trill become `tech` flags).
+Analysed at 00:45 on 12-28: **39.4 hours of recordings in 39 voices**: 35 real singers (18 men, 17 women) and the 4 teacher voices (2 and 2); plus 2.6 hours of invented-person copies (2 voices). At midnight the model had heard 3 real singers.
 
-What prep makes of each recording (`own.py prep`, run every two minutes by `models/own/src/loop.sh` with 2 workers at low priority):
+| shelf (`_cat`) | what | hours | voices |
+| --- | --- | --- | --- |
+| `studio` | GTSinger English: EN-Alto-1 3.44 h, EN-Alto-2 4.86 h, EN-Tenor-1 4.76 h (complete). NUS-48E's 12 English singers join this shelf when their phone timings arrive | 13.1 | 3 |
+| `world` | GTSinger in the singers' own languages: Italian (two basses, a soprano) 4.95 h, Korean (two sopranos, a tenor) 4.51 h, French (soprano, tenor) 3.36 h, Spanish (bass, soprano) 2.80 h, German (soprano, tenor) 2.64 h; Japanese and Chinese are fetched and being analysed, Russian arriving (500 clips per singer, `models/own/src/dl_all.sh`). The web collector fetches the clips beyond those 500 into `TEMPORARY/web/gtsinger/` (Spanish first); prep reads them from there | 18.3 | 12 |
+| `vow` | VocalSet: 20 trained singers (9 women `VS-f1..9`, 11 men `VS-m1..11`), one vowel per take on scales, arpeggios and long tones; techniques belt, breathy, fry, straight, vibrato, trill as `tech` flags (`vowel_notes` finds the notes from the pitch). They teach 20 more throats, not words | 7.2 | 20 |
+| `teach` | lines sung by the four DiffSinger voices rated 4, exact timings (`tools/teach.py`, `extra/T-*`): at most 15% of an acoustic batch, never in the performance model | 0.9 | 4 |
+| `lib`, `house`, `song`, `spoken` | vocals from the listener's own house records, other house vocals, other sung music, accented speech: none analysed yet (the data agents are fetching and separating) | 0 | 0 |
+
+Known flaw: 20 VocalSet takes whose file names lack the singer were filed under two false singers (`feat/VS-arpeggios`, `feat/VS-scales`, 0.03 h). Prep now names the singer by folder; delete those two folders at the next restart of training (not while it runs: a running training reads its clips from disk).
+
+**NUS-48E** (12 singers, sung and read English, phone timings by hand): `models/own/src/nus.py` cuts each recording at its silences into clips of 3 to 15 seconds in the data contract (`extra/NUS-SINGER/sNN_KKK.wav` as `studio`; with `--read` the spoken takes as `spoken` under the same singer id; syllables stand in for words; no notes, so acoustic model only; one line per source recording in `data-record/nus48e-cuts.jsonl`). The prep loop runs it every pass. Tested on a made-up annotation only: at 00:45 the recordings of four singers had arrived under `TEMPORARY/web/sets/nus48e/corpus/` without their `.txt` timings, so no clip exists yet. When they do: check `own.py data` shows `NUS-*` voices on the `studio` shelf and listen to one clip against its labels.
+
+What prep makes of each recording (`own.py prep`, run by `models/own/src/loop.sh` with 2 workers at low priority: every pass cuts NUS-48E, analyses every new recording, then spends five minutes on invented-person copies, then waits three minutes):
 
 | file beside `feat/SINGER/NAME` | what |
 | --- | --- |
@@ -59,7 +71,7 @@ What prep makes of each recording (`own.py prep`, run every two minutes by `mode
 | `voice.json` (one per singer) | sex (from the voice type in the name, else from the median pitch) and the range sung (5th to 95th percentile): what an invented person made from this singer must respect |
 | `.alt.npy` | a second mel picture of the same clip at another key (1.5 to 5 semitones up or down: analysed through a longer or shorter window, so harmonics and formants move together, exactly) and/or speed (0.78 to 1.27: frames taken further apart). Which key and speed is fixed per clip (`altp`). 30% of v3's lines use it, with key and speed given to the model as inputs, same singer. This is DiffSinger's random pitch shifting and time stretching; it widens every singer's range and gives the `size` dial |
 
-**The record that outlives the data** (`own.py record`, also run at the end of every prep pass): `data-record/gtsinger.jsonl` and `vocalset.jsonl`, one line per source recording (dataset, singer, file, URL, seconds, date fetched, clips made from it), and `data-record/altered.jsonl`, one line per altered copy (what it was made from, with which settings). Lines are only added or updated. At 23:25: 6,034 GTSinger recordings, 6,110 second analyses (both grow with every prep pass).
+**The record that outlives the data** (`own.py record`, also run at the end of every prep pass): `data-record/gtsinger.jsonl` and `vocalset.jsonl`, one line per source recording (dataset, singer, file, URL, seconds, date fetched, clips made from it), and `data-record/altered.jsonl`, one line per altered copy (what it was made from, with which settings). Lines are only added or updated. At 00:45: 10,232 GTSinger recordings, 3,612 VocalSet recordings (both complete for what is on disk), and the altered copies made so far (grows with every prep pass).
 
 **Emptying the data when training is over**: `python tools/own.py forget` shows what would be deleted and deletes nothing; `python tools/own.py forget --yes` deletes `TEMPORARY/own/data`. It refuses unless the record covers every recording on disk, both models load, the checkpoint carries the consonant lengths, and a test line sings. Not to be run by an agent: the coordinator runs it when the person says training is done.
 
@@ -90,7 +102,23 @@ So inside this rule there is no room for a clearly different higher woman (or lo
 
 Measured on the method (round 2 files): words 100% the same, pitch within 2 cents, breath within 1.7 dB, noise floor within 2.3 dB.
 
-Making them: the prep loop runs `own.py prep --invent` (house vocals first, then English, then the rest; 5 to 8 seconds a clip per worker, so the 8,000 clips analysed now take about six hours at 2 workers). In training (version 3 only: version 2 has no speaker-embedding input and is never shown them): 35% of the lines of a category that has invented people come from them (`INVENT`), never in the performance model (they perform exactly as their originals). The training header, the log line at every growth of the set, and the log line of every snapshot say how many invented voices and hours there are and what share of the lines they are, so words can be read against that share over time. `own.py people WAV [--downloads]` repeats the listening check on any line (it still writes the round 2 settings).
+**The listener after hearing more** (12-28): "the invented people need to be more divergent, right now they're all women that sound kinda like each other, let's add in some men and such"; the goal is "men, women, different races, voices". Two answers:
+
+1. Real different people first (see "Data" and "The cast"): from 9 voices at midnight to 41, drawn singer first.
+2. **Round 3** (`own.py round3 [--downloads]`; new in `alter`: `nasal`, a dip near 1 kHz with half as much added near 280 Hz; `far()`: a same-sex person as different as the rule allows, with brightness, ring, nasality, air and vibrato depth drawn widely; `cross()`: a whole change of sex as its own recipe: the notes go where the other sex sings, formants 2.5 to 3.5 semitones the same way with the high ones a little further, a man darker with more ring, no added air and a narrower vibrato, a woman the reverse). Six files in `~/Downloads` since 00:16, each altered one the best of five draws by measurement, **waiting for the listener's rating**:
+
+| file | settings | words as the original's | speaker model |
+| --- | --- | --- | --- |
+| 1 the real tenor, original | - | - | against his other recordings 0.56 |
+| 2 an invented man, lower | register -2.7, formants -0.8 and -0.7, more ring | 75% | against file 1: 0.87 |
+| 3 an invented man, higher | register +2.8, formants +1.6 and +2.0 | 80% | against file 1: 0.76; against file 2: 0.63 |
+| 4 a man made from a woman | register -11.6, formants -2.9 and -3.4, darker, vibrato 0.9 | 93% | against his source singer's other recordings 0.31 (untouched 0.73); the real men's average voices 0.41, the real women's 0.22 |
+| 5 a woman made from the tenor | register +4.4, formants +2.5 and +3.2, air | 88% | the real women 0.50, the real men 0.44; still 0.60 against file 1 |
+| 6 a woman made from a woman, as different as the rule allows | register -2.9, formants -1.6 and -1.8, nasal dip 5 dB, more ring | 100% | against her source singer's other recordings 0.53 (untouched 0.73); against file 4, made from the same line, 0.50 |
+
+Yardstick on the same speaker model: two recordings of one real singer 0.65; the two real altos 0.49; an alto against the tenor 0.21 to 0.28. Honest reading: **the target (invented people as far apart as two real singers) is not met by same-sex copies inside the quality rule**: the two invented men still read as the tenor (0.87, 0.76) and as each other (0.63). A change of sex moves a voice a long way (0.31 against the source singer), and the more different woman reaches the two-altos distance. Pitch stays within 2 cents of where it was moved. Until the listener rates round 3, copies that change sex stay out of training; same-sex copies inside the band stay in (they teach range with a natural throat). If files 2 and 3 are heard as "the same man", the conclusion stands that only real singers make new people, and the making of same-sex copies can be cut back further.
+
+Making them: the prep loop runs `own.py prep --invent` for five minutes a pass, after every real recording is analysed (house vocals first, then English, then the rest; 5 to 8 seconds a clip per worker). In training (version 3 only): invented people are drawn in proportion to what exists of them, at most 35% of the lines of a shelf (`INVENT`, `invp`; 6% of all lines at 00:45), never in the performance model (they perform exactly as their originals). The training header, the log line at every growth of the set, and the log line of every snapshot say how many invented voices and hours there are and what share of the lines they are, so words can be read against that share over time. `own.py people WAV [--downloads]` repeats the round 2 check on any line.
 
 ## Word endings ("doesn't finish the consonants at the end of words")
 
@@ -130,19 +158,28 @@ Put each clip in `TEMPORARY/own/data/extra/SINGER/NAME.wav` (studio, teacher) or
 - Check a batch: `python tools/own.py prep` must not print `skip` for it; `python tools/own.py data` lists hours per category and the share of each batch.
 - Records of sources: each agent writes its own `data-record/*.jsonl`; the second analyses and invented copies of every clip are recorded by `own.py record` in `data-record/altered.jsonl`.
 
-## House flavour: what each batch is made of
+## What each batch is made of (house flavour, and many singers)
 
-The person: "studio singers is totally fine, house is for extra flavour"; then "i want a very high representation of acapellas from our own house tracks". Categories (`_cat`): `lib` = vocals from the listener's own house records, `house` = other house vocals, `song` = other sung music, `teach` = teacher clips, `studio` = the rest. Shares (`SHARE` in `tools/own.py`), each reached once the category holds "enough" hours and smaller in proportion below that, so a few minutes of house are not repeated until memorised:
+The person: "studio singers is totally fine, house is for extra flavour"; then "i want a very high representation of acapellas from our own house tracks"; then (12-28) "way more data from the house music set ... introduce a lot more diversity at a much higher rate because it seems to be converging on the same set of female voices". So: the three English studio singers are the floor that keeps words right, not the bulk; everything else gets its share as soon as it exists.
 
-| category | acoustic batch (dry tier only) | enough | performance batch (dry and wet) | enough |
+Shelves (`_cat`): `lib` = vocals from the listener's own house records, `house` = other house vocals, `song` = other sung music, `spoken` = accented speech, `teach` = teacher clips, `world` = studio singers in other languages, `vow` = vowel takes without words, `studio` = English studio singing. Shares (`SHARE` in `tools/own.py`), each reached once the shelf holds "enough" hours and smaller in proportion below that, so a few minutes of house are not repeated until memorised:
+
+| shelf | acoustic batch (dry tier only) | enough | performance batch (dry and wet) | enough |
 | --- | --- | --- | --- | --- |
 | lib | 35% | 1 h | 50% | 0.5 h |
 | house | 20% | 2 h | 30% | 1 h |
-| song | 10% | 3 h | 5% | 3 h |
+| world | 40% (20% until 00:33) | 4 h | 35% (was 15%) | 4 h |
+| vow | 12% (was 6%) | 1 h | never (no written notes) | |
 | teach | 15% | 1.5 h | never | |
-| studio | what is left (at least 25%) | | what is left (at least 15%) | |
+| spoken | 10% | 2 h | never | |
+| song | 10% | 3 h | 5% | 3 h |
+| studio | what is left, never under 15% of the batch (`FLOOR`) | | what is left, never under 10% | |
 
-Inside a category 35% of the lines come from its invented people (`INVENT`, where it has any), and 30% of all lines are a second analysis (`ALT`); teacher clips reach their 15% at 1.5 hours. The evidence rule for raising or lowering shares: every 5,000 steps the snapshot writes the words understood on the hook to `models/own/logs/renders.log` and the log; if words fall by more than 10 points after house joins, lower `lib` and `house` in `SHARE` and restart.
+`lib` and `house` keep their full share (55% of an acoustic batch once both exist: "half or more"); the others divide what is left in these proportions. **Today** (no house clips yet): acoustic teach 9%, world 40%, vow 12%, studio 39%; performance world 35%, studio 65%. With house in and every shelf full it becomes lib 33%, house 19%, world 15%, studio 15%, teach 6%, vow 5%, spoken 4%, song 4% (acoustic): house vocals 52% of every batch.
+
+**Lines are drawn singer first** inside a shelf (`D.draw`): a singer's chance is the square root of their hours, so twelve world singers with one to two hours each are all heard in every few batches and the three English singers with 13 hours do not drown them (11 different singers in a batch of 24). Invented people are drawn in proportion to what exists of them, at most 35% of a shelf's lines (`INVENT`, `invp`); 30% of all lines are a second analysis (`ALT`). A clip sung with vibrato, trill, fry or a slide never loses its technique flag (`STRONG`): the flag is otherwise dropped 15% of the time so that "no technique" sings plainly, and those clips must not leak into that plain voice.
+
+The evidence rule for moving shares: every 5,000 steps the snapshot writes the words understood on the hook to `models/own/logs/renders.log` and the log, with what the batches were made of; three-seed numbers come from `judge.py progress`. If words on the three-seed numbers fall by more than 10 points and stay there for two checkpoints after a share moved, move it half way back and restart. Next step up, if words hold at 25,000 and 30,000: `world` to 50%.
 
 The dial: both models take the style. At render time it is a direction with an amount: `style=house`, `style=house:1.5`, `style=house:.5` (`_style` moves the style vector from studio toward house by that factor), per take or for a whole render (`--set style=house`). Meaningless until house clips are trained in.
 
@@ -165,12 +202,15 @@ Proof once house data is in: the same hook neutral and house (`style=house`, `ho
     python tools/own.py verify [VOICE] [NOTE]      # does each control do what it says
     python tools/own.py sweep scores/grid.txt [SETTINGS...]   # sing the score with each setting, one line of measures each (models/own/logs/sweep.log)
     python tools/own.py demo KEY LOW HIGH [VOICE] [--out FILE]   # one file that proves a control: the same line and seed at LOW, then at HIGH, with what changed
-    python tools/own.py snap TAG [--downloads LABEL] | try "words" VOICE NOTE | voices | people WAV [--downloads]
+    python tools/own.py snap TAG [--downloads LABEL] | try "words" VOICE NOTE | voices | people WAV [--downloads] | round3 [--downloads]
+    python tools/own.py use [acoustic=NAME pitch=NAME | newest]   # which checkpoints a render sings with when none is named
+    OWN_ACOUSTIC=acoustic OWN_PITCH=pitch python tools/own.py cast [--seeds N] [--downloads]   # the same two lines in every cast voice the newest save has learned, measured
+    python models/own/src/nus.py [--read]          # NUS-48E -> clips in the data contract (the prep loop runs it)
     python tools/judge.py progress | sweep          # the evaluation agent's scoreboard (a minute) and three-seed sweep (six minutes): the numbers a take is judged by before it is sent
 
 `--steps` is "this many more". Both runs resume from `models/own/ckpt/{acoustic,pitch}.pt`, rewritten every 1000 steps; numbered copies and a snapshot (first lines + `scores/grid.txt` into `sounds/grid-own`, measured into `models/own/logs/renders.log` and one line of `research/voice/LOG.md`) every 5000; snapshots are named after both models (`stepN-perfM`: acoustic step N, performance model step M). `--as NAME` trains into another checkpoint, `--from NAME` starts from one, `--only house` restricts the data, `--grow` moves a checkpoint to the newest shape. Logs: `models/own/logs/train-*.log` (loss: smooth picture, flow), `run-*.out`, `prep.log`, `renders.log`, `verify.log`. Speed: v2 0.14 s/step alone at batch 16 (30k frames/s), 0.25 to 0.4 at batch 24 with the performance model and prep running.
 
-Machine rules (from the coordinator): prep at 2 workers, downloads at 4 connections or fewer, test renders one at a time with `nice -n 10`, check `memory_pressure | tail -1` before anything large. Scripts live in `models/own/src/` (`patch/` holds the patches that turned v2's code into v3's; `test_next.py` re-checks prep, the training set, batches and growing).
+Machine rules (from the coordinator): the machine serves the data work first. Every process `tools/own.py` starts keeps to two processor threads (`OWN_THREADS`, set at the top of the file); prep at 2 workers, downloads at 4 connections or fewer, test renders one at a time with `nice -n 10`, check `memory_pressure | tail -1` before anything large. The graphics chip is shared with the aligner's training, the separation and every test render: the acoustic run goes from 0.3 s a step alone to over 2 s when four jobs share it. Both runs can be stopped after any save and continued (see "Versions"). Scripts live in `models/own/src/` (`patch/` holds the patches that turned v2's code into v3's; `test_next.py` re-checks prep, the training set, batches and growing).
 
 ## Render settings (for sweeps and for the evaluation agent)
 
@@ -178,7 +218,8 @@ Every key can be set for a whole render without touching the score: `python tool
 
 | key | range (default) | what it does |
 | --- | --- | --- |
-| `depth` | 0..1 (.5) | how much the flow decoder re-imagines of the smooth first guess: 0 = smooth and plain, 1 = everything from noise. Early in training depth costs words (step 7,000, three seeds: 0 gives 90 to 93%, .5 gives 74 to 80%, .7 gives 36 to 43%); pick it per checkpoint by the sweep |
+| `depth` | 0..1 (.3) | how much the flow decoder re-imagines of the smooth first guess: 0 = smooth and plain, 1 = everything from noise. Depth costs words early in training (step 7,000, three seeds: 0 gives 90 to 93%, .5 gives 74 to 80%, .7 gives 36 to 43%); at step 15,000: 0 gives 84% and 3.3 of 6 word endings, .3 gives 84% and 4 of 6, .5 gives 79% and 4. Default lowered from .5 to .3 on that; pick it per checkpoint by the sweep |
+| `temp` | 0..1 (.6) | how large the chance is that the flow decoder starts from. 1 = as trained; lower = steadier loudness inside held notes with the decoder's detail and the word endings kept. At .6 the flutter equals a real alto's (see "Shake") |
 | `sharp` | 1..3 (1) | guidance: pushes the sound away from the average; costs 2x time |
 | `steps` | 8..64 (24) | solver steps |
 | `life` | 0..2 (1) | loudness, breath and tension movement inside notes and phrases |
@@ -187,7 +228,8 @@ Every key can be set for a whole render without touching the score: `python tool
 | `clarity` | -2..2 (0) | consonant firmness. On version 2 anything above 0 costs words (it fills in the silence of stops); leave it at 0 until version 3, where it acts on the release only |
 | `ending` | -1..1 (0) | version 3: 0 releases every final stop before a rest, -1 leaves endings as people often leave them, 1 also releases the ones people swallow |
 | `energy`, `breath`, `tension` | -3..3 (0) | expression, in that singer's standard deviations |
-| `style` | studio, house, house:1.5 ... (studio) | which world it is sung in |
+| `style` | studio, house, house:1.5 ... (studio) | which world it is sung in (nothing but studio is learned yet) |
+| `accent` | american, southern, london, caribbean, westafrican, spanish, native, with an amount as in `london:0.7` | version 3: how the words are pronounced. An accent no clip was labelled with is refused with a clear message; today none is learned |
 | `tech` | names joined by + | mix falsetto breathy pharyngeal vibrato glissando (belt fry straight trill once VocalSet is in) |
 | `mix` | SINGER:W,... | singer blend; `--voice NAME` picks a named voice instead |
 | `ref` | a path, or a name in `cast/` | v3: the voice on a recording (sung or spoken); `--voice cast/NAME/ref.wav` works too. On v2 it takes the three most similar singers it knows |

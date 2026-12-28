@@ -1,27 +1,106 @@
 # Web sources of sung vocals (`tools/gather.py`)
 
-Status file of the web collector. A fresh agent can continue from this file alone. Last update: 2026-12-28 00:20.
+Status file of the web collector. A fresh agent can continue from this file alone. Written 2026-12-28 00:55; the three tables between the markers are rewritten by the running job every 15 minutes.
 
-## Report (numbers at 00:15; live numbers: `python3 tools/gather.py status`)
+## Forecast
 
-| Source | Files | Hours | GB | Voice only / full tracks | Metadata that came with it | State |
+<!-- forecast -->
+Made 12-28 00:54 by `python3 tools/gather.py forecast`; the job rewrites it every 15 minutes. Rate: the current run of each source, from the times in the record; "assumed" where a source has not run yet. Times are this computer's clock.
+
+| What is complete | When |
+| --- | --- |
+| Every ccMixter uploader once: house and dance first, then every other sung style (a new singer with almost every file) | 12-28 03:21 |
+| Every house, dance and regional acapella of ccMixter (second and later ones of the same uploaders) | 12-28 06:12 |
+| Every sung acapella of ccMixter in a compressed copy | 12-28 20:16 |
+| Jamendo tracks with a voice tag in regional, house and dance styles | 12-28 05:32 |
+| True voice files of the MUSDB18-HQ songs and the NUS-48E singers | 12-28 01:09 |
+| First 20 minutes of every accent and sex (speech) | 12-28 05:42 |
+
+| Lane (connections) | Source | Part, in the order it is fetched | Files left | GB left | Rate | Done by |
 | --- | --- | --- | --- | --- | --- | --- |
-| ccMixter | 17 | 0.6 | 0.28 | 15 voice only, 2 full mixes kept as truth pairs | licence, tags, uploader notes (22 of 22 files; 18 look like they hold the words), BPM (10), sex of singer from tags (18), the site's own sha1 (checked, all match) | fetching, 10 to 50 KB/s per connection; 4,363 sung uploads to go through |
-| Sample packs | 548 | 0.4 | 0.18 | all voice only (short sung phrases) | folder style (house, disco, trance and others), sex as the pack states it, licence | fetching, 1,595 files, 640 MB planned |
-| GTSinger, the part the model's downloader leaves out | 93 | 0.3 | 0.14 | all voice only, studio | singer id, voice type (sex), language, technique flags; words, phonemes, timings and notes are in the dataset's own list | fetching, Spanish first; 15,699 clips, about 44 hours, 25 GB planned |
-| MUSDB18-HQ | 28 | 1.8 | 1.16 | 14 voices with their 14 mixes | song and artist, test or train half | paused behind the diversity lanes; 200 files, 5.5 GB planned |
-| MTG-Jamendo | 125 | 8.6 | 0.77 | all full tracks, a voice tag on each so far | style, instrument and mood tags, licence read from the file's own tags, release date | paused behind the sample packs; next tiers: regional styles first |
-| NUS-48E | 0 | | | voice only, studio, English, 12 singers | phone timings made by hand, word timings | queued |
-| Internet Archive net labels | 0 | | | full tracks | licence, subjects, the site's sha1 | queued last in its lane |
-| Free Music Archive | 0 | | | full tracks | | tables fetched, source not written yet |
-| SoundCloud | 0 | | | | | needs an account (see below) |
-| Total | 811 | 11.7 | 2.5 | 656 voice-only files, 14 truth pairs, 125 full tracks | | one job running |
+| acapellas (4) | ccmixter | uploads not listed yet | 9 | 0.00 | 0.26 MB/s | not sized yet |
+| acapellas (4) | ccmixter | first acapella of each uploader: house, dance, 120 to 130 BPM, language or regional style tag | 163 | 0.79 | 0.26 MB/s | 12-28 01:44 |
+| acapellas (4) | ccmixter | first acapella of each uploader: electronic, pop, soul | 47 | 0.20 | 0.26 MB/s | 12-28 01:57 |
+| acapellas (4) | ccmixter | first acapella of each uploader: other sung | 358 | 1.32 | 0.26 MB/s | 12-28 03:21 |
+| acapellas (4) | ccmixter | further acapellas: house, dance, 120 to 130 BPM, language or regional style tag | 496 | 2.68 | 0.26 MB/s | 12-28 06:12 |
+| acapellas (4) | ccmixter | first acapella of each uploader: rap | 33 | 0.10 | 0.26 MB/s | 12-28 06:19 |
+| acapellas (4) | ccmixter | further acapellas: electronic, pop, soul | 280 | 1.27 | 0.26 MB/s | 12-28 07:40 |
+| acapellas (4) | ccmixter | further acapellas: other sung | 2046 | 10.00 | 0.26 MB/s | 12-28 18:18 |
+| acapellas (4) | ccmixter | further acapellas: rap | 426 | 1.83 | 0.26 MB/s | 12-28 20:16 |
+| acapellas (4) | ccmixter | other files of the same uploads (second takes, small zips, text) | 2960 | 16.72 | 0.26 MB/s | 12-29 14:04 |
+| acapellas (4) | ccmixter | lossless files and larger zips | 1378 | 28.66 | 0.26 MB/s | 12-30 20:34 |
+| tracks (1) | jamendo | regional styles and house family with a voice tag, reggaeton, dancehall: first track of each artist | 7 | 0.04 | 0.50 MB/s | 12-28 00:55 |
+| tracks (1) | jamendo | regional styles and house family with a voice tag, reggaeton, dancehall: further tracks | 483 | 2.58 | 0.50 MB/s | 12-28 02:21 |
+| tracks (1) | jamendo | dance, club, disco, trance with a voice tag: first track of each artist | 151 | 0.94 | 0.50 MB/s | 12-28 02:53 |
+| tracks (1) | jamendo | dance, club, disco, trance with a voice tag: further tracks | 910 | 4.77 | 0.50 MB/s | 12-28 05:32 |
+| tracks (1) | archive | releases tagged vocal | 184 | 1.43 | 0.06 MB/s assumed | 12-28 12:46 |
+| tracks (1) | jamendo | house, voice unknown: first track of each artist | 252 | 1.71 | 0.50 MB/s | 12-28 13:43 |
+| tracks (1) | jamendo | house, voice unknown: further tracks | 1088 | 7.67 | 0.50 MB/s | 12-28 17:59 |
+| tracks (1) | jamendo | dance, club, disco, trance, voice unknown: first track of each artist | 411 | 2.72 | 0.50 MB/s | 12-28 19:30 |
+| tracks (1) | jamendo | dance, club, disco, trance, voice unknown: further tracks | 1801 | 12.61 | 0.50 MB/s | 12-29 02:30 |
+| tracks (1) | jamendo | other styles, tagged with a voice: first track of each artist | 99 | 0.53 | 0.50 MB/s | 12-29 02:48 |
+| tracks (1) | jamendo | other styles, tagged with a voice: further tracks | 272 | 1.45 | 0.50 MB/s | 12-29 03:36 |
+| tracks (1) | jamendo | house family tagged with instruments but no voice: first track of each artist | 389 | 2.41 | 0.50 MB/s | 12-29 04:57 |
+| tracks (1) | jamendo | house family tagged with instruments but no voice: further tracks | 2072 | 12.69 | 0.50 MB/s | 12-29 12:00 |
+| tracks (1) | archive | house of every kind | 375 | 3.58 | 0.06 MB/s assumed | 12-30 06:05 |
+| tracks (1) | archive | releases not looked at yet | 3101 | 0.00 | 0.06 MB/s assumed | not sized yet |
+| voices (1) | stems | voice of each song | 116 | 4.77 | 5.33 MB/s | 12-28 01:09 |
+| voices (1) | speech | accented English: first 20 minutes of each accent and sex | 3557 | 1.84 | 0.19 MB/s | 12-28 03:50 |
+| voices (1) | speech | Latin American Spanish: first 20 minutes of each accent and sex | 2405 | 1.27 | 0.19 MB/s | 12-28 05:42 |
+| voices (1) | packs | other styles and ad-libs | 209 | 0.17 | 0.39 MB/s | 12-28 05:49 |
+| voices (1) | gtsinger-more | first 60 more clips of each singer | 780 | 1.12 | 0.63 MB/s | 12-28 06:19 |
+| voices (1) | speech | accented English: the rest, up to the hours wanted | 19233 | 10.78 | 0.19 MB/s | 12-28 22:04 |
+| voices (1) | speech | Latin American Spanish: the rest, up to the hours wanted | 4776 | 2.53 | 0.19 MB/s | 12-29 01:47 |
+| voices (1) | stems | mix of each test song | 36 | 1.62 | 5.30 MB/s | 12-29 01:52 |
+| voices (1) | gtsinger-more | the rest, 60 clips of each singer in turn | 14438 | 18.55 | 0.63 MB/s | 12-29 10:04 |
+| all lanes | | | | 161.4 | | 12-30 20:34 |
+<!-- /forecast -->
 
-Verified means I ran it and looked at the result: every file in the record was fetched, its length and format read with ffprobe, its sha1 taken; zip members were checked against the zip's own checksum; ccMixter files against the site's sha1. Not verified by anyone yet: that a "voice only" file really holds only a voice (nothing was listened to or analysed, that is the data agent's job).
+How to read it. The first table is the answer to "when can we listen again": its rows are in the order the material arrives, and each is complete at the time shown if the line keeps its present speed (it has varied by a factor of three within an hour tonight, so read the times as plus or minus a third). The last rows of the long table (second copies, lossless files, tracks with no sign of a voice) are depth, not new people, and nobody needs to wait for them; the whole plan is larger than the 120 GB limit, at which the tool stops by itself.
 
-## Voices by sex, language and accent (`python3 tools/gather.py voices`, at 00:15)
+My recommendation for the retest: when "every ccMixter uploader once" and the MUSDB18-HQ voices are in. That is the point where the collection holds the most different real singers these sources can give; everything after adds more minutes of the same people.
 
-Voice-only files only. Full tracks are not counted, since nobody knows yet who sings on them. "Hint" means a style or language tag, not a statement about the singer.
+## What is on disk
+
+<!-- status -->
+Made 12-28 00:54.
+
+```
+source        files    hours       GB  acapella     stems   track   on disk GB
+ccmixter         75      3.0     0.51        73         2       0   0.51
+packs          1386      1.0     0.51      1386         0       0   0.51
+gtsinger-more     481      1.4     0.75       481         0       0   0.75
+speech          229      0.3     0.09         0         0       0   0.09
+sets            148      1.9     1.10        48         0       0   1.10
+stems            49      3.3     2.08         0        49       0   2.08
+jamendo         201     13.6     1.20         0         0     201   1.20
+total          2569     24.5     6.23
+TEMPORARY/web holds 6.29 GB (limit 120 GB)
+
+```
+<!-- /status -->
+
+| Source | Voice only or full tracks | What came with the files | State |
+| --- | --- | --- | --- |
+| ccMixter | voice only as delivered; a full mix is kept beside it when one has the same length (truth pair) | licence, tags, uploader notes (often the words, tempo, key), BPM, sex of the singer from tags, the site's own sha1 (checked) | fetching, 4 connections |
+| Free vocal sample packs | voice only, short sung phrases and ad-libs | style folder, sex as the pack states it, licence, BPM from the file name | house, disco and trance folders done; the rest queued |
+| NUS-48E | voice only, studio, 12 singers, English | phone timings made by hand, word timings | done |
+| MUSDB18-HQ | true voice file of each song, and the mix for the test half | song, test or train half | 14 pairs on disk; the other 136 voices are next in the voices lane |
+| Accented speech (OpenSLR 70, 83, 61, 71 to 75; L2-ARCTIC) | spoken, one person per file | accent and sex as the set states them, speaker id, the sentence list, licence | fetching the first 20 minutes of each accent and sex |
+| GTSinger, the part the model's downloader leaves out | voice only, studio | singer id, voice type, language; words, phonemes, timings and notes in the dataset's own list | 481 clips; the rest waits (same singers the model already has) |
+| MTG-Jamendo | full tracks | style, instrument and mood tags, licence read from each file, release date | fetching the tracks with a voice tag, one per artist first |
+| Internet Archive net labels | full tracks | licence, subjects, the site's sha1 | queued behind the voice-tagged Jamendo tracks |
+| Free Music Archive | full tracks | | tables fetched, source not written |
+| SoundCloud | | | needs an account (below) |
+
+Verified means I ran it and looked at the result: every file in the record was fetched, its length and format read with ffprobe, its sha1 taken; zip members were checked against the zip's own checksum; ccMixter files against the site's sha1. Not verified by anyone yet: that a "voice only" file really holds only a voice (nothing was listened to or analysed, that is the data agent's job), and that a ccMixter uploader is the singer (usually so, not always).
+
+## Voices by sex, language and accent
+
+Voice-only files only. Full tracks are not counted, since nobody knows yet who sings on them. "Hint" means a style or language tag on the upload, not a statement about the singer. For ccMixter the count is uploaders.
+
+<!-- voices -->
+Made 12-28 00:54.
 
 | Where | Sex | Language | Accent | Singers or speakers | Hours |
 | --- | --- | --- | --- | --- | --- |
@@ -29,78 +108,126 @@ Voice-only files only. Full tracks are not counted, since nobody knows yet who s
 | GTSinger, fetched by the model | male | de | not stated | 1 | 1.3 |
 | GTSinger, fetched by the model | female | en | not stated | 2 | 8.3 |
 | GTSinger, fetched by the model | male | en | not stated | 1 | 4.8 |
-| GTSinger, fetched by the model | female | es | not stated | 1 | 0.9 |
-| GTSinger, fetched by the model | male | es | not stated | 1 | 1.2 |
+| GTSinger, fetched by the model | female | es | not stated | 1 | 1.5 |
+| GTSinger, fetched by the model | male | es | not stated | 1 | 1.3 |
+| GTSinger, fetched by the model | female | fr | not stated | 1 | 1.6 |
+| GTSinger, fetched by the model | male | fr | not stated | 1 | 1.8 |
 | GTSinger, fetched by the model | female | it | not stated | 1 | 1.4 |
 | GTSinger, fetched by the model | male | it | not stated | 2 | 3.5 |
-| GTSinger, fetched here | female | es | not stated | 1 | 0.3 |
-| MUSDB18-HQ voices | not stated | not stated | not stated | 13 | 0.9 |
-| ccMixter | female | not stated | not stated | 1 | 0.3 |
-| ccMixter | not stated | not stated | not stated | 1 | 0.1 |
-| Sample packs | female | not stated | not stated | 1 | 0.4 |
+| GTSinger, fetched by the model | female | ja | not stated | 1 | 1.6 |
+| GTSinger, fetched by the model | male | ja | not stated | 1 | 1.7 |
+| GTSinger, fetched by the model | female | ko | not stated | 2 | 2.7 |
+| GTSinger, fetched by the model | male | ko | not stated | 1 | 1.8 |
+| GTSinger, fetched by the model | female | ru | not stated | 1 | 1.3 |
+| GTSinger, fetched by the model | female | zh | not stated | 1 | 1.2 |
+| GTSinger, fetched by the model | male | zh | not stated | 1 | 1.1 |
+| GTSinger, fetched here | female | es | not stated | 1 | 1.4 |
+| MUSDB18-HQ voices | not stated | not stated | not stated | 32 | 2.4 |
+| NUS-48E | not stated | en | not stated | 12 | 1.9 |
+| ccmixter | not stated | en | hint: British | 1 | 0.0 |
+| ccmixter | female | es | hint: sung in Spanish | 2 | 0.1 |
+| ccmixter | male | es | hint: sung in Spanish | 5 | 0.2 |
+| ccmixter | female | es+la | hint: Latin style; sung in Spanish | 1 | 0.0 |
+| ccmixter | male | es+la | hint: Latin style; sung in Spanish | 1 | 0.0 |
+| ccmixter | female | la | hint: Latin style | 3 | 0.1 |
+| ccmixter | male | la | hint: Latin style | 3 | 0.1 |
+| ccmixter | not stated | la | hint: Latin style | 1 | 0.0 |
+| ccmixter | female | not stated | hint: Caribbean style | 3 | 0.3 |
+| ccmixter | female | not stated | hint: Latin style | 1 | 0.0 |
+| ccmixter | female | not stated | not stated | 1 | 0.3 |
+| ccmixter | female+male | not stated | hint: UK style | 1 | 0.1 |
+| ccmixter | male | not stated | hint: Caribbean style | 8 | 0.5 |
+| ccmixter | male | not stated | hint: UK style | 2 | 0.1 |
+| ccmixter | male | not stated | not stated | 20 | 0.8 |
+| ccmixter | not stated | not stated | hint: British | 1 | 0.0 |
+| ccmixter | not stated | not stated | hint: Caribbean style | 3 | 0.1 |
+| ccmixter | not stated | not stated | not stated | 1 | 0.1 |
+| sample packs | female | not stated | not stated | 1 | 1.0 |
+| sample packs | not stated | not stated | not stated | 1 | 0.0 |
+| speech: L2-ARCTIC | female | en | Spanish first language, speaking English | 1 | 0.3 |
 
-The gap, plainly: no voice in the collection has a stated accent yet. No Spanish-accented English, no London, Caribbean or West African English. What exists that would fill it is under "Diversity lanes" below.
+<!-- /voices -->
+
+The gap, plainly: sung voices with a stated accent do not exist in any source found. What the sources give instead: sung material in the styles (ccMixter tags: spanish 45, reggae 40, latin 24, british 14, dancehall 13, reggaeton 3, grime 2, garage 1; Jamendo: 48 voice-tagged tracks in regional styles and 518 reggaeton, dancehall and ragga tracks), and spoken voices with a stated accent (the speech sets). No open set labels London or multicultural London English; "Southern English" is the nearest label. Caribbean English exists only inside one conversational set that comes as a single 6 GB archive (not taken yet). Men: ccMixter uploads tagged as a male voice are fetched first inside every group.
 
 ## How to resume (exact commands, from the repo folder)
 
     python3 tools/gather.py status                                                   # what is recorded, is the job alive
-    python3 tools/gather.py voices                                                   # the table above
+    python3 tools/gather.py forecast                                                 # what is left, the rate, when each part ends (--write puts it in this file)
+    python3 tools/gather.py voices                                                   # the voices table
     nohup nice -n 10 python3 tools/gather.py all > data-record/gather.out 2>&1 &     # the one background job; safe to start again
-    touch data-record/STOP                                                           # stop it cleanly (remove the file before starting again)
+    touch data-record/STOP                                                           # stop it cleanly; wait until status says "not running", then delete the file before starting again
     python3 tools/gather.py SOURCE --dry                                             # list what one source would fetch
 
-`all` runs the lanes in `LANES` side by side (one process per source, never two on one source), each lane's sources in order. The plan is read again every minute: a source added to a lane while the job runs is picked up with no restart; to make a lane start over from its first unfinished source, kill that source's process (its pid is in `data-record/lock-SOURCE`) and the job restarts the lane in 20 seconds. Everything is skipped that the record already holds; half-fetched files continue from their `.part`.
+`all` runs the lanes in `LANES` side by side, each lane's entries in order, one process per source, never two on one source. An entry `SOURCE:TEXT` takes only the parts of that source whose name (as the forecast prints it) holds TEXT, so the valuable part of a source can run before the bulk of another. The plan is read again every minute: an entry added to a lane is picked up with no restart. To change lane names or connection counts, stop the job and start it again; half-fetched files continue from their `.part`, and everything the record holds is skipped.
 
-Lanes now (3 connections; a fourth is left free for looking around): `voices` ccMixter (1) · `tracks` sample packs, then Jamendo (1) · `stems` GTSinger, NUS-48E, MUSDB18-HQ, Internet Archive (1). When no agent is exploring, set ccMixter to 2 in `LANES` and kill the ccMixter process so it restarts with 2.
+Lanes now, 6 connections in all (the limit was raised to 6 on 12-28):
 
-Note for the coordinator: the model's own downloader (`models/own/src/dl_all.sh`) runs with 4 connections of its own on the same line, so the computer is above 4 connections in total whenever both jobs run.
+- `acapellas`, 4 connections: ccMixter.
+- `tracks`, 1: Jamendo tracks with a voice tag, then Internet Archive releases tagged vocal, then the rest of Jamendo, then the rest of the Archive.
+- `voices`, 1: NUS-48E, MUSDB18-HQ voices, speech (first 20 minutes of each accent and sex), the rest of the sample packs, GTSinger (60 more clips per singer), then the rest of speech, the MUSDB mixes, the rest of GTSinger.
+
+Note for the coordinator: the model's own downloader (`models/own/src/dl_all.sh`) runs with 4 connections of its own on the same line, so the computer is above 6 connections in total whenever both jobs run.
+
+## Order inside each source: many people first
+
+- **ccMixter.** The uploader is usually the singer. So: the first acapella of every uploader (the smallest compressed voice file of their best-placed upload), house, dance, 120 to 130 BPM and language or regional tags first, then electronic, pop and soul, then every other sung style; uploads tagged as a male voice first inside each group. Then the further acapellas of the house and dance uploaders, the first of each rap uploader, further acapellas of the other groups, then other files of the same uploads (second takes, small zips, text, the mix), and last lossless copies and larger zips.
+- **Jamendo.** One track per artist first inside each group. Groups: regional styles with a voice tag, reggaeton, dancehall, ragga, house family with a voice tag; dance, club, disco, trance with a voice tag; house with no instrument tags; dance and the rest with no instrument tags; other styles with a voice tag; house family tagged with instruments but no voice. Tracks with a voice tag come before house tracks where the voice is unknown, because on this line a track without a voice is wasted hours.
+- **Speech.** Inside each accent and sex the speakers take turns, clip by clip, so every speaker is present after the first minutes. First 20 minutes of every accent and sex across all sets, then the rest up to 5 hours each (1 hour for each Latin American Spanish set).
+- **GTSinger.** 60 clips per singer per round, all 14 singers in turn.
+
+## Speed: what was tested (asked 12-28 00:17)
+
+- **Is ccMixter's limit per connection?** Yes, and connections add up. One connection alone: 52 KB/s. Three at once: 84 + 61 + 56. Five at once: 55 + 61 + 72 + 58 + 133. Inside the job with 4 connections: about 0.2 MB/s. No refusal seen at five; the job uses 4.
+- **Another host for the same files?** No. Every file address in the listing (11,580 files of 4,354 uploads) is on the one site, which is one machine with one address and no delivery network; its `http`, `https` and `www` names are the same machine at the same speed. The Internet Archive has no ccMixter collection: 397 audio items mention the site (remix albums and compilations by members), 24 of them mention acapellas, none is a copy of the acapella catalogue.
+- **A bulk or torrent offer?** None found: nothing on the site's listing, nothing on the Internet Archive, nothing in a web search. Two third-party batch downloaders exist; they use the same query service, so the same speed.
+- **So the answer is order**, as above: 190 house and dance uploaders' first acapellas are 0.9 GB, all 595 uploaders once are 2.5 GB, against 18 GB for every compressed acapella and 64 GB for everything.
+- Jamendo delivers 0.3 to 0.5 MB/s on one connection, Hugging Face 0.5 to 3.5, the speech mirrors 0.15 to 0.2 (three mirrors, the tool takes the first that answers: 191, 123 and 80 KB/s were measured), archive.org 0.06.
 
 ## What the record holds
 
-`data-record/SOURCE.jsonl` (ccmixter, packs, gtsinger-more, sets, stems, jamendo, archive), one line per file: source, page url, file url, title and artist as given, licence and licence url, tags, bpm (and where it came from), key, language, sex, accent ("not stated" unless the source states it) and accent_hint (a tag that points to a language or regional style), the uploader's notes, whether the notes look like they hold the words, has_voice, kind (`acapella`, `stems`, `track`), role (`voice`, `mix`), group, bytes, seconds and format (ffprobe), path under `TEMPORARY/web/`, fetched time, sha1. `data-record/queue.jsonl` is rewritten every ten minutes: voice-only files first, then stems, then full tracks; inside each kind, files that widen the range of voices (an accent hint, a man, a language other than English) come first, then house and dance, rap last. `data-record/failed.jsonl` lists what could not be fetched and why.
+`data-record/SOURCE.jsonl` (ccmixter, packs, gtsinger-more, speech, sets, stems, jamendo, archive), one line per file: source, page url, file url, title and artist as given, licence and licence url, tags, bpm (and where it came from), key, language, sex, accent ("not stated" unless the source states it) and accent_hint (a tag that points to a language or regional style), the uploader's notes, whether the notes look like they hold the words, has_voice, kind (`acapella`, `speech`, `stems`, `track`), role (`voice`, `mix`), group, bytes, seconds and format (ffprobe), path under `TEMPORARY/web/`, fetched time, sha1. `data-record/queue.jsonl` is rewritten every ten minutes: voice-only sung files first, then speech, then stems, then full tracks; inside each kind, files that widen the range of voices (an accent or accent hint, a man, a language other than English) come first, then house and dance, rap last. `data-record/failed.jsonl` lists what could not be fetched and why.
 
-For the data agent: a queue line with `"has_mix": true` is a voice with a full mix of the same length in the same `group` (kind `stems`, role `mix`): a truth pair for the separator. 14 MUSDB18-HQ pairs are on disk now under `TEMPORARY/web/stems/musdb18hq/test/`. `voice_only` says how sure it is that a file is the voice alone: `stated` (the source's own label), `named` (the file name says so).
+For the data agent: a queue line with `"has_mix": true` is a voice with a full mix of the same length in the same `group` (kind `stems`, role `mix`): a truth pair for the separator. 14 MUSDB18-HQ pairs are on disk under `TEMPORARY/web/stems/musdb18hq/test/`. `voice_only` says how sure it is that a file is the voice alone: `stated` (the source's own label), `named` (the file name says so). Speech files are 48 kHz (OpenSLR) or 44.1 kHz (L2-ARCTIC) mono; their sentences are in the line index or prompt list fetched beside them.
 
 For the model agent: the extra GTSinger clips are in `TEMPORARY/web/gtsinger/` with the dataset's own relative paths (`Language/Singer/...`), so the dataset's list finds them. Their record is `data-record/gtsinger-more.jsonl`; `data-record/gtsinger.jsonl` is yours and is only read.
 
-## Measured on this connection
-
-The line is slow and uneven by host and by the hour. 12-27 23:15: ccMixter 8 to 13 KB/s per connection, Zenodo 15 to 18, archive.org 7, GitHub raw 24, the FMA archive host 39, Jamendo's storage 254, Hugging Face 2,000, a nearby CDN 450 to 650. 12-28 00:00: ccMixter 27 to 53, archive.org 55, the FMA host 172, the sample-pack CDN 450 to 670. Inside the job, with three lanes at once: Hugging Face 0.35 to 0.57 MB/s, Jamendo 0.3, packs 0.16 to 0.2. So bytes are the limit, not disk: 120 GB cannot be reached in a day. Order of work follows value per byte.
-
 ## Sources that work (all verified by fetching)
 
-- **ccMixter.** Query service `http://ccmixter.org/api/query`. `f=json` breaks above 2 records (the answer is also sent in a header, which overflows); `f=js` gives the same JSON in the body. `f=ids&limit=20000` gives every id of a tag query; `ids=1,2,3&f=js` gives details for chosen ids (20 per request, cached). 6,016 acapella uploads, 1,653 spoken word left out, 4,363 sung. Order: 110 with a language or regional style tag, then house, deep house, dance, techno, trance, club, EDM, electro, disco, garage, 120 to 130 BPM, electronic, pop, soul, R&B, melody; rap last. Compressed files first, lossless files and zips over 15 MB after every upload has been visited once; files over 40 MB and lossless copies of takes already held only with `--big`. Taken per upload: files the site labels as the acapella or names as a voice, zips whose listing shows voice files (unpacked into their own folder, audio and text kept, zip deleted), text files, one full mix when it has the length of a voice file. Files are served only when the request names a ccMixter page as referer; the tool sends the file's own page, as a browser does. robots.txt asks crawlers to keep out of `/api/`; the query service is the site's documented interface for programs and is used with a few hundred cached requests. Both points are flagged for the person.
-- **Sample packs** (MusicRadar SampleRadar, direct zips on a CDN, no sign-up). Read file by file out of the zip by byte range: the female vocal pack (1,338 files in six style folders, house and disco and trance first) and the ad-lib folder of the vocal ad-lib pack (257 files; its FX and spoken folders are left out). The "best of" pack's 273 vocal files are the same as the first pack's house folder (same packed size) and are not fetched twice. No Latin or UK folders exist in these packs.
-- **GTSinger** (Hugging Face, no account). The model's downloader takes the first 500 clips per singer of a seeded shuffle; this tool repeats the shuffle and takes the rest, so nothing is fetched twice: Spanish soprano (661 clips, 2.0 hours), Spanish bass (1,220, 3.2), six men of other languages taking turns (6,574, 18.4), the remaining six women (7,244, about 20).
-- **MUSDB18-HQ.** The official host answers at 15 KB/s here; a copy of the archive cut in six parts on Hugging Face answers fast. Its size differs from the official file by 13 MB, so it is a re-packed copy, 750 members as in the original. Voice and mix files are read out by byte range and checked against the zip's checksums: 50 test songs as voice plus mix, 100 train songs as voice only (`--big` adds the train mixes).
-- **MTG-Jamendo.** Tag tables from the dataset's repository (through a CDN), then each track from the site's own download address by track number: MP3, 192 kbit/s, 44.1 kHz, the licence in the file's tags. Order: regional styles with a voice tag (48 tracks), reggaeton, dancehall and ragga without instrument tags (518), house family with a voice tag (69), nearby styles with a voice tag (1,116), other styles with a voice tag (371), house with unknown voice (1,340), dance, club, disco, trance with unknown voice, house family tagged with instruments but no voice (last).
+- **ccMixter.** Query service `http://ccmixter.org/api/query`. `f=json` breaks above 2 records (the answer is also sent in a header, which overflows); `f=js` gives the same JSON in the body. `f=ids&limit=20000` gives every id of a tag query; `ids=1,2,3&f=js` gives details for chosen ids (20 per request, cached; an answer that cannot be read is asked again, then in halves; 9 uploads stay unreadable and are left out). 6,016 acapella uploads, 1,653 spoken word left out, 4,363 sung, of which 811 carry a language or regional tag (110) or a house, dance or 120 to 130 BPM tag. Taken per upload: files the site labels as the acapella or names as a voice, zips whose listing shows voice files (unpacked into their own folder, audio and text kept, zip deleted), text files, one full mix when it has the length of a voice file. Files are served only when the request names a ccMixter page as referer; the tool sends the file's own page, as a browser does. robots.txt asks crawlers to keep out of `/api/`; the query service is the site's documented interface for programs and is used with a few hundred cached requests. Both points are flagged for the person.
+- **Sample packs** (direct zips on a magazine's CDN, no sign-up). Read file by file out of the zip by byte range: a female vocal pack (1,338 files in six style folders, house and disco and trance first) and the ad-lib folder of a vocal ad-lib pack (257 files; its FX and spoken folders are left out). A "best of" pack's 273 vocal files are the same as the first pack's house folder and are not fetched twice. How many singers the packs hold is not stated. Four more packs answer on the same CDN (UK garage 246 MB, grime 399 MB, dancehall 128 MB, afrobeat 167 MB); whether they hold vocals is not checked yet.
 - **NUS-48E** (a copy on Hugging Face, research use only): 48 sung recordings, 114 minutes, 12 singers, phone timings made by hand. The spoken half is not taken. Sex of the singers is not stated in the copy.
-- **Internet Archive net labels.** Search service counts: 77,653 audio releases in the collection, 3,158 with house, deep house, vocal house, garage or tech house as subject, 35 of those also tagged vocal, 395 deep house. The tool takes the compressed copy of each track, releases tagged vocal first, skips files under 1 or over 15 minutes.
-
-## Diversity lanes (asked 12-28 00:05: men, Spanish voices, accents)
-
-1. GTSinger men and Spanish: running (above).
-2. Accent material that is sung: ccMixter and Jamendo tiers above are in place. What the tags give is small: ccMixter spanish 45, latin 24, reggae 40, dancehall 13, british 14, grime 2, garage 1, reggaeton 3; Jamendo 48 voice-tagged tracks of regional styles.
-3. Accented English speech with labels: being checked (OpenSLR's UK and Ireland set, EdAcc, AfriSpeech-200, GLOBE, L2-ARCTIC). Not fetched yet.
+- **MUSDB18-HQ.** The official host answers at 15 KB/s here; a copy of the archive cut in six parts on Hugging Face answers fast. Its size differs from the official file by 13 MB, so it is a re-packed copy, 750 members as in the original. Voice and mix files are read out by byte range and checked against the zip's checksums: the voice of all 150 songs, the mix for the 50 test songs (`--big` adds the train mixes).
+- **Accented speech** (lane added 12-28 00:30). OpenSLR 70 (Nigerian English: 12 men, 19 women), OpenSLR 83 (England south 29 men and 28 women, north 14 and 5, Midlands 3 and 2; Wales 11 and 8; Scotland 11 and 6; Ireland 3 men), OpenSLR 61 and 71 to 75 (Spanish of Argentina, Chile, Colombia, Peru, Puerto Rico, Venezuela), all CC BY-SA 4.0 as their pages state, one zip per accent and sex, read clip by clip by byte range from the first mirror that answers. L2-ARCTIC's four Spanish-first-language speakers of English (2 women, 2 men, about an hour each) from an ungated copy on Hugging Face that states CC BY-NC 4.0; the official page is said to ask for a form (not verified), which this copy does not. Wanted per accent and sex: every speaker, up to 5 hours (1 hour for each Spanish-language set).
+- **GTSinger** (Hugging Face, no account). The model's downloader takes the first 500 clips per singer of a seeded shuffle; this tool repeats the shuffle and takes the rest, so nothing is fetched twice: 15,699 clips, about 44 hours, of 14 singers the model already has (7 men, 7 women). 481 clips of the Spanish soprano are on disk. Because these are more minutes of people already in the model, the rest waits behind everything that adds new people.
+- **MTG-Jamendo.** Tag tables from the dataset's repository (through a CDN), then each track from the site's own download address by track number: MP3, 192 kbit/s, 44.1 kHz, the licence in the file's tags.
+- **Internet Archive net labels.** Search service counts: 77,653 audio releases in the collection, 3,158 with house, deep house, vocal house, garage or tech house as subject, 35 of those also tagged vocal (184 tracks, 1.4 GB). The tool takes the compressed copy of each track, releases tagged vocal first, skips files under 1 or over 15 minutes.
 
 ## Needs the person
 
 - **SoundCloud.** Checked on 57 search results (three searches for house acapellas and free downloads) with yt-dlp restricted to its `download` format, which is the uploader's offered original file: every track without an offered file was refused, as required. 6 tracks had the download switched on, and for all 6 the site answered that the original file is only for registered users. With the person's own login it would give roughly one in ten of such search results as original files.
 - **Cambridge-MT multitracks.** The library page answers automated requests with a browser challenge, which is a deliberate block and was not worked around. A person in a browser can download the project zips; vocal tracks of pop, electronic and dance projects would be the ones to take.
 - **MoisesDB.** The only copies found need an account (the official one and a gated copy); the ungated repository of the same name holds code only.
-- **Sample and acapella libraries with a free account:** Looperman (the largest collection of sung acapellas by style), Voclr.it, Acapellas4U, and email-gated vocal packs (Ghosthack, Function Loops and similar).
-- **Research sets behind a form:** PopBuTFy (English pop singing), MedleyDB, the Smule sets, Telefunken multitracks.
+- **AfriSpeech-200** (Nigerian, Ghanaian and other African English, by accent, CC BY-NC-SA): the official copy needs an approved account. It would give per-accent archives, among them the largest Nigerian and Ghanaian groups. An ungated re-upload exists (64 GB in 46 pieces, no licence stated); not taken, for the person to decide.
+- **Common Voice** (accent labels typed by the speakers, among them Caribbean and London): assumed to need an account; not checked. A cleaned copy of its English part exists without an account (48 GB at 24 kHz, below what the model wants), with England, Scotland and Wales as the common labels and almost no Nigerian or Caribbean rows in the part looked at.
+- **Sample and acapella libraries with a free account:** the largest collection of sung acapellas by style, two acapella libraries, and email-gated vocal packs.
+- **Research sets behind a form:** an English pop singing set, a multitrack set, a karaoke-app set, a studio's multitracks.
 
 ## Not taken, and why
 
 - Spotify: encrypted, not a source.
 - Uploads of commercial acapella packs by third parties on archive.org and similar: they are offered as downloads, but not by whoever made them; left for the person to decide.
+- EdAcc (conversational English with accent, sex and first language per speaker; Jamaican 1.3 hours, Nigerian 2.5, Ghanaian 0.7, Spanish 2.1, Latin American 0.3, estimated from line counts): no account, CC BY-SA, but one 5.9 GB archive or 16 mixed pieces of 7 GB, about 120 speakers in all, so a handful per accent. It is the only source of Caribbean English found. Worth one night on its own; not started.
 - A 1,066-hour set of English singing on Hugging Face built from ccMixter, YouTube and archive.org uploads: 24 kHz mono, below the 32 kHz the model's data contract asks for.
-- Zenodo sets (a children's-song set with one adult singer, 1.9 GB; a small solo-vocal set, 58 MB): the host answers at 15 KB/s here. Worth taking on a better line.
-- Mandarin singing sets on Hugging Face (two, 7 and 12 GB): not English, lower priority than the GTSinger languages.
+- Zenodo sets (a children's-song set with one adult singer, 1.9 GB; a small solo-vocal set, 58 MB): the host answers at 15 KB/s here.
+- Mandarin singing sets on Hugging Face (two, 7 and 12 GB): not English, lower priority than new English and Spanish voices.
 - A Hugging Face copy of 24 multitrack sessions (128 vocal tracks, 3.2 GB of voice): mostly rock and metal.
-- Free Music Archive: track and genre tables are in the cache (`data-record/cache/fma/`), single tracks can be read out of the 944 GB archive by byte range like MUSDB; not written yet because the voice is unknown on every track and Jamendo gives the same kind of material faster.
+- VCTK (110 English speakers with accent and region, 12 GB in 27 mixed pieces): the speaker list by region was not checked; OpenSLR 83 covers the same accents with per-accent files.
+- Free Music Archive: track and genre tables are in the cache (`data-record/cache/fma/`), single tracks can be read out of the 944 GB archive by byte range like MUSDB; not written because the voice is unknown on every track and Jamendo gives the same kind of material faster.
 
 ## Mistakes made here, so they are not repeated
 
 - A test run and the job once fetched the same source at the same time and spoiled two half-written files (caught by the checksum, files re-fetched, one duplicate record line). The tool now refuses a second process on a source.
+- Deleting the stop file before the old job had ended left two jobs alive for a minute; the second one's sources were refused by the lock, nothing was spoiled. Wait for "not running" before starting again.
+- Renaming a lane while its source ran left that process untracked. The job now watches such a process until it ends.
+- A source that is stopped finishes the files it has in hand first; on ccMixter that can take minutes. Killing it is safe: the half-fetched file continues next time.

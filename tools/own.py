@@ -27,7 +27,7 @@ Voices
     ending   -1..1   word endings (a model that learned releases apart): 0 = every final stop before a rest is released, -1 = left as people often leave them, 1 = also the ones people swallow
     style    studio | house | teacher, with an optional amount (house:1.5, house:.5): which world the take is sung in, both how it is voiced and how it moves
     depth    0..1    how much of the sound the flow decoder re-imagines from the smooth first guess (0 = smooth and plain, 1 = everything; default .3)
-    temp     0..1    how large the chance is that the flow decoder starts from (1 = as trained; lower = steadier loudness inside held notes, the decoder's detail kept)
+    temp     0..1    how large the chance is that the flow decoder starts from (1 = as trained; lower = steadier loudness inside held notes, the decoder's detail and the word endings kept; default .6, where the flutter equals a real alto's)
     accent   american | southern | london | caribbean | westafrican | spanish | native, with an optional amount (london:0.7): how the words are pronounced (version 3, once that accent has been heard)
   In a score, `take body=NAME` picks the voice (ana, leo, nox, wisp, belt exist, so every vocal.py score sings unchanged), and a take may override
   breath= tension= energy= vibrato= tech= (any voice key) for that take alone. A word ending in ! is sung with more effort, ? with less,
@@ -356,8 +356,8 @@ def jobs():
     J = []
     for mf in glob.glob(f"{DATA}/dl/gts_*_meta.json") + glob.glob(f"{DATA}/gts/processed/*/metadata.json"):
         for it in json.load(open(mf)):
-            wav = f"{DATA}/gts/{it['wav_fn']}"
-            if not os.path.exists(wav): continue
+            wav = next((w for w in (f"{DATA}/gts/{it['wav_fn']}", f"{ROOT}/TEMPORARY/web/gtsinger/{it['wav_fn']}") if os.path.exists(w)), None)  # the model's own download, or the clips beyond it that the web collector fetches
+            if not wav: continue
             ph = [norm_ph(p) for p in it["ph"]]
             if any(p not in PID for p in ph): continue
             fd = FEAT if all(PID[p] < NPH0 for p in ph) and it.get("language", "English") == "English" else FEATX
@@ -367,7 +367,7 @@ def jobs():
     for wav in glob.glob(f"{DATA}/vocalset/**/*.wav", recursive=True):  # VocalSet: 20 trained singers, each vowel on scales, arpeggios and long tones in many techniques
         q = wav.split("/"); nm = os.path.basename(wav)[:-4]; v = nm.split("_")[-1]
         if "excerpts" in q or v not in VV or any(t in q for t in ("lip_trill", "inhaled", "spoken")): continue
-        sg = "VS-" + nm.split("_")[0]; t = next((VT[x] for x in q if x in VT), None)
+        d = next((x for x in q if re.fullmatch(r"(fe)?male\d+", x)), None); sg = "VS-" + (d.replace("female", "f").replace("male", "m") if d else nm.split("_")[0]); t = next((VT[x] for x in q if x in VT), None)
         J.append((wav, f"{FEAT}/{sg}/{nm}.npz", sg, ["@" + VV[v]], [], [], [1 << TECH.index(t) if t else 0], [], "real", "en"))
     for js in glob.glob(f"{DATA}/extra/*/*.json") + glob.glob(f"{DATA}/house/*/*.json"):
         it = json.load(open(js)); wav = js[:-5] + ".wav"; s = os.path.basename(os.path.dirname(js)); ph = [norm_ph(p) for p in it["ph"]]
@@ -647,7 +647,14 @@ def techvec(t):
 # ---------------------------------------------------------------- the networks
 import torch, torch.nn as nn, torch.nn.functional as F
 torch.set_num_threads(int(NTH))
-DEV = "mps" if torch.backends.mps.is_available() else "cuda" if torch.cuda.is_available() else "cpu"
+def _pinned():
+    try: return json.load(open(f"{OWN}/ckpt/use.json"))
+    except Exception: return {}
+
+
+# Where the networks run: the graphics chip, unless OWN_DEVICE says otherwise or ckpt/use.json holds "device" (set with `own.py use device=cpu` while the chip
+# is given to other work: every render by anyone then stays on the processor). A training run ignores the pin: it is started only when the chip is its to use.
+DEV = os.environ.get("OWN_DEVICE") or (not (os.path.basename(sys.argv[0]) == "own.py" and "train" in sys.argv[1:2]) and _pinned().get("device")) or ("mps" if torch.backends.mps.is_available() else "cuda" if torch.cuda.is_available() else "cpu")
 MMU, MSD = -5., 3.   # mel is trained as (mel - MMU) / MSD
 
 
@@ -1107,7 +1114,7 @@ def timeline(syl, durs, lead=.45, tail=.4):
 
 
 # ---------------------------------------------------------------- voices
-VKEYS = dict(mix="", pitch="", breath=0., tension=0., energy=0., vibrato=1., tech="", oct=0., steps=24., depth=.3, life=1., clarity=0., sharp=1., tune=.7, style="", like="", ref="", size=0., ending=0., accent="", temp=1.)
+VKEYS = dict(mix="", pitch="", breath=0., tension=0., energy=0., vibrato=1., tech="", oct=0., steps=24., depth=.3, life=1., clarity=0., sharp=1., tune=.7, style="", like="", ref="", size=0., ending=0., accent="", temp=.6)
 BUILTIN = dict(  # the names vocal.py scores already use, sung by learned singers; replaced by better ones as more singers are trained
     ana="mix=EN-Alto-1:1", leo="mix=EN-Tenor-1|IT-Bass-2|DE-Tenor-1|ES-Bass-1|EN-Alto-1:1", wisp="mix=EN-Alto-2:1 breath=1.5 tension=-1 tech=breathy", nox="mix=IT-Bass-1|ES-Bass-1|EN-Tenor-1|EN-Alto-1:1 tension=-1 energy=-.5", belt="mix=EN-Alto-2:1 tension=1.5 energy=1.5 tech=mix",
     alto1="mix=EN-Alto-1:1", alto2="mix=EN-Alto-2:1", tenor="mix=EN-Tenor-1|DE-Tenor-1|EN-Alto-1:1", duo="mix=EN-Alto-1:.5,EN-Alto-2:.5",
@@ -1253,6 +1260,7 @@ def _accent(V, net):
     nm, _, k = V.get("accent", "").partition(":")
     if not nm or not getattr(net, "acc", None): return None
     if nm not in ACCENTS: raise ValueError(f"an accent is one of: {', '.join(ACCENTS[1:])}, with an optional amount as in london:0.7 (not '{V['accent']}')")
+    if float(net.acc.weight[ACCENTS.index(nm)].abs().max()) == 0: raise ValueError(f"this model has not heard the accent '{nm}' yet: no clip labelled with it has been trained on (accents are learned from people who sing or talk that way)")
     return (float(k or 1) * net.acc.weight[ACCENTS.index(nm)])[None]
 
 
@@ -1730,13 +1738,17 @@ if __name__ == "__main__":
             M = _models(); ck = M.get("acoustic")
             for k, v in voices().items(): print(f"{k}: {v}")
             print("singers learned:", ", ".join(ck["spk"]) if ck else "none yet", "| acoustic step", ck["step"] if ck else 0, "| pitch step", M["pitch"]["step"] if "pitch" in M else 0, "| sung with:", _use() or "the newest checkpoints")
-        elif c == "use":  # own.py use | use acoustic=NAME pitch=NAME | use newest
+        elif c == "use":  # own.py use | use acoustic=NAME pitch=NAME | use newest | use device=cpu | use device=gpu
             if len(a) > 1:
-                u = {} if a[1] == "newest" else {**_use(), **dict(x.split("=", 1) for x in a[1:])}; bad = [v for v in u.values() if not os.path.exists(f"{CK}/{v}.pt")]
-                if bad: sys.exit(f"no checkpoint {', '.join(bad)} in models/own/ckpt")
-                json.dump(u, open(f"{CK}/use.json", "w")) if u else os.path.exists(f"{CK}/use.json") and os.remove(f"{CK}/use.json")
-                logline("training", f"Renders that name no checkpoint now sing with {u or 'the newest checkpoints'} (models/own/ckpt/use.json; `own.py use`).")
-            print("renders sing with:", _use() or "the newest checkpoints (acoustic.pt, pitch.pt)")
+                u = _use()
+                if "newest" in a[1:]: u.pop("acoustic", None); u.pop("pitch", None)
+                for k, v in (x.split("=", 1) for x in a[1:] if "=" in x):
+                    if k == "device": u.pop("device", None) if v in ("gpu", "mps", "auto") else u.update(device=v)
+                    elif k in ("acoustic", "pitch") and os.path.exists(f"{CK}/{v}.pt"): u[k] = v
+                    else: sys.exit(f"use: acoustic=NAME pitch=NAME (checkpoints in models/own/ckpt), device=cpu or device=gpu, or newest (not {k}={v})")
+                json.dump(u, open(f"{CK}/use.json", "w"))
+                logline("training", f"Renders that name no checkpoint now sing with {dict((k, v) for k, v in u.items() if k != 'device') or 'the newest checkpoints'}, on {'the processor only' if u.get('device') == 'cpu' else 'the graphics chip'} (models/own/ckpt/use.json; `own.py use`).")
+            u = _use(); print("renders sing with:", {k: v for k, v in u.items() if k != "device"} or "the newest checkpoints (acoustic.pt, pitch.pt)", "| on:", "the processor only" if u.get("device") == "cpu" else "the graphics chip")
         elif c == "cast": cast(int(opt("--seeds", 2)), "--downloads" in a)
         elif c == "check": check(a[1])
         elif c == "verify": verify(a[1] if len(a) > 1 else "ana", a[2] if len(a) > 2 else "A4")

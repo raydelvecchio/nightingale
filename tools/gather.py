@@ -711,7 +711,7 @@ CC_ACCENT = {'spanish': 'sung in Spanish', 'espanol': 'sung in Spanish', 'latin'
 CC_LANG = {'english': 'en', 'ingles': 'en', 'french': 'fr', 'francais': 'fr', 'spanish': 'es', 'espanol': 'es', 'german': 'de',
            'deutsch': 'de', 'italian': 'it', 'italiano': 'it', 'portuguese': 'pt', 'japanese': 'ja',
            'russian': 'ru', 'chinese': 'zh', 'korean': 'ko', 'dutch': 'nl', 'swedish': 'sv', 'polish': 'pl',
-           'greek': 'el', 'turkish': 'tr', 'arabic': 'ar', 'hindi': 'hi', 'hebrew': 'he', 'latin': 'la'}
+           'greek': 'el', 'turkish': 'tr', 'arabic': 'ar', 'hindi': 'hi', 'hebrew': 'he'}        # 'latin' on this site is a style, not the language
 RE_VOICE = re.compile(r'voc|vox|voice|voix|acap|a[ _-]?cap+el+a|pell|sing|lead|harm|choir|chorus|verse|ad[ _-]?lib|'
                       r'backing[ _-]?v|\bbv|\bdry\b|\bwet\b|hook|\brap\b|whisper|scat|\bhum|stimme|gesang|\bvo\b', re.I)
 RE_NOT_VOICE = re.compile(r'instr|\binst\b|bass|drum|\bkit\b|synth|guitar|\bgtr|piano|\bkeys?\b|\bpad|beat|perc|kick|'
@@ -1832,6 +1832,8 @@ def build_queue():
             if not r.get('path') or r.get('kind') not in ('acapella', 'speech', 'stems', 'track') or r.get('key') in seen:
                 continue
             seen.add(r.get('key'))
+            if name == 'ccmixter.jsonl' and r.get('language'):      # early lines read the latin style tag as a language
+                r['language'] = '+'.join(x for x in r['language'].split('+') if x != 'la') or 'not stated'
             kind_rank = {'acapella': 0, 'speech': 1, 'stems': 2, 'track': 3}[r['kind']]
             voice_rank = {'yes': 0, 'likely': 1, 'unknown': 2}.get(r.get('has_voice'), 2)
             sure_rank = {'stated': 0, 'named': 1}.get(r.get('voice_only'), 2) if r['kind'] == 'acapella' else 0
@@ -1957,6 +1959,10 @@ def voices():
             who = r.get('singer') or r.get('speaker') or r.get('uploader') or r.get('artist') or r.get('group')
             accent = r.get('accent') if r.get('accent', 'not stated') != 'not stated' else (
                 'hint: ' + r['accent_hint'].replace(' (from the tags)', '') if r.get('accent_hint') else None)
+            if name == 'ccmixter' and r.get('language'):
+                r['language'] = '+'.join(x for x in r['language'].split('+') if x != 'la') or 'not stated'
+            if name == 'packs':
+                who = None
             add({'gtsinger-more': 'GTSinger, fetched here', 'sets': 'NUS-48E', 'packs': 'sample packs',
                  'stems': 'MUSDB18-HQ voices', 'speech': 'speech: %s' % r.get('dataset')}.get(name, name),
                 r.get('sex'), r.get('language'), accent, who, r.get('seconds'))
@@ -1964,7 +1970,7 @@ def voices():
     print('| --- | --- | --- | --- | --- | --- |')
     for k in sorted(table, key=lambda k: (k[0], k[2], k[1], k[3])):
         people, secs = table[k]
-        print('| %s | %s | %s | %s | %d | %.1f |' % (k[0], k[1], k[2], k[3], len(people), secs / 3600))
+        print('| %s | %s | %s | %s | %s | %.1f |' % (k[0], k[1], k[2], k[3], len(people) if people != {None} else 'not stated', secs / 3600))
 
 
 ASSUMED_RATE = {'archive': 0.055e6, 'sets': 0.45e6, 'gtsinger-more': 0.45e6, 'stems': 0.45e6, 'packs': 0.2e6,
@@ -1997,18 +2003,27 @@ def recent_rate(source):
     return sum(b for _, b in win[1:]) / span if span >= 120 else None
 
 
-def forecast():
+MILESTONES = [
+    ('Every ccMixter uploader once: house and dance first, then every other sung style (a new singer with almost every file)',
+     [('ccmixter', 'first acapella of each uploader: house'), ('ccmixter', 'first acapella of each uploader: electronic'),
+      ('ccmixter', 'first acapella of each uploader: other')]),
+    ('Every house, dance and regional acapella of ccMixter (second and later ones of the same uploaders)', [('ccmixter', 'further acapellas: house')]),
+    ('Every sung acapella of ccMixter in a compressed copy', [('ccmixter', 'further acapellas')]),
+    ('Jamendo tracks with a voice tag in regional, house and dance styles', [('jamendo', 'voice tag')]),
+    ('True voice files of the MUSDB18-HQ songs and the NUS-48E singers', [('stems', 'voice of each song'), ('sets', 'NUS')]),
+    ('First 20 minutes of every accent and sex (speech)', [('speech', 'first 20 minutes')]),
+]
+
+
+def forecast_lines():
     """What is left per lane and when it ends at the measured rate. Nothing is fetched."""
     class A:
         limit, dry, retry, big, nolock, forecast = 0, True, False, False, True, True
     QUIET[0] = True
     failed = Failed()
-    print('Made %s. Rate: this run of the source, from the times in the record; "assumed" where the source has not run yet.' % time.strftime('%m-%d %H:%M'))
-    print()
-    print('| Lane (connections) | Source | Part, in the order it is fetched | Files left | GB left | Rate | Done by |')
-    print('| --- | --- | --- | --- | --- | --- | --- |')
-    grand, last, shown = 0, time.time(), set()
-    listed = {}
+    out = ['| Lane (connections) | Source | Part, in the order it is fetched | Files left | GB left | Rate | Done by |',
+           '| --- | --- | --- | --- | --- | --- | --- |']
+    grand, last, shown, listed, done_by = 0, time.time(), set(), {}, {}
     for lane, conns, sources in LANES:
         t = time.time()
         for entry in sources:
@@ -2025,9 +2040,18 @@ def forecast():
                         c[0] += 1
                         c[1] += item[3] if len(item) >= 5 else 0
                 except (SourceDown, Permanent, OSError) as e:
-                    print('| %s | %s | could not be listed: %s | | | | |' % (lane, src, str(e)[:60]))
+                    out.append('| %s | %s | could not be listed: %s | | | | |' % (lane, src, str(e)[:60]))
                 listed[src] = parts
             rate = recent_rate(src)
+            if not rate:
+                try:
+                    with open(os.path.join(REC, 'progress-%s.json' % src)) as f:
+                        d = json.load(f)
+                    age = [time.mktime(time.strptime(d[k], '%Y-%m-%dT%H:%M:%S')) for k in ('started', 'updated')]
+                    if time.time() - age[1] < 90 and age[1] - age[0] > 90 and d.get('bytes_this_run', 0) > 5e6:
+                        rate = d['bytes_this_run'] / (age[1] - age[0])
+                except (OSError, ValueError, KeyError):
+                    pass
             how = '%.2f MB/s' % (rate / 1e6) if rate else '%.2f MB/s assumed' % (ASSUMED_RATE.get(src, 0.2e6) / 1e6)
             rate = rate or ASSUMED_RATE.get(src, 0.2e6)
             for part, (files, size) in listed[src].items():
@@ -2037,12 +2061,52 @@ def forecast():
                 grand += size
                 if size:
                     t += size / rate
+                    done_by[(src, part)] = t
                     when = time.strftime('%m-%d %H:%M', time.localtime(t))
                 else:
                     when = 'not sized yet'
-                print('| %s (%d) | %s | %s | %d | %.2f | %s | %s |' % (lane, conns, src, part, files, size / 1e9, how, when))
+                out.append('| %s (%d) | %s | %s | %d | %.2f | %s | %s |' % (lane, conns, src, part, files, size / 1e9, how, when))
         last = max(last, t)
-    print('| all lanes | | | | %.1f | | %s |' % (grand / 1e9, time.strftime('%m-%d %H:%M', time.localtime(last))))
+    out.append('| all lanes | | | | %.1f | | %s |' % (grand / 1e9, time.strftime('%m-%d %H:%M', time.localtime(last))))
+    head = ['Made %s by `python3 tools/gather.py forecast`; the job rewrites it every 15 minutes. Rate: the current run of each source, '
+            'from the times in the record; "assumed" where a source has not run yet. Times are this computer\'s clock.' % time.strftime('%m-%d %H:%M'), '',
+            '| What is complete | When |', '| --- | --- |']
+    for label, keys in MILESTONES:
+        ts = [t for (src, part), t in done_by.items() if any(src == a and b in part for a, b in keys)]
+        head.append('| %s | %s |' % (label, time.strftime('%m-%d %H:%M', time.localtime(max(ts))) if ts else 'already complete'))
+    return head + [''] + out
+
+
+def write_block(name, lines):
+    """Replace the text between <!-- name --> and <!-- /name --> in the notes."""
+    path = os.path.join(ROOT, 'research', 'voice', 'notes', 'sources.md')
+    try:
+        with open(path) as f:
+            text = f.read()
+        a, b = text.index('<!-- %s -->' % name), text.index('<!-- /%s -->' % name)
+    except (OSError, ValueError):
+        return False
+    text = text[:a] + '<!-- %s -->\n' % name + '\n'.join(lines) + '\n' + text[b:]
+    with open(path + '.tmp', 'w') as f:
+        f.write(text)
+    os.replace(path + '.tmp', path)
+    return True
+
+
+def forecast(write=False):
+    lines = forecast_lines()
+    if write:
+        import io
+        import contextlib
+        write_block('forecast', lines)
+        for name, fn in (('status', status), ('voices', voices)):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                fn()
+            text = [l for l in buf.getvalue().split('\n') if not l.startswith(('job:', 'progress ', 'failed attempts'))]
+            write_block(name, ['Made %s.' % time.strftime('%m-%d %H:%M'), ''] + (['```'] + text + ['```'] if name == 'status' else text))
+    else:
+        print('\n'.join(lines))
 
 
 # ---------------------------------------------------------------- main
@@ -2067,7 +2131,7 @@ def run_all(args):
     runs is picked up without a restart. A source that was stopped or went down is tried again."""
     me = os.path.abspath(__file__)
     finished, tries, wait_until, running = set(), {}, {}, {}
-    lanes, read_at = LANES, 0
+    lanes, read_at, noted = LANES, 0, time.time() - 600
     while True:
         asked = STOP.is_set() or os.path.exists(os.path.join(REC, 'STOP'))
         if time.time() - read_at > 60:
@@ -2076,6 +2140,15 @@ def run_all(args):
                 lanes = json.loads(subprocess.run([sys.executable, me, 'plan'], capture_output=True, text=True).stdout)
             except ValueError:
                 pass
+        if time.time() - noted > 900:
+            noted = time.time()
+            subprocess.Popen(['nice', '-n', '15', sys.executable, me, 'forecast', '--write'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for lane in [x for x in running if x not in [l[0] for l in lanes]]:
+            if running[lane][1].poll() is not None:
+                log('all: %s ended with code %s (its lane left the plan)' % (running[lane][0], running[lane][1].returncode))
+                running.pop(lane)
+            elif STOP.is_set():
+                running[lane][1].terminate()
         for lane, conns, sources in lanes:
             child = running.get(lane)
             if child and child[1].poll() is None:
@@ -2117,6 +2190,7 @@ def main():
     ap.add_argument('--dry', action='store_true')
     ap.add_argument('--retry', action='store_true')
     ap.add_argument('--big', action='store_true', help='also take large and lossless files left out of the first pass')
+    ap.add_argument('--write', action='store_true', help='with forecast: rewrite the tables in the notes')
     ap.add_argument('--nolock', action='store_true', help='for testing one source with --limit while the job runs')
     args = ap.parse_args()
     os.makedirs(REC, exist_ok=True)
@@ -2128,7 +2202,7 @@ def main():
     if args.what == 'voices':
         return voices()
     if args.what == 'forecast':
-        return forecast()
+        return forecast(args.write)
     if args.what == 'queue':
         return print('queue.jsonl:', build_queue(), 'files')
     if args.what == 'setup':
