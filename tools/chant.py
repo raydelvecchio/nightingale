@@ -413,12 +413,12 @@ def pcs_of(notes, key):
 
 
 def on_notes(cen, pcs):
-    """A chant's notes. The middle of the voice goes to the nearest of the named notes and the line sits there; a syllable spoken far from that middle goes to another of the
-    named notes (with A and E, a strongly lifted word jumps to the fifth), so nothing lands between the notes of the song."""
+    """A chant's notes: every syllable goes to the nearest of the named notes (A and E: never more than about 3.5 semitones away, so the voice is moved as little as the
+    key allows), leaning toward the note the middle of the voice is nearest, so a flat reading stays on one note and only a clearly lifted or dropped word takes the other."""
     known = [c for c in cen if c is not None]; med = 69 + 12 * ((float(np.median(known)) if known else math.log2(220.)) - math.log2(440.))
     allc = [12 * o + p for o in range(1, 9) for p in pcs]; main = min(allc, key=lambda n: abs(n - med)); out = []
     for c in cen:
-        rel = (69 + 12 * (c - math.log2(440.)) - med) if c is not None else 0.; out.append(float(min(allc, key=lambda n: abs((n - main) - rel) + (0 if n == main else .75))))
+        m = 69 + 12 * (c - math.log2(440.)) if c is not None else main; out.append(float(min(allc, key=lambda n: abs(n - m) + (0 if n == main else .75))))
     return out
 
 
