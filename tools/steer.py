@@ -767,6 +767,12 @@ def clashes(song_path, only=None):
                     f = sour(Y, i, H, Ld, G["key"]); got |= {n % 12 for n in y["_c"][0]}
                     if f: out.append(dict(line=ln["name"], no=ln["no"], bar=bar, section=sn, word=y["word"], note=note(y["m"]), kind=f[0][0], says="; ".join(x[1] for x in f), better=[note(m) for m in agree(Y, i, H, Ld, G["key"], pool)[:2]], phrase=p, row=i, placed=k is not None))
             clashes.read[ln["name"]] = clashes.read.get(ln["name"], []) + [(bar, sn, sorted(got), k is not None)]
+    clashes.spoken = {}
+    for ln in chantlines(song_path):  # a chanted line is spoken on two notes chosen against the song (chantnotes): a fault only when none of the key's five main notes agrees there
+        if only and ln["name"] != only: continue
+        N = chantnotes(G, ln, song_path); clashes.read[ln["name"]] = [(b, sn, sorted(N["snd"]), on) for b, sn, on in N["where"]]
+        clashes.spoken[ln["name"]] = "spoken on " + " and ".join(N["notes"]) + "".join(f" ({w})" for n, w in N["out"] if n not in N["notes"])
+        if N["none"]: out.append(dict(line=ln["name"], no=ln["no"], bar=N["where"][0][0], section=N["where"][0][1], word=ln["words"], note=N["notes"][0], kind="clash", says="is spoken on " + " and ".join(N["notes"]) + ", and " + "; ".join(w for n, w in N["out"]) + ": none of the key's five main notes agrees with everything the track plays under this line. Move the line, or shorten it with repeat=", better=[], phrase=0, row=0, placed=N["where"][0][2]))
     return out
 
 
@@ -776,7 +782,7 @@ def keycheck(song_path, only=None, fix=False, quiet=False):
     F = clashes(song_path, only); G = song(song_path); t, mode = tonic(G["key"])
     if fix and F:
         T = open(song_path).read().rstrip("\n").split("\n"); L = {l["name"]: l for l in sunglines(song_path)}; done = []
-        for name in dict.fromkeys(f["line"] for f in F):
+        for name in dict.fromkeys(f["line"] for f in F if f["line"] in L):
             ln = L[name]; mine = [f for f in F if f["line"] == name and f["better"] and f["bar"] == min(x["bar"] for x in F if x["line"] == name)]
             for f in mine:
                 Y = laid(ln["syl"][f["phrase"]], 0, [0] * len(ln["syl"][f["phrase"]])); r = Y[f["row"]]; r["y"]["midi"][r["j"]] = midi(f["better"][0]); done.append(f"{name}: '{f['word']}' {f['note']} -> {f['better'][0]} ({f['says']})")
@@ -788,7 +794,7 @@ def keycheck(song_path, only=None, fix=False, quiet=False):
         for name, rows in clashes.read.items():
             for bar, sn, pcs, on in rows:
                 n = sum(f["line"] == name and f["bar"] == bar for f in F)
-                print(f"key     {name}" + (f" at bar {bar}" + (f" ({sn})" if sn else "") if on else " (in no section yet: read against the song's first bar)") + f": {G['key']}; under it the track plays {' '.join(NAMES[p] for p in sorted(pcs, key=lambda p: (p - t) % 12)) or 'no notes'}; " + ("every sung note agrees" if not n else f"{n} sung note{'s' * (n != 1)} do{'es' * (n == 1)} not"))
+                print(f"key     {name}" + (f" at bar {bar}" + (f" ({sn})" if sn else "") if on else " (in no section yet: read against the song's first bar)") + f": {G['key']}; under it the track plays {' '.join(NAMES[p] for p in sorted(pcs, key=lambda p: (p - t) % 12)) or 'no notes'}; " + ((clashes.spoken[name] + (": they agree" if not n else ": they do not agree")) if name in clashes.spoken else "every sung note agrees" if not n else f"{n} sung note{'s' * (n != 1)} do{'es' * (n == 1)} not"))
     for f in F: print(f"! {f['line']}: '{f['word']}' {f['says']}" + (f". {' or '.join(f['better'])} agrees there" if f["better"] else "") + (f" (bar {f['bar']})" if sum(1 for r in clashes.read.get(f['line'], [])) > 1 else ""))
     return len(F)
 
@@ -1685,6 +1691,7 @@ CHAIN = "lead tone=auto,air:8"  # the vocal chain every sung line goes through u
 # 12 dB under a released lead's (-31 dB of the voice above 8 kHz, against -17 to -19)
 PRES = (-11.5, -12.)  # a voice whose 2-8 kHz is more than the first number (dB of its whole) after the chain is cut there to the second: released leads have -11 (-14.4 to -6.9), and the two
 # takes rated 2 for sounding cheaper than the track poked 5 and 7 dB over the band there (a re-recorded voice measured -8.2 where the singer's own has -12)
+CHAINS = "lead"  # the chain of a chanted line: the booth's lead as it is, which is how the spoken hook rated 4 was made (a speech model's voice has the top a singer's lacks)
 CHAINV = "1"  # raise it when tools/booth.py would make the same chain sound different: everything kept in build/chained is then made again
 RV = ["seed-big", 30, .7, 0]  # the re-recording exactly as rated: Seed-VC through its own sound stage, 30 steps, guidance 0.7, seed 0 (tools/skin.py)
 
@@ -1757,6 +1764,95 @@ def sunglines(song_path):
     return out
 
 
+# A chanted line: `chant NAME [who="a description"] [repeat=4] [seed=3] [dry=1] [chain=NAME] | the words`. It is the one spoken recipe the person rated 4 ("very well timed, cool
+# voice"), bound in as it was made: research/voice/tools/chant.py has a speech model say the words three times in one breath in a bored, flat delivery and keeps the middle
+# statement, puts the stressed syllables on the song's 16ths, and moves each syllable to the nearer of two notes of the key. It is spoken, not sung.
+CHANT = f"{ROOT}/research/voice/tools/chant.py"; CHANTPY = f"{ROOT}/models/cast/.venv/bin/python"
+CHANTWHO = "A Black British man in his late twenties from South London with a deep chesty voice and a strong Multicultural London English accent, like a grime MC"  # the description
+# the take rated 4 was made from, word for word (who= gives another). By measure the speech model does not give the accent it names (research/voice/notes/chant.md), so nothing
+# shown to the person calls this voice by a place
+CHANTV = "1"  # raise it when the same statement would come out sounding different
+
+
+def chantlines(song_path):
+    """Every `chant` statement of a song, in order: name, the described voice ("" is the rated one), how many times the words are said, seed, and the words."""
+    out = []
+    for no, raw in enumerate(open(song_path), 1):
+        l = re.sub(r"(^|\s)#.*", "", raw).strip()
+        if l.split()[:1] != ["chant"]: continue
+        head, bar_, body = l[5:].partition("|"); m = re.search(r'\swho="([^"]*)"', head); who = " ".join(m[1].split()) if m else ""; w = (head[:m.start()] + head[m.end():] if m else head).split()
+        try:
+            if not bar_ or not w: raise ValueError('write it as: chant NAME | the words (and who="a description" before the | for another voice)')
+            if not re.fullmatch(r"[A-Za-z]\w{0,23}", w[0]): raise ValueError(f"bad name '{w[0]}': a letter, then letters, numbers or _ (24 at most)")
+            if any(a.count("=") != 1 for a in w[1:]): raise ValueError('settings are written key=value before the |, and the voice as who="a description"')
+            o = dict(a.split("=") for a in w[1:]); rep = int(o.pop("repeat", 4)); seed = int(o.pop("seed", 3)); dry = o.pop("dry", "0"); chain = o.pop("chain", None); words = " ".join(re.findall(r"[A-Za-z']+", body.lower()))
+            if o: raise ValueError(f"unknown setting {', '.join(sorted(o))}. A chanted line has: who, repeat, seed, dry, chain")
+            if dry not in ("0", "1"): raise ValueError("dry=1 plays the line as it was made, without the vocal chain; leave it out otherwise")
+            if chain is not None and not re.fullmatch(r"[a-z][a-z0-9-]*", chain): raise ValueError("chain= names one of the vocal booth's chains (lead, dry, hook-wide, double, harmony, adlib, radio, whisper, stadium, choir)")
+            if not 1 <= rep <= 8: raise ValueError("repeat is how many times the words are said, 1 to 8")
+            if not words: raise ValueError("after the | come the words")
+        except (ValueError, IndexError) as e: raise ValueError(f"{rel(song_path)} line {no}: {e}")
+        if w[0] in {x["name"] for x in out}: raise ValueError(f"{rel(song_path)} line {no}: there are two chanted lines called '{w[0]}'")
+        out.append(dict(name=w[0], who=who, repeat=rep, seed=seed, words=words, no=no, dry=dry == "1", chain=chain, kind="spoken", voice="", as_=None, ctl={}, phrases=[words], syl=[]))
+    return out
+
+
+def chantscore(song_path, name): return f"{ROOT}/build/{setname(song_path)}/vox/{name}.score.txt"  # the notes and beats a chanted line was made on (written by chanted)
+
+
+def chantnotes(G, ln, song_path, per=None):
+    """The notes a chanted line is spoken on, read against the song where it plays: the key's first note and its fifth, as rated, unless one of them would sit a semitone or a tritone
+    from a note the bass or the chords sound under the line; then the next of the key's five main notes that agrees takes its place. Returns dict(notes: names, where: [(bar,
+    section, placed)], snd: the notes sounding under it, out: [(note, why it was left out)], bars: bars a statement lasts, none: no note of the five agrees)."""
+    H = chords(G); t, mode = tonic(G["key"]); five = [(t + k) % 12 for k in PENTA[mode]]; sc = chantscore(song_path, ln["name"])
+    if per is None:
+        at = [float(m[1]) for m in re.finditer(r"(?m)^@(-?[\d.]+)", open(sc).read())] if os.path.exists(sc) else []; per = max(1, int(round((at[1] - at[0]) / 4))) if len(at) > 1 else 2
+    where = list(dict.fromkeys((first + off, sn, True) for k, sn, first, pn, off in placed(G, ln["name"]))) or [(home(G)[0], "", False)]; snd = {}
+    for b0, sn, on in where:
+        for s in range((b0 - 1) * 16, (b0 - 1 + per * ln["repeat"]) * 16):
+            for n in H.get(s, ()): snd.setdefault(n % 12, s // 16 + 1)
+    why = lambda p: next((f"{NAMES[p]} would sit {APART[(p - q) % 12]} from the {NAMES[q]} the track plays in bar {b}" for q, b in snd.items() if (p - q) % 12 in APART), "")
+    order = [t, (t + 7) % 12] + sorted([p for p in five if p not in (t, (t + 7) % 12)], key=lambda p: abs((p - t) % 12 - 6)); good = [p for p in order if not why(p)]
+    return dict(notes=[NAMES[p] for p in (good[:2] or order[:2])], where=where, snd=set(snd), out=[(NAMES[p], why(p)) for p in order[:2] if why(p)], bars=per, none=not good)
+
+
+def chanted(ln, song_path, outdir, G):
+    """One chanted line made: OUTDIR/NAME.sung.wav (one bar of lead, like a sung line) and NAME.score.txt (its notes and beats). The readings of a voice and its words are made once
+    by the speech model (minutes) and kept in cast/_chant, so a change of tempo, key or place takes seconds. Prints what it did and the seconds; returns the notes it is on."""
+    import glob, hashlib, json, shutil, subprocess, time
+    import soundfile as sf
+    nm = ln["name"]; who = ln["who"] or CHANTWHO; words = ln["words"]; t0 = time.time(); here = f"{rel(song_path)} line {ln['no']}"
+    if not os.path.exists(CHANT): raise ValueError(f"{here}: a chanted line is made by research/voice/tools/chant.py, which is not here")
+    rn = "line_" + hashlib.sha1(json.dumps([who, words, ln["seed"]]).encode()).hexdigest()[:10]; d = f"{ROOT}/cast/_chant/{rn}"; ids = [f"bored-{ln['seed'] * 100 + i}x3" for i in range(3)]
+    rows = lambda f: [r for r in (json.load(open(f)) if os.path.exists(f) else []) if r["id"] in ids and r.get("cut") == 1 and os.path.exists(f"{os.path.dirname(f)}/{r['id']}.wav")]
+    if not rows(f"{d}/readings.json"):  # the same voice saying the same words, read before under another name: those readings are taken
+        for f in sorted(glob.glob(f"{ROOT}/cast/_chant/*/readings.json")):
+            R = [r for r in rows(f) if r.get("who") == who and " ".join(re.findall(r"[A-Za-z']+", r.get("words", "").lower())) == words]
+            if R:
+                os.makedirs(d, exist_ok=True)
+                for r in R:
+                    for g in glob.glob(f"{os.path.dirname(f)}/{r['id']}.*"): shutil.copy(g, d)
+                json.dump(R, open(f"{d}/readings.json", "w"), indent=1, ensure_ascii=False); break
+    if not rows(f"{d}/readings.json"):
+        if not os.path.exists(CHANTPY): raise ValueError(f"{here}: new words for a chanted line are read by the speech model of research/voice (models/cast), which is not installed here")
+        room(35); r = subprocess.run(["nice", "-n", "10", CHANTPY, CHANT, "read", rn, who, words, "styles=bored", "n=3", "rep=3", f"seed={ln['seed']}"], capture_output=True, text=True, cwd=ROOT, env=dict(os.environ, OMP_NUM_THREADS="4"))
+        if not rows(f"{d}/readings.json"): raise ValueError(f"{here}: the speech model could not say '{words}' three times whole: {((r.stdout + r.stderr).strip().splitlines() or ['no message'])[-1][:200]}. Try other words or another seed=")
+        print(f"read    {nm}: the words said {len(rows(f'{d}/readings.json'))} ways by the speech model in {time.time() - t0:.0f} s; kept, so these words in this voice are never read again")
+    st = f"chant_{setname(song_path)}_{nm}"; sc = f"{outdir}/{nm}.score.txt"; os.path.exists(sc) and os.remove(sc); t1 = time.time(); N = chantnotes(G, ln, song_path, per=2)
+    for k in (0, 1):  # made on the notes that agree under two bars a statement; when the reading takes more bars, read again over those and made again if the notes change
+        r = subprocess.run([sys.executable, CHANT, "make", rn, words, "--song", os.path.abspath(song_path), "--notes", " ".join(N["notes"]), "--dial", "0.9", "--repeat", str(ln["repeat"]), "--out", st], capture_output=True, text=True, cwd=ROOT, env=dict(os.environ, OMP_NUM_THREADS="4"))
+        dry = f"{ROOT}/sounds/{st}/dry-v1-1.wav"
+        if r.returncode or not os.path.exists(dry): raise ValueError(f"{here}: the words could not be put on the beat: {((r.stderr or r.stdout).strip().splitlines() or ['no message'])[-1][:300]}")
+        shutil.move(f"{ROOT}/songs/{st}.txt", sc); N2 = chantnotes(G, ln, song_path)
+        if N2["notes"] == N["notes"]: break
+        N = N2
+    x, sr = sf.read(dry, dtype="float32"); sf.write(f"{outdir}/{nm}.sung.wav", x.mean(1) if x.ndim > 1 else x, sr, subtype="PCM_24"); rid = (re.search(r"from reading (\S+)", r.stdout) or [0, "?"])[1]; shutil.rmtree(f"{ROOT}/sounds/{st}", ignore_errors=True)
+    print(f"chant   {nm}: \"{words}\" spoken {ln['repeat']} time{'s' * (ln['repeat'] != 1)}, {N['bars']} bar{'s' * (N['bars'] != 1)} each, stressed syllables on the 16ths, on {' and '.join(N['notes'])}; reading {rid}, {sf.info(dry if os.path.exists(dry) else f'{outdir}/{nm}.sung.wav').duration:.1f} s of sound in {time.time() - t1:.1f} s")
+    for l in r.stdout.splitlines():
+        if l.startswith("!"): print(f"! {nm}: {l[1:].strip()}")
+    return N["notes"]
+
+
 def balance(path):
     """A voice file's own balance while it sounds: how much of it lies above 8 kHz and at 2 to 8 kHz, in dB of the whole voice (measured as the reference leads were: research/voice/notes/revoice.md)."""
     import numpy as np, soundfile as sf
@@ -1809,7 +1905,9 @@ def sung(song_path, outdir, draft=False):
     unannounced. Every line's notes are read against the song under it and a clash is printed with `!` (see sour). draft: a line still waiting for its re-recording plays as sung, and a
     line `draft NAME` is printed, so the person hears something at once. Prints the seconds each step took."""
     import hashlib, json, shutil, subprocess, time
-    L = sunglines(song_path)
+    L = sunglines(song_path); Lc = chantlines(song_path); both = {l["name"] for l in L} & {l["name"] for l in Lc}
+    if both: raise ValueError(f"{rel(song_path)}: '{sorted(both)[0]}' is the name of a sung line and of a chanted line: rename one")
+    L = sorted(L + Lc, key=lambda l: l["no"])
     if not L: return []
     import numpy as np, soundfile as sf
     G = song(song_path); os.makedirs(outdir, exist_ok=True); bpm, sw, gr = G["bpm"], G["swing"], G["groove"]; b = 60 / bpm; pending = []
@@ -1845,20 +1943,25 @@ def sung(song_path, outdir, draft=False):
         for chk, says in f or []: print(f"! {ln['name']} ({what}): {says or chk}")
         return f or []
 
-    for ln in L: ln["stamp"] = sha(SUNGV, ln["voice"], sorted(ln["ctl"].items()), ln["seed"], ln["phrases"], bpm, sw, gr)
+    stamp = lambda ln: sha(SUNGV, ln["voice"], sorted(ln["ctl"].items()), ln["seed"], ln["phrases"], bpm, sw, gr) if ln["kind"] == "sung" else sha(SUNGV, CHANTV, "chant", ln["who"], ln["words"], ln["repeat"], ln["seed"], bpm, sw, gr, chantnotes(G, ln, song_path)["notes"])
+    for ln in L: ln["stamp"] = stamp(ln)
     stale = [ln for ln in L if not os.path.exists(f"{outdir}/{ln['name']}.sung.wav") or was(f"{outdir}/{ln['name']}.sung.txt") != ln["stamp"]]
-    if stale:
-        dt = perform(stale); print(f"sung    {len(stale)} line{'s' * (len(stale) != 1)} ({', '.join(ln['name'] for ln in stale)}) in {dt:.1f} s, singer loaded once; {len(L) - len(stale)} played from what was already sung")
+    for ln in stale:
+        if ln["kind"] != "spoken": continue
+        if ln["who"]: print(f"! {ln['name']}: the person has not rated this described voice. The spoken hook they rated 4 used the studio's own description (leave who= out): put a take on the auditions page before it goes in a track")
+        chanted(ln, song_path, outdir, G); ln["stamp"] = stamp(ln); open(f"{outdir}/{ln['name']}.sung.txt", "w").write(ln["stamp"])
+    if [ln for ln in stale if ln["kind"] == "sung"]:
+        ss = [ln for ln in stale if ln["kind"] == "sung"]; dt = perform(ss); print(f"sung    {len(ss)} line{'s' * (len(ss) != 1)} ({', '.join(ln['name'] for ln in ss)}) in {dt:.1f} s, singer loaded once; {sum(l['kind'] == 'sung' for l in L) - len(ss)} played from what was already sung")
     held = []
     for ln in L:
         nm = ln["name"]; wav = f"{outdir}/{nm}.wav"; src = f"{outdir}/{nm}.sung.wav"; tag = made(ln["no"])
-        if ln["voice"].partition("/")[0] not in RATED and ln in stale: print(f"! {nm}: the person has not rated the voice {ln['voice'].partition('/')[0]} 4 or more: put a take on the auditions page before it goes in a track")
+        if ln["kind"] == "sung" and ln["voice"].partition("/")[0] not in RATED and ln in stale: print(f"! {nm}: the person has not rated the voice {ln['voice'].partition('/')[0]} 4 or more: put a take on the auditions page before it goes in a track")
         if os.path.exists(wav) and was(f"{outdir}/{nm}.txt") == tag: continue
         fresh = ln in stale or not os.path.exists(wav) or was(f"{outdir}/{nm}.txt").split("\n")[:5] != tag.split("\n")[:5]  # the sound has to be made again (and not only its notes read again)
         if not fresh: open(f"{outdir}/{nm}.txt", "w").write(tag); continue
-        bad = passes(ln, src, "as sung") if ln in stale else []
-        for k in (1, 2):  # another performance of the same line, twice at most
-            if not bad: break
+        bad = passes(ln, src, "as sung" if ln["kind"] == "sung" else "as spoken") if ln in stale else []
+        for k in (1, 2):  # another performance of the same line, twice at most (a chanted line has one performance: its best reading)
+            if not bad or ln["kind"] != "sung": break
             dt = perform([ln], {nm: ln["seed"] + 100 * k}); print(f"sung    {nm} again, as another performance of the same notes (seed {ln['seed'] + 100 * k}), in {dt:.1f} s"); bad = passes(ln, src, f"sung again, try {k}")
         why = asfits(ln) if ln["as_"] else ""
         if why: print(f"! {nm}: {why}. It plays in the singer's own voice: leave as= out, or write the line inside that range")
@@ -1877,10 +1980,10 @@ def sung(song_path, outdir, draft=False):
                 if passes(ln, rv, f"re-recorded as {ln['as_']}"): print(f"! {nm}: the re-recording as {ln['as_']} failed the check above, so the line plays in the singer's own voice. Leave as= out, or try another singer")
                 else: src = rv
         if not ln["dry"]:
-            spec = ln["chain"] or CHAIN; top0, pres0 = balance(src)
+            spec = ln["chain"] or (CHAIN if ln["kind"] == "sung" else CHAINS); top0, pres0 = balance(src)
             for k, sp in enumerate([spec, spec + " space=off"]):  # the chain; if the gate fails what it made, once more without its room
                 out, dt, kept = chained(src, sp, bpm); top1, pres1 = balance(out)
-                if not ln["chain"] and pres1 > PRES[0]:  # too much 2-8 kHz for a lead: the same chain with that much less presence
+                if not ln["chain"] and pres1 > PRES[0] and "tone=auto," in sp:  # too much 2-8 kHz for a lead: the same chain with that much less presence
                     cut = min(6., round(pres1 - PRES[1], 1)); sp = sp.replace("tone=auto,", f"tone=auto,presence:{num(-cut)},"); out, d2, kept = chained(src, sp, bpm); dt += d2; top1, pres1 = balance(out)
                 print(f"chain   {nm}: through the vocal chain ({'lead, with air' if sp == CHAIN else sp}) in {dt:.1f} s" + (", taken from what was kept" if kept else "") + f"; above 8 kHz {top0:+.0f} -> {top1:+.0f} dB of the voice (released leads: -17 to -19), 2-8 kHz {pres0:+.0f} -> {pres1:+.0f} (-9 to -11)")
                 f = passes(ln, out, "after the vocal chain" + (" without its room" if k else ""))
@@ -1893,7 +1996,7 @@ def sung(song_path, outdir, draft=False):
     for f in F: print(f"! {f['line']}: '{f['word']}' {f['says']}" + (f". {' or '.join(f['better'])} agrees there" if f["better"] else ""))
     if F: print(f"! {len(F)} sung note{'s' * (len(F) != 1)} do{'es' * (len(F) == 1)} not agree with the track (the key): change them in the song, or let the tool do it: tools/steer.py check {rel(song_path)} --fix")
     if getattr(gate, "took", 0): print(f"gate    every new sound checked in {gate.took:.1f} s")
-    for nm in held: print(f"held    {nm}: it still fails the check above after two more performances. Not ready for the person: say so before it is played")
+    for nm in held: print(f"held    {nm}: it still fails the check above" + (" after two more performances" if any(l["name"] == nm and l["kind"] == "sung" for l in L) else "") + ". Not ready for the person: say so before it is played")
     return pending
 
 
