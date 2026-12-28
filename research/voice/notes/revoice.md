@@ -276,3 +276,65 @@ Any other description, seed or number of repeats is unrated and prints a `!`.
     .venv/bin/python tools/ear.py gate build/SONG/vox/NAME.sung.wav --song songs/SONG.song --line NAME --json
     ./nightingale audition line GROUP "Title" [NAME] --line "what changed"
     ffmpeg -ss 57.231 -t 16.6 -i build/SONG/mix.wav -af afade=...   (how the takes of rounds 3 and 4 were cut: bars 33 to 40)
+
+## 14. Round 5 (28 Dec, 12:30 to 13:00): `as=` on new lines
+
+The re-recording as a real singer is the only recipe rated 5, and it failed on both new lines: the woman's as f1 came out choppy by the gate (1.7 drops of 6 dB or more a second, limit 1.2, a 17 dB drop inside 'booty'), the man's ran above what m1 sings.
+
+### Why the level drops
+
+Checked on the woman's new line (9.7 s, one chunk of the changer, notes C4 to G4 inside f1's B3 to C5):
+
+| Suspect | Found |
+| --- | --- |
+| The changer's pitch reader loses the voice on short syllables | no: it reads a pitch in 17 of 17 frames around every dip, in the performance and in the re-recording |
+| A chunk edge | no: the changer works in chunks of about 18 s; the line is one |
+| The line against the reference's range | no: inside it |
+| The first 12 s of the reference, the seed, the singer | no: f1's other clip 1.72 drops a second, seed 1 1.71, f3 1.52, f3's other clip 1.69 (as rated: 1.72) |
+
+What is there: at 'from', 'the', 'to', 'the' the performance sits 4 to 8 dB under its loud level and the re-recording 13 to 19 dB under its own. The voice changer sings the voiced consonants between short syllables (m, th, l, r) 8 to 14 dB quieter than the performance it copies. The hook rated 5 has long notes and few of those places (0.58 drops a second; its performance 0.20). The same drops are in every earlier re-recording of his sentence (1.35 to 1.88), which he rated 2 for other named reasons. Real singers singing words measure 0.44 to 1.40 in their own clips.
+
+The remedy (`ride` in steer.py): both level outlines are read against their own loud level in 5 ms steps; where the re-recording lies more than 4 dB under the performance it is lifted by the rest, 12 dB at most, only while the performance sounds; nothing is turned down. On the woman's line: 1.72 -> 0.68 drops a second, 34% of its time lifted. With 5, 6, 7, 8 dB of slack: 0.85, 1.03, 1.03, 1.71. It runs only after the gate has failed the rated recipe as choppy, so a line that passes (the hook) keeps the rated sound untouched.
+
+### The loop
+
+As rated first (`RV`); then, each once and the first that passes kept: the level ride; the singer's other clip (`singers/NAMEv.wav`); another seed; the other singer of that sex if the line fits them (`NEXTTO`). A line that fails a proven check as sung is not re-recorded at all (a re-recording copies the performance). Each kept under build/revoiced/ by the performance, the clip and the settings; the rated recipe keeps the key it always had.
+
+### The register
+
+`./nightingale sing ... --as SINGER`: the writer's range becomes what the real singer sings in the clip (5th to 95th percentile of its pitch, kept in build/revoiced/ranges.json), half a semitone past it at most (`ASIN`: the hook rated 5 as m1 touched 0.24 over, the cracking line 2.2). When that range and the performer's steady register (`steady`: from 5 semitones under its usual pitch to a semitone under the top of its range) share 7 semitones or more, the line is written inside both and sung as written: the rated recipe, untouched. Otherwise (`guidekey`) the performer sings the line once more, moved by whole semitones to where it is steady (NAME.guide.wav), and `skin.py render --shift` brings it back to the written notes; that re-recording alone is then read by the gate and against the written notes.
+
+### Proof (all on try 1 of 4)
+
+| Line | Where | As | What it took | Re-recording |
+| --- | --- | --- | --- | --- |
+| his sentence, woman (azure) | house drop, 130 BPM | f1 | rated recipe choppy 1.7; passes after the level ride | 27.8 s |
+| his sentence, man (tiger) | house drop | m1 | rewritten E3 to C4 (it ran G3 to D4); passes as rated | 31.9 s; own voice heard after 18.0 s |
+| "hold me close until the morning light", woman | house drop | f3 | choppy 1.4; passes after the ride | 25.8 s; own voice after 13.6 s |
+| "stay with me tonight", a low man | techno starter, F minor, 136 BPM | m3 | written C3 to F3, tiger sings it 4 semitones higher, shifted back; choppy 1.4; passes after the ride | 25.9 s and 5.4 s for the second singing |
+
+In the drop: woman as f1 +1.2 dB against the band, +4.4 at 2-8 kHz (limit 4.5), -10.2 above 8 kHz; man as m1 +1.2, +2.3, -11.0. The presence fit of the chain now repeats until the voice is under its limit (one cut fell short on the brighter re-recorded voice: +4.8 with a `!`).
+
+The files rated 5: the hook as f1 rendered today is bit-identical to the rated file (largest sample difference 0); the man's as m1 is identical after the 97-sample slide noted in section 2. `tools/skin.py` did not change.
+
+### What failed, what is open
+
+- At 144 BPM (melodic starter) "hold me close until the morning light" fails as sung, for azure as it did for apollo: "spoken, not sung" (25% of the voice holds a note, limit 40%) and choppy 1.2. Before the rule that skips such a line, four re-recordings were tried in 121.7 s and none passed. The writer gives nine syllables in two bars a chant's short notes; at that tempo they are too short to hold. Not fixed.
+- The fourth line prints two `!`: the voice pokes out 5.1 dB over the band at 2-8 kHz in that dark track (the chain fits the voice to itself, not to the band: the renderer knows the band and the chain does not), and 'stay' reads 57 cents flat by the vowel ruler, which is being replaced by a reading of where a note arrives.
+- The renderer's 2-8 kHz number and the tool's own differ by song and voice (same share of the voice, 1.3 dB apart in the mix). Not explained.
+- Nobody has heard the level ride. It lifts consonants by up to 12 dB.
+
+### The gate's answers are kept
+
+`gate()` in steer.py keeps each answer beside the sound (NAME.asked.json) under the file's checksum, the line's text and what plays under it, the gate's own file, the ratings and the singers' ranges. A line made again from sound that did not change costs no gate at all (it was 1.9 to 2.7 s of Python starting).
+
+### Side step: no pitch correction
+
+Asked by the coordinator after the singer's owner measured that tune 0.2 leaves the settled part of 'shake' and 'left' 60 to 97 cents sharp, and that my vowel ruler (10 to 60% of the note) counts the scoop into a note as an error: the two lines again with `tune=0` and no search, on the page under the two natural-pitch takes. Gate on the voice alone: both pass every proven check; notes "wrong key" 36% (woman; 42% at 0.2) and 30% (man; 29%), cracking warning 55 semitones a second (man; 57). The default is unchanged until the arrival reading exists and he has rated the four.
+
+### Commands
+
+    ./nightingale sing "my booty shake from the left to the right" --name hook --as m1
+    ./nightingale sing "stay with me tonight" --who "a man, low" --as m3 --name stay
+    models/skin/.venv/bin/python tools/skin.py render sounds/grid/hook-v1-1.wav OUT.wav --voice singers/f1.wav --method seed-big --steps 30 --cfg 0.7 --seed 0      (the bit comparison)
+    ./nightingale audition line try-1-revoice-singer "Your line in the drop - woman, as a real singer" hook --line "..."

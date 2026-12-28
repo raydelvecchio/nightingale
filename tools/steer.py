@@ -3,10 +3,11 @@ steer.py say "WORDS" [--who "a deep man, warm"] [--engine neural|own] [--song SO
                                                             ask in words, get a line a singer can sing: rhythm on the grid, notes in the key, a voice cast from the description; --sing sings and checks it. The singer is the neural one (DiffSinger voices, rated 4) unless --engine own
                                                             (the research model, stopped on 28 Dec: research/voice/tools/own.py, which may be absent; nothing else here needs it);
                                                             what `study` learned is used by itself (and learned again when the labels have grown); --rules writes by rule alone
-steer.py line SONG.song "WORDS" [--who "a deep man"] [--voice tiger] [--as f1] [--at SECTION | --bar N] [--name NAME] [--level -9] [--bars 2] [--feel chant|robot|sung] [--seed N] [--once]
+steer.py line SONG.song "WORDS" [--who "a deep man"] [--voice tiger] [--as f1|f3|m1|m3] [--at SECTION | --bar N] [--name NAME] [--level -9] [--bars 2] [--feel chant|robot|sung] [--seed N] [--once]
                                                             the same line written INTO a song, as `./nightingale sing` does: a `sing NAME voice=V [as=SINGER] | @BEAT word:NOTE:BEATS ...` statement,
                                                             a vox track in front and a pattern in the section; the same name again replaces the line and keeps its place. Nothing is sung here.
-                                                            The notes agree with the bass and chords where the line plays and move like a hook; --spoken [--repeat 4] writes a `chant NAME | words` statement instead
+                                                            The notes agree with the bass and chords where the line plays and move like a hook; with --as they lie inside what that real singer sings.
+                                                            --spoken [--repeat 4] writes a `chant NAME | words` statement instead
 steer.py lines SONG.song OUTDIR [--draft]                   what a render runs first: sings every `sing` statement that changed (all in one call of the neural singer, once, in its own pitch style) into
                                                             OUTDIR/NAME.wav, re-records the ones with as=SINGER in that real singer's voice, makes every changed `chant` statement (research/voice/tools/chant.py),
                                                             sends each through the vocal chain and through the gate (tools/ear.py) after every step; prints the seconds of each step, a `!` for every fault
@@ -1955,10 +1956,9 @@ def gate(wav, song_path=None, name=None, kind="sung", ctx=""):
     if not gate.there: return None
     t0 = time.time(); st_ = lambda f: (lambda q: f"{q.st_mtime_ns} {q.st_size}")(os.stat(f)) if os.path.exists(f) else "-"; kf = wav[:-4] + ".asked.json"
     stamp = hashlib.sha1(json.dumps([hashlib.sha1(open(wav, "rb").read()).hexdigest(), kind, name, ctx, st_(GATE), st_(f"{ROOT}/auditions/ratings.json"), st_(f"{ROOT}/build/revoiced/ranges.json")]).encode()).hexdigest()
-    try:
-        K = json.load(open(kf))
-        if ctx and K["stamp"] == stamp: return K["rows"]
-    except (OSError, ValueError, KeyError): pass
+    try: K = json.load(open(kf)); K = K if isinstance(K.get("asked"), dict) else dict(asked={})
+    except (OSError, ValueError): K = dict(asked={})
+    if ctx and stamp in K["asked"]: return K["asked"][stamp]
     ask = lambda more: subprocess.run([sys.executable, GATE, "gate", wav] + more + ["--kind", kind, "--json"], capture_output=True, text=True, cwd=ROOT)
     r = ask(["--song", song_path, "--line", name] if song_path and name else [])
     if r.returncode not in (0, 1) and kind == "spoken": r = ask([])  # a gate that does not know the chant statement yet still listens to the file (the notes are read by the clash check here either way)
@@ -1966,14 +1966,15 @@ def gate(wav, song_path=None, name=None, kind="sung", ctx=""):
     if r.returncode not in (0, 1): return None
     try: d = json.loads(r.stdout[r.stdout.index("{"):]); rows = [dict(check=str(q.get("check") or q.get("name") or "check"), says=str(q.get("says") or q.get("name") or "").lstrip("! "), proven=bool(q.get("proven", True))) for q in d.get("fails", []) if not q.get("ok", False)]
     except (ValueError, AttributeError, TypeError): return [dict(check="check", says=l[1:].strip(), proven=True) for l in r.stdout.splitlines() if l.startswith("!")] if r.returncode == 1 else []
-    if ctx: json.dump(dict(stamp=stamp, rows=rows), open(kf, "w"))
+    if ctx: K["asked"][stamp] = rows; json.dump(dict(asked=dict(list(K["asked"].items())[-8:])), open(kf, "w"))  # the last few sounds this name held (as re-recorded, after the level ride, ...)
     return rows
 
 
 def sung(song_path, outdir, draft=False):
     """Before a render: OUTDIR/NAME.wav for every `sing` statement of the song. A line whose words, notes, settings, tempo, swing or groove changed since it was last sung is sung again
     (all such lines in one call of the neural singer); the others are left as they are. as=SINGER re-records the sung take in a real singer's voice; that result is kept under
-    build/revoiced/ by the sung sound, the singer and the settings, so it is never made twice. Then the vocal chain (kept under build/chained/ the same way; dry=1 leaves it out).
+    build/revoiced/ by the sung sound, the singer and the settings, so it is never made twice. A re-recording that fails the gate is made another way, each way once (the level ride,
+    the singer's other clip, another seed, the other singer of that sex), and a line written where the performer is not steady is performed moved and shifted back (guidekey). Then the vocal chain (kept under build/chained/ the same way; dry=1 leaves it out).
     Every step that makes sound is followed by the gate (tools/ear.py gate) when it is there; a line that fails it is tried again another way (another performance, the singer's own
     voice in place of a re-recording, the chain without its room), twice at most, and what still fails is printed with `!` and a line `held NAME`, so nothing failing is played
     unannounced. Every line's notes are read against the song under it and a clash is printed with `!` (see sour). draft: a line still waiting for its re-recording plays as sung, and a
@@ -2127,7 +2128,9 @@ def sung(song_path, outdir, draft=False):
                     print(f"ride    {nm}: the re-recording's level brought back to the performance's own outline where it dropped inside words ({share:.0%} of its time lifted, by {RIDE[1]:.0f} dB at most). The gate {verdict(f_)}")
                 if not f_:
                     src = rv; sang = sg; passes(ln, rv, f"re-recorded {how}")
-                    if T: bad = [r for r in rows if r["proven"]]; first = list(bad)
+                    if T:  # a moved performance was never read against the written notes: the re-recording is, and it alone decides whether the line is held
+                        bad = [r for r in rows if r["proven"]]; first = list(bad)
+                        for w, v in off(ln, rv)["far"]: print(f"! {nm} (re-recorded as {sg}): '{w}' sits {abs(v):.0f} cents {'sharp' if v > 0 else 'flat'} of its written note. Change the note or the ones around it")
                     print(f"voiced  {nm}: re-recorded as {sg} on try {k + 1}, {time.time() - t_as:.1f} s for the re-recording in all; kept, so it is not made again until the line changes" + (f". ! It is {sg}, not the {ln['as_']} the line names: write as={sg} on the line to keep it, or change the line" if sg != ln["as_"] else "")); break
                 said = said or f_
             else:
@@ -2299,7 +2302,7 @@ def line(song_path, text, who="", as_=None, at=None, bar=None, name=None, level=
     open(song_path, "w").write("\n".join(T) + "\n")
     if not spoken:
         print(f"\"{text}\": {len(syl)} syllables as a {'chant' if R['flat'] else 'sung line'} over {nb} bar{'s' * (nb != 1)} at {num(G['bpm'])} BPM in {G['key']}" + ("" if once else f", answered by a varied repeat ({2 * nb} bars in all)") + f"; rhythm and notes scored {c['score']} of 100")
-        print(f"voice   {who_['what']}; the line sits around {note(R['home'])}, {R['homeis'].replace('where this singer usually sings', f'in the middle of what {as_} sings') if as_ else R['homeis']}" + (f"; re-recorded as {as_} ({REVOICE.get(as_, 'a real singer nobody has rated yet')})" if as_ else ""))
+        print(f"voice   {who_['what']}; the line sits around {note(R['home'])}, {R['homeis'].replace('under where this singer usually sings', f'in the low part of what {as_} sings').replace('over where this singer usually sings', f'in the high part of what {as_} sings').replace('where this singer usually sings', f'in the middle of what {as_} sings') if as_ else R['homeis']}" + (f"; re-recorded as {as_} ({REVOICE.get(as_, 'a real singer nobody has rated yet')})" if as_ else ""))
         if as_:
             new_ = next(l for l in sunglines(song_path) if l["name"] == name); ns = [m for s_ in new_["syl"] for y in s_ for m in y["midi"]]; T = guidekey(new_); was_ = [m for s_ in old["syl"] for y in s_ for m in y["midi"]] if old and old["kind"] == "sung" else []
             print(f"  register     written for {as_}, who sings {note(rr[0])} to {note(rr[1])} in the clip the re-recording copies: the line runs {note(min(ns))} to {note(max(ns))}"
