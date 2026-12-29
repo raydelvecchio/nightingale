@@ -39,4 +39,8 @@ def song(f):
     return lost + wall + ([f"{f}: {l}" for l in r.stdout.splitlines() if l.startswith("!")] if f.startswith("starters") else [])
 from concurrent.futures import ThreadPoolExecutor
 with ThreadPoolExecutor(3) as p: bad += sum(p.map(song, glob.glob("songs/*.song") + glob.glob("starters/*.song")), [])
+# the reader that puts a track next to released records must still read the starters as they are written: bar line, sections, bass notes
+import crate; bad += [f"tools/crate.py: {l[2:]}" for l in crate.prove({n: f"build/doctor/starters-{n}" for n in ("house", "dubstep")}, quiet=True)]
+# the map stays whole: every tool is in AGENTS.md, by name
+bad += [f"{f} is not in AGENTS.md: add it to 'Where things are'" for f in sorted(glob.glob("tools/*.py")) if f not in read("AGENTS.md")]
 print("\n".join(bad) if bad else "all good: tools, docs, recipes and songs agree"); sys.exit(bool(bad))

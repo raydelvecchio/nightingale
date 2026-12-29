@@ -152,7 +152,7 @@ The chosen setting is as loud as the old starter to within 0.1 dB, with a decibe
 
 | Check | Result |
 | --- | --- |
-| The house starter: bar line and drop found without being told | where they are written |
+| The house starter: bar line and drop found when the reader is told the drop two beats early (the drop finder's mistake) | where they are written |
 | Its sections, a letter a bar | every bar the song calls a drop reads as kick and bass; builds and breaks read as the song has them |
 | The dubstep starter: bar line, drop, sections | found; 95% of drop bars read as kick and bass (the last bar of a phrase is a rest) |
 | The written bass note, read once a beat | 63 of 64 beats (house starter), 38 of 42 (dubstep starter), 49 of 58 (a house track of the listener's): 150 of 164 |
@@ -198,7 +198,7 @@ The chosen setting is as loud as the old starter to within 0.1 dB, with a decibe
 7. **The bar line comes from the music, not from the drop finder.** Where the kick returns after a break is the one moment every producer puts on a bar line.
 8. **A measure earns a `!` only when it names a fault whatever the track is for.** No break, a late bass or a short track can each be meant; a track whose phrases never turn and where nothing ever enters cannot.
 9. **Families get their own yardstick at 15 tracks.** Under that a family is shown in the table and marked rough.
-10. **A reader is proven on tracks whose notes are written down** before its numbers on records are believed. `tools/crate.py prove` is that proof and takes five seconds.
+10. **A reader is proven on tracks whose notes are written down** before its numbers on records are believed. `tools/crate.py prove` is that proof, takes five seconds, and runs inside `./nightingale doctor`. Broken on purpose (no kick found), the reader fails it on both starters.
 
 ## Open
 
@@ -253,4 +253,4 @@ Everything below runs from the repository's folder with `.venv/bin/python`. Noth
 - 12-28 22:39 All 443 read a third time with the final reader (ten minutes). 390 are house. `report` writes `tools/crate.json`.
 - 12-28 22:43 The whole-track table put at the end of `./nightingale check` (6.4 s in all); family kinds given to the yardstick; `# Kind:` read from a song.
 - 12-28 22:47 `crate.py prove`, `yardstick.py try` and the doctor's check for personal details; the skill, the guide and this report written.
-
+- 12-28 22:58 The doctor holds the reader to the starters (told the drop two beats early, it must still find the bar line) and the agent map to the tools. Both tried by breaking them: a reader that finds no kick fails on both starters, a tool missing from the map is named.

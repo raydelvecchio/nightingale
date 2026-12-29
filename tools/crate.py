@@ -382,11 +382,12 @@ def song(name, kind=None, quiet=False):
     return bad
 
 
-def prove():
+def prove(have=None, quiet=False):
     """The reader against tracks whose bars and notes are written down: the house and dubstep starters, rendered here. Three things must hold for each:
-    the bar line it finds by itself is the true one, the sections the song calls a drop read as kick and bass, and the bass notes of the first drop read as written."""
+    the bar line it finds by itself is the true one even when it is told the drop two beats early, the sections the song calls a drop read as kick and bass,
+    and the bass notes of the first drop read as written."""
     import re, subprocess, soundfile as sf
-    root = os.path.join(HERE, ".."); good = True; N = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+    root = os.path.join(HERE, ".."); good = True; said = []; N = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
     def written(src, sec):  # the notes of the bass (or, without one, the sub) in a section, one for every 16th; None is a rest
         pats = {m[1]: (m[2], m[3]) for m in re.finditer(r"^pattern\s+(\S+)\s+(\S+)\s+(.+)$", src, re.M)}; names = [u.split("[")[0] for u in re.search(rf"^section\s+{sec}\s+\d+\s+(.+)$", src, re.M)[1].split()]
         steps = next(pats[n][1] for want in ("bass", "sub") for n in names if n in pats and pats[n][0] == want); out = []; cur = None
@@ -397,17 +398,21 @@ def prove():
             cur = None if t == "." else cur if t == "_" else 12 * (int(q[3]) + 1) + N[q[1]] + bool(q[2]) if q else None; out.append(cur)
         return out
     for name in ("house", "dubstep"):
-        out = os.path.join(root, "build", "prove-" + name); os.makedirs(out, exist_ok=True); song = os.path.join(root, "starters", name + ".song"); r = subprocess.run(["bin/tt", song, out, out + "/vox"], capture_output=True, text=True, cwd=root)
-        if r.returncode: print(f"! {name}: {r.stderr.strip()[-200:]}"); good = False; continue
-        d = json.load(open(out + "/info.json")); x, _ = sf.read(out + "/mix.wav", always_2d=True); sec = next(q for q in d["sections"] if q["name"].startswith("drop")); z = read(x, d["bpm"], 0, sec["bar"] * 16); given, found = bars(z, 0), bars(z)
+        song = os.path.join(root, "starters", name + ".song"); out = (have or {}).get(name)  # `have`: folders where the starters are already rendered (the doctor's)
+        if not out:
+            out = os.path.join(root, "build", "prove-" + name); os.makedirs(out, exist_ok=True); r = subprocess.run(["bin/tt", song, out, out + "/vox"], capture_output=True, text=True, cwd=root)
+            if r.returncode: said.append(f"! {name}: {r.stderr.strip()[-200:]}"); good = False; continue
+        d = json.load(open(out + "/info.json")); x, _ = sf.read(out + "/mix.wav", always_2d=True); sec = next(q for q in d["sections"] if q["name"].startswith("drop")); z = read(x, d["bpm"], 0, sec["bar"] * 16); given = bars(z, 0)
+        found = bars(dict(z, first16=sec["bar"] * 16 - 8))  # told the drop two beats early, the mistake the drop finder makes on records after a fill: the bar line must come out right all the same
         line = found["t0"] == given["t0"] and found["first"] == given["first"] == sec["bar"]; k = given["kind"]; full = float(np.mean([c == "F" for q in d["sections"] if re.match(r"drop|peak|double", q["name"]) for c in k[q["bar"]: q["bar"] + q["bars"] - 1]]))
         W = written(open(song).read(), sec["name"]); f0 = given["f0"][sec["bar"]: sec["bar"] + 16].reshape(-1); got = np.round(69 + 12 * np.log2(f0 / 440)).astype(int); hit = tot = 0
         for bt in range(64):
             want = {v for v in (W[(bt * 4 + i) % len(W)] for i in (2, 3)) if v is not None}
             if want: tot += 1; hit += int(got[bt]) in want
         ok = line and full >= .9 and hit >= .85 * tot; good &= ok
-        print(f"{'ok' if ok else '! '} {name} starter: the bar line and the drop are {'found where they are written' if line else 'NOT found where they are written'}; {full:.0%} of the bars the song calls a drop read as kick and bass; the written bass note is read on {hit} of {tot} beats of {sec['name']}")
-    return 0 if good else 1
+        said.append(f"{'ok' if ok else '! '} {name} starter: the bar line and the drop are {'found where they are written' if line else 'NOT found where they are written'}; {full:.0%} of the bars the song calls a drop read as kick and bass; the written bass note is read on {hit} of {tot} beats of {sec['name']}")
+    if not quiet: print("\n".join(said))
+    return [l for l in said if l.startswith("!")] if have is not None else 0 if good else 1
 
 
 if __name__ == "__main__":
