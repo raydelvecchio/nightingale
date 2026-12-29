@@ -78,7 +78,7 @@ Three kinds of note need no check and have a row so that `uncovered` stays hones
 - **Static, skipping, peaking.** The named takes measure the same as takes he rated 4 and 5 on every number tried (noise between the harmonics, holes, clicks, crackle). It may take the exact moment he heard it.
 - **Shaky, echoey.** One named take each, inside the range of his 4s and 5s.
 - **Too high or childlike.** His 4s reach E5, higher than two of the named takes; a childlike voice at the same pitch (a throat made smaller) was rated 5. The writer keeps lines low instead (`steer.py`).
-- **Duller or quieter than the track.** A fault of the voice against the track, not of the voice alone: his 4s and 5s heard alone are as dark as the named takes. It needs the track's own level and tone beside the voice.
+- **Duller or quieter than the track, muddy, lower quality.** Measured in full on the night of 28 December (the section "Muddy and lower quality" below): no number of the voice separates it. A fault of the voice against the track, not of the voice alone: his 4s and 5s heard alone are as dark as the named takes. It needs the track's own level and tone beside the voice.
 - **Words lost.** Three notes, all about a voice inside a track; no rated take has its words on file.
 - **Too deep** needs to know who was meant to sing. **Off the beat** is measured where the line is sung (`steer.py`), not here: a number read from the file alone was 176 ms out on a line that was in time. **Nasal** and **accent** need a listener.
 
@@ -129,6 +129,44 @@ So the rule passes every take he rated 4 or 5, which the rule by word did not. I
 The two things this turned up in `tools/steer.py` are mended there the same evening. Its off-pitch `!` uses this rule (the gate's own reading, flag included). Its check of the written notes holds a stressed or held note to the strict rules only from 0.3 s of written length, between the half-beat syllables of the hooks (0.21 to 0.23 s) and their shortest stressed notes (0.43 to 0.47 s): 'let' on B4 in the hook he rated 5 is then a passing note between C5 and A4 and gets no `!`, and the four mismatched takes still get five or six each. The writer keeps the strict rule when it draws notes, so it writes what it wrote before.
 
 One fault of this tool was found and mended on the way: the pitch tracker kept its last answer by a key that two files of one length that both start and end in silence share, so in a `prove` run one take could be given another's pitch. Every sample is in the key now, every kept answer was made again, and no count in the table moved.
+
+## "Muddy and lower quality": measured, and no number separates it
+
+Night of 28 December. He rated six takes of his line inside a drop 2 and 3 and said of them "it just sounds pretty muddy and lower quality"; four earlier in-track takes rated 2 carry the note "the singing seems to be much lower quality than the background track itself". The table's row for it (`dull`: the share of the voice above 8 kHz) was already unproven. Every candidate was read on those eight takes (two of the ten have no voice kept): the voice alone as kept in `build/gate/voice`, the same voice after the vocal chain, and the voice against the band in the bars where it sings. Beside them: the two real singers and the two hooks he rated 5, the other takes rated 5 (13 files) and 4 (33 files) heard alone, and the three takes he rated 4 inside a house beat.
+
+The voice alone. One row for each number, lowest to highest in each group:
+
+| Number | Real singers, 5 | Hooks, 5 | Other 5s | 4s | The eight, voice as sung | The eight, after the chain |
+| --- | --- | --- | --- | --- | --- | --- |
+| mud: 150-500 Hz against 2-5 kHz, dB | -0.9, 0.8 | -3.9, 4.1 | -3.9 to 13.3 | -2.0 to 19.6 | -1.4 to 9.1 | 2.0 to 6.8 |
+| the voice above 8 kHz, dB of the whole | -31.3, -32.1 | -32.4, -29.0 | -37.0 to -22.9 | -35.6 to -19.6 | -34.1 to -25.6 | -26.2 to -23.9 |
+| above 12 kHz | -39.1, -42.4 | -38.6, -37.7 | -45.8 to -30.6 | -46.3 to -29.3 | -42.1 to -35.0 | -31.5 to -28.5 |
+| where the band ends (60 dB under its strongest part), kHz | 22 | 17.7, 20.0 | 15.7 to 22 | 13.4 to 22 | 18.7 to 21.0 | 21.4 to 22 |
+| level between syllables, dB under the voice | 52 | 56, 51 | 56 to 40 | 104 to 41 | 87 to 43 | 48 to 36, and two never 35 dB down |
+| harmonics against noise in held vowels, dB | 20.1, 25.1 | 22.2, 19.3 | 19.3 to 25.5 | 10.1 to 28.9 | 17.9 to 26.1 | 15.1 to 23.0 |
+| highs inside held vowels, dB | -25.8, -26.4 | -24.1, -26.6 | -30.0 to -24.1 | -33.5 to -17.5 | -28.1 to -16.7 | -25.4 to -16.4 |
+
+The voice against the band, in dB the voice sits over it, in the bars where it sings (the part of the rated mix that follows the voice file against the part that does not, in stretches of 140 ms; 74 to 95% of the mix at 0.3 to 3 kHz follows the voice; the room the chain adds counts as band, so the voice reads a little low):
+
+| Takes | Rating | 150-500 Hz | 0.5-2 kHz | 2-5 kHz | 5-8 kHz | above 8 kHz |
+| --- | --- | --- | --- | --- | --- | --- |
+| the hook sung in a house beat, with and without the chain | 4, 4 | -1.3, -2.9 | 7.2, 7.3 | 2.9, 0.5 | -4.3, -6.0 | -4.2, -4.1 |
+| the chant in a house beat | 4 | 7.5 | 8.0 | 5.8 | -3.9 | -6.1 |
+| his line in the drop, no correction, woman and man | 3, 3 | 9.1, 8.4 | 12.7, 13.2 | 6.7, 6.4 | -4.3, -2.6 | -4.3, -4.8 |
+| his line in the drop as a real singer, woman and man | 2, 2 | 6.2, 9.0 | 14.8, 12.1 | 5.4, 6.1 | -4.1, -4.7 | -5.0, -5.2 |
+| his line in a 144 BPM drop, woman and man | 2, 3 | 2.0, 1.3 | 5.7, 5.7 | 2.3, 2.5 | -4.6, -3.2 | -4.5, -4.4 |
+| his line in a house drop as a real singer (the earlier note), woman and man | 2, 2 | 1.3, 5.5 | 12.6, 12.7 | 5.9, 8.0 | -4.4, -2.4 | -6.9, -5.3 |
+
+What it says:
+
+- **Nothing of the voice alone separates them: caught 0 of 8 on every number.** As sung, the eight sit inside his 4s and 5s on all seven. The voice is not muddier than a 5 (mud -1.4 to 9.1; his 5s reach 13.3), not shorter on top (the band runs to 18.7 kHz or further; a hook he rated 5 ends at 17.7), and not noisier in the vowels or between the words.
+- **The same tools make a 5 and a 2.** The hook re-recorded as f1 was rated 5 heard alone: mud -3.9, above 8 kHz -32.4 dB, harmonics against noise 22.2 dB. His line re-recorded as f1 in a drop was rated 2: -0.0, -31.2, 22.4. What differs is what plays around it.
+- **One number puts the eight outside, and it reads "the chain is on", not the fault.** After the chain the room and the slap fill the space between syllables: it falls 36 to 38 dB under the voice, or never 35, where no 4 or 5 heard alone is fuller than 40. But the hooks he rated 5 never went through the chain (their left and right are the same), the hook in a house beat got 4 with the chain and 4 without, his line in key got 3 with it and 3 without, the chant rated 4 measures 40 after its chain, and of the eight, two of the three he rated 3 are the fullest. Taking the room out is a guess his ratings do not back.
+- **Nothing of the voice against the band separates them either.** The 144 BPM takes sit against their band as the takes rated 4 in a beat do, in every range (low mids 1 to 2 dB over, mids 6, top 4 under), and got 2 and 3. The six at house tempo carry the voice 12 to 15 dB over the band at 0.5 to 2 kHz, and tonight's four of them 6 to 9 over in the low mids, which is fuller than the sung 4s (7, and 1 to 3 under), but the chant rated 4 sits at 7.5 in the low mids, inside that range. Above 8 kHz all eleven are 4 to 7 dB under their band.
+
+So nothing was added to the gate, nothing changed in the vocal chain and nothing went on the listening page. The comment is covered by the `dull` row's words and stays unproven.
+
+What it would take: a sung line he rates 4 or more inside a full drop, with its voice kept. Every sung take in a drop so far is a 2 or a 3, so there is no good one to set a limit against; the three 4s are in a bare house beat. Until then the readings above are a description, and "lower quality" may be something no level or spectrum holds: the singing engine's sound itself, heard next to drums and synths recorded far better than it.
 
 ## Evidence that is not a voice alone
 

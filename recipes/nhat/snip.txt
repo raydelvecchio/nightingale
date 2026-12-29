@@ -1,0 +1,5 @@
+# off-beat hat: a hard edge and a short open sizzle, gone before the next 16th
+metal f=410 decay=0.04 ring=0.5 hp=6000 gain=-5 width=0.3
+noise band=7000-16000 decay=0.045 gain=-5 width=0.5
+rec src=hats/hit hp=5000 decay=0.04 gain=-3
+out drive=0.4 punch=0.3 takes=6 levels=3 human=0.2
