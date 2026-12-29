@@ -137,7 +137,8 @@ The chosen setting is as loud as the old starter to within 0.1 dB, with a decibe
 2. **The house tone target is the middle of 69 records.**
 3. **`./nightingale check` ends with the yardstick**, so every track is put next to records before it is called finished, with a `!` and what to change for each measure outside where four fifths of the records lie.
 4. **`ceil` on the master** (-3 to 0 dB, -1.3 unless given). Seven renders without it identical to before. The house and dubstep starters carry `ceil=-0.3`.
-5. **Ears first.** A measure in range is not a better track until the listener says so: the first change went in front of them as an A and B of the house starter, the same in everything but the low end.
+5. **The starters are held to the records for good.** The doctor fails when a starter that asks for `punch` has a drop whose kick does not stand above the low bed or whose low end does not fall back between hits, and for house also when the hats do not stand above the top, the drop is squashed or the low end is wide. Tried on the old starters: two faults named in each; on the new: none.
+6. **Ears first.** A measure in range is not a better track until the listener says so: the first change went in front of them as an A and B of the house starter, the same in everything but the low end.
 
 ## Open
 
@@ -167,3 +168,4 @@ The chosen setting is as loud as the old starter to within 0.1 dB, with a decibe
 - 12-28 21:35 The house starter rebuilt by a helper, inside the records' range on every measure of both drops. Old against new staged for the listener at the same loudness, with the louder shipping version beside it.
 - 12-28 21:30 The vocal path proven on the new starters and renderer: 6 of 6 lines pass. The three house lines carry the note above.
 - 12-28 21:50 The master tested for lost punch with five builds, each with one step removed: none is at fault, the lift is the price of loudness. No change.
+- 12-28 21:45 The starters held to the records by the doctor, proven on the old starters (two faults each) and the new (none).

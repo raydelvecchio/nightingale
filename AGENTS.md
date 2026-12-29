@@ -54,7 +54,7 @@ Nightingale is a toolkit you operate to produce electronic music with a person l
 | `tools/listen.py` | measures a mix, checks it, compares it with a reference |
 | `tools/yardstick.py`, `tools/records.json` | what released records measure in their loudest 16 bars (loudness, punch, space, width, repetition, the bar's 16 steps, the rise into the drop), and where a song stands against them: the last part of `./nightingale check`. `records.json` holds numbers only |
 | `tools/pack.py` | export to Ableton, FL Studio and others |
-| `tools/doctor.py` | fails if a command, setting or recipe word is undocumented |
+| `tools/doctor.py` | fails if a command, setting or recipe word is undocumented, if a setting of a master line does not come back from the renderer as written, or if a starter that asks for `punch` has a drop whose low end is a wall or whose hats are a hiss next to released records |
 | `tools/proof.py` | proves the whole vocal path after a change: test lines in English and Spanish, at house and fast tempos, go through `./nightingale sing` in throwaway songs, and each is checked by the gate and read back by a speech recogniser. It fails if any line is held back, fails a proven check or loses its words |
 | `server.ts`, `web/` | the studio page and the auditions page, reachable only from this computer |
 

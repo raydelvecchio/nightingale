@@ -181,14 +181,33 @@ SAY = dict(
     deep=("25-52 Hz between the kicks (dB)", "no deep sub between the kicks: bass notes down to E1-G1 on a sine", None), body=("52-90 Hz between the kicks", "", ""), growl=("90-180 Hz between the kicks", "", ""))
 
 
+def drop(d, x, section=None):
+    """the section to measure: the one named, or the loud section that rises most over the 8 bars before it"""
+    bar = 240 / d["bpm"] * SR; lv = lambda a, n: db(np.mean(x[int(max(0, a) * bar): int((a + n) * bar)].mean(1) ** 2)); big = [q for q in d["sections"] if q["bars"] >= 8] or d["sections"]
+    if section: return next((q for q in d["sections"] if q["name"] == section), None)
+    top = max(lv(q["bar"], min(16, q["bars"])) for q in big); return max((q for q in big if lv(q["bar"], min(16, q["bars"])) >= top - 1.5), key=lambda q: lv(q["bar"], 8) - lv(q["bar"] - 8, 8) if q["bar"] >= 8 else -99)
+
+
+def held(out, kind):
+    """for the doctor: a render that asks for punch on its master must have it. The drop of the render in the folder `out`, on the measures that say
+    a wall (the kick's lift, the low end's fall), a hiss (the top's lift), squashed (peak over loudness) or a wide low end, against the records of its kind.
+    A kind with under 20 records is a rough guide: only the wall is held to it. Returns one line for each measure outside where four fifths of the records lie."""
+    import soundfile as sf
+    d = json.load(open(out + "/info.json")); x, _ = sf.read(out + "/mix.wav", always_2d=True); T = json.load(open(TABLE)) if os.path.exists(TABLE) else {}
+    if kind not in T: return []
+    s = drop(d, x); r, _ = measure(x, int(s["bar"] * 240 / d["bpm"] * SR), d["bpm"]); M = T[kind]["measures"]; bad = []
+    for k, side in (("lift_low", -1), ("move_low", -1)) + ((("lift_top", -1), ("plr", -1), ("side_low", 1)) if T[kind]["n"] >= 20 else ()):
+        lo, mid, hi = M[k]; slack = max(.5, .15 * (hi - lo)); v = r[k]
+        if (side < 0 and v < lo - slack) or (side > 0 and v > hi + slack): bad.append(f"{SAY[k][0]} is {v:g} in {s['name']}, and {T[kind]['n']} released {kind} records lie from {lo:g} to {hi:g}: {SAY[k][1 if side < 0 else 2]}")
+    return bad
+
+
 def song(name, kind=None, section=None, steps=False):
     import re, soundfile as sf
     d = json.load(open(f"build/{name}/info.json")); x, _ = sf.read(f"build/{name}/mix.wav", always_2d=True); T = json.load(open(TABLE)) if os.path.exists(TABLE) else {}
     if not kind: q = re.search(r"^master\b.*\btone=(\w+)", open(f"songs/{name}.song").read(), re.M); kind = q[1] if q else "house" if d["bpm"] < 136 else "heavy"  # no tone on the master: by tempo
     if kind not in T: print(f"no records of kind {kind} measured yet"); return 1
-    bar = 240 / d["bpm"] * SR; lv = lambda a, n: db(np.mean(x[int(max(0, a) * bar): int((a + n) * bar)].mean(1) ** 2)); big = [q for q in d["sections"] if q["bars"] >= 8] or d["sections"]
-    if section: s = next((q for q in d["sections"] if q["name"] == section), None)
-    else: top = max(lv(q["bar"], min(16, q["bars"])) for q in big); s = max((q for q in big if lv(q["bar"], min(16, q["bars"])) >= top - 1.5), key=lambda q: lv(q["bar"], 8) - lv(q["bar"] - 8, 8) if q["bar"] >= 8 else -99)  # the loud section that rises most: the drop
+    bar = 240 / d["bpm"] * SR; s = drop(d, x, section)
     if not s: print(f"no section {section}"); return 1
     r, st = measure(x, int(s["bar"] * bar), d["bpm"]); M = T[kind]["measures"]; bad = []
     print(f"{d['title']}, {s['name']} (bar {s['bar'] + 1}), against {T[kind]['n']} released {kind} records: the song, then the records' middle and where four fifths of them lie")

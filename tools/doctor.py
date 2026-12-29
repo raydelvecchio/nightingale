@@ -26,7 +26,9 @@ def song(f):
     # every setting of the master line must come back from the renderer as written: one that is silently ignored (it happened, to tone and drive) fails here
     m = re.search(r"^master\s+(.*)$", read(f), re.M); want = dict(w.split("=", 1) for w in (m[1].split() if m else []) if "=" in w); got = json.load(open(out + "/info.json"))
     lost = [f"{f}: the master line says {k}={v} and the renderer read {got.get(k)!r}" for k, v in want.items() if k in ("drive", "punch", "ceil", "tone") and (got.get(k) != v if k == "tone" else abs(float(got.get(k, 1e9)) - float(v)) > .011)]
-    return lost + ([f"{f}: {l}" for l in r.stdout.splitlines() if l.startswith("!")] if f.startswith("starters") else [])
+    wall = []  # a starter that asks for punch must have it: its drop is held to what released records of its kind measure, so an edit cannot turn the low end back into a wall or the hats into a hiss
+    if f.startswith("starters") and float(want.get("punch", 0)) > 0 and want.get("tone"): import yardstick; wall = [f"{f}: {l}" for l in yardstick.held(out, {"house": "house", "techno": "techno"}.get(want["tone"], "heavy"))]
+    return lost + wall + ([f"{f}: {l}" for l in r.stdout.splitlines() if l.startswith("!")] if f.startswith("starters") else [])
 from concurrent.futures import ThreadPoolExecutor
 with ThreadPoolExecutor(3) as p: bad += sum(p.map(song, glob.glob("songs/*.song") + glob.glob("starters/*.song")), [])
 print("\n".join(bad) if bad else "all good: tools, docs, recipes and songs agree"); sys.exit(bool(bad))
