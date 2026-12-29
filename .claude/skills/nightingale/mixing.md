@@ -11,7 +11,7 @@
 
 `./nightingale check` ends with the drop next to released records of the song's kind: the song, the records' middle, where four fifths of them lie, and a `!` for each measure outside that with what to change. Fix those before the person hears a track called finished, largest first. What the first tracks taught, all three of them (a house track, the house starter, a dubstep track):
 
-- **The low end was a wall.** On records the kick is the loudest thing under 150 Hz and the bass sits 4 to 6 dB under it in the steps between; ours had the bass level with the kick, and the master then pressed both against the same ceiling. Three things together fix it: `punch=1` on the master, a kick that is over before the next 16th (`decay=0.4` on a long kick), and the sub well under the kick (the bass line is heard through its harmonics at 90 to 300 Hz, not through sub level). Lowering the bass alone does not: without `punch` the master levels it back.
+- **The low end was a wall.** On records the kick is the loudest thing under 150 Hz and the bass sits 4 to 6 dB under it in the steps between; ours had the bass level with the kick, and the master then pressed both against the same ceiling. Three things together fix it: `punch=1` on the master, a kick that is over before the next 16th (`decay=0.15` on the long `deep` kick once a hook plays over it), and the sub well under the kick (the bass line is heard through its harmonics at 90 to 300 Hz, not through sub level). Lowering the bass alone does not: without `punch` the master levels it back.
 - **Hats were soft against a constant top.** Records put the top on the off-beat 8th with a sharp attack and a short tail, faint ghosts on the 16ths between, and near silence up there between hits. A shaker on every 16th at hat level and a washy open hat are a hiss.
 - **The drop barely rose.** Records rise about 7 dB into the drop, clear the half bar before it (12 dB under), and hold the low end back in the 8 bars before (18 dB under the drop's).
 - **A drop needs something at 500 to 2000 Hz**: a stab, a chop, a voice. Kick, bass and hats alone leave a hole there.
@@ -43,7 +43,8 @@ Measured on current releases: about -3 dB of the energy below 60 Hz, a dip of 10
 | bass vanishes on a phone | `drive` on the growl, or double the hook an octave up, quietly |
 | boomy in a car | shorten sub notes, less 60-90 Hz, check `body` |
 | flat | contrast: pull breaks down 4 dB, mute more, `gap` before drops |
-| the kick does not punch, the low end is a wall | `punch=1` on the master, `decay` on the kick, the sub 6 to 9 dB under the kick |
+| the kick does not punch, the low end is a wall | `punch=1` on the master, `decay` on the kick, the sub about 10 dB under the kick, rests in the bass line |
+| the low end is wide and weak | `width=0.1` on the bass: detuned voices left and right under 120 Hz |
 | hats hiss | the 16ths 10 dB under the off-beat hat, a shorter open hat |
 | loud but small | lower `master loud` to -10 and `drive` to 1.1; let the kick breathe |
 

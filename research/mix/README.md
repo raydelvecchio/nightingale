@@ -60,6 +60,28 @@ The listener's house track, the house starter and their dubstep track shared the
 
 So: lowering the bass alone does almost nothing, because the master rounds off everything under 320 Hz at 0.42 of full scale and at house loudness both the kick and the bass press against that ceiling. The kick sound was also too long: alone, its low tail was only 2.5 dB down in the next 16th, where the records' whole low end is 4.3 dB down. It takes all three: the ceiling lifted, a kick that is over in time, and the sub well under the kick.
 
+## The house starter (against 69 records)
+
+A helper rebuilt it measure by measure. Both drops and the peak now lie inside where four fifths of the records lie on every measure, except the peak's rise, which follows a drop and cannot rise into itself.
+
+| Measure, drop 1 and drop 2 | Before | After | Records |
+| --- | --- | --- | --- |
+| loudness of the drop, LUFS | -9.3, -8.4 | -7.1, -7.1 | -7.0 (-8.6 to -5.9) |
+| peak over loudness | 8.0, 7.1 | 6.8, 6.8 | 7.8 (6.5 to 9.0) |
+| kick stands above the low bed | 2.5, 2.4 | 4.0, 4.0 | 4.6 (3.5 to 6.0) |
+| low end falls back between hits | 7.5, 6.2 | 10.2, 11.2 | 16.2 (9.1 to 33.4) |
+| low end between the beats | -1.6, -1.7 | -3.1, -3.1 | -2.9 (-4.1 to -2.0) |
+| hits stand above the top bed | 5.4, 6.6 | 8.5, 8.6 | 8.6 (7.5 to 10.6) |
+| top falls back between hits | 23.3, 27.2 | 33.1, 32.9 | 34.6 (21.8 to 40) |
+| share of the top on the off-beats | 0.53, 0.50 | 0.65, 0.64 | 0.60 (0.46 to 0.75) |
+| width under 120 Hz | -23.3, -22.6 | -35.0, -34.1 | -36.7 (-53.3 to -22.3) |
+| 500 to 2000 Hz | -17.0, -12.1 | -14.8, -13.9 | -14.4 (-18.7 to -11.6) |
+| the drop over the 8 bars before | 4.3, 5.3 | 5.6, 6.2 | 7.1 (2.4 to 10.6) |
+
+What did it: a kick cut to `decay=0.15` (the `decay=0.4` of the first experiment gave way once a hook played over it); the sub 10 dB lower and stopping before each kick; a bass line rewritten as a roll in the three 16ths between the kicks, kept in the middle (two detuned voices spread left and right were the whole reason the low end was not mono); a new sharp off-beat hat (`nhat/snip`) with the 16ths far under it and the shaker gone; a short clap; a stab for the hole at 500 to 2000 Hz; a conga for the shuffle; builds that end in two beats of nothing. `loud=-8 ceil=-0.3` is the last setting where the kick's lift and the peak over loudness both hold, and it puts the drops at the records' middle loudness. After the rebuild the tone correction has under 1 dB to do in every band: the sounds reach the balance by themselves. The groove notes are in the skill's composition.md.
+
+Found and not yet acted on: the master itself takes about 0.9 dB of the kick's lift and 1.7 dB of the mids' lift even when asked for a low loudness, and `drive` does not change that. Both measures are inside the records' range, so it waits for the listener's verdict first.
+
 ## The dubstep starter (against 5 records, a rough guide)
 
 Each drop, before and after, with the records' middle and where four fifths lie:
@@ -110,7 +132,7 @@ The chosen setting is as loud as the old starter to within 0.1 dB, with a decibe
 
 - The listener's verdict on the A and B.
 - `heavy` rests on 5 records. More dubstep records in the library would make it a yardstick.
-- Hats, a mid hook in the drop, the rise into the drop and the bass line of the house starter: in progress.
+- The listener's verdict on the old and the new house starter.
 - The listener's verdict on the old and the new dubstep starter.
 - The `heavy` target of `tone=` asks for 2.5 dB more at 2 to 8 kHz than the middle of the 5 records, and the starter's sounds need a 6 dB lift there to reach it. Two of the 5 records are as bright as the target, so it stays until more records are measured.
 - Loudness: records' drops are 2 dB louder than the starter's. Raised only as far as the kick's lift holds.
@@ -130,3 +152,4 @@ The chosen setting is as loud as the old starter to within 0.1 dB, with a decibe
 - 12-28 21:20 A mistake of mine found and fixed: the edit that added `ceil` put a comment in the middle of the line that reads the master's settings, so `tone` and `drive` were ignored for seven minutes, in one pushed commit. It was found because the balance of a render read 5 dB off with no correction applied. The first comparison had shown it (six of seven songs differed) and I read that as chance, because the next comparison passed: the studio had rebuilt the renderer from the edited source in between, so I was comparing the mistake with itself. From here a change to the renderer is compared with a build of the commit before, made apart from the studio's own. Every number in this section was measured again after the fix.
 - 12-28 21:30 The check that would have caught it, added to the doctor: every setting of a master line must come back from the renderer as written. Tried on the broken build: it names `drive`, `tone` and `ceil`.
 - 12-28 21:25 With `loud=-5.5 ceil=-0.3` the new dubstep starter is as loud as the old one. An old-against-new copy made for the listener.
+- 12-28 21:35 The house starter rebuilt by a helper, inside the records' range on every measure of both drops. Old against new staged for the listener at the same loudness, with the louder shipping version beside it.
