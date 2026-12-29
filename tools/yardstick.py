@@ -157,7 +157,7 @@ def learn(kind, *paths):
 
 # what each measure is called, and what to do when a song is under or over the records
 SAY = dict(
-    lufs=("loudness of the drop (LUFS)", "quieter than released drops: raise `loud` on the master", "louder than released drops: lower `loud`, it costs punch"),
+    lufs=("loudness of the drop (LUFS)", "quieter than released drops: put `ceil=-0.3` on the master, then raise `loud` as far as the kick still stands above the low bed", "louder than released drops: lower `loud`, it costs punch"),
     plr=("peak over loudness (dB)", "squashed: lower `drive` on the master, or `loud`", "peaks far above the body: raise `drive`, or tame the loudest hit"),
     move_low=("low end falls back between hits (dB)", "the low end is a wall: shorten the kick and bass notes, more `duck` on the bass", "the low end drops out between hits: a longer sub, less `duck`"),
     move_mid=("mids fall back between hits (dB)", "the mids are a wash: shorter notes, less `rev`, `duck` on pads and chords", "the mids are empty between hits: a bed under them (a pad, a room)"),

@@ -40,7 +40,7 @@ static Vox V[MAXP]; static int nV;
 enum { NTONE = 4 };
 static const struct { const char *name; float b[6]; } TONES[NTONE] = {{"house", {-3.3f, -5.2f, -8, -14.4f, -15.5f, -19.3f}}, {"techno", {-3.3f, -5, -9, -15, -17.8f, -23.9f}}, {"melodic", {-5.4f, -7.6f, -8, -7, -12.5f, -20.5f}}, {"heavy", {-4.4f, -9.6f, -9.5f, -7.9f, -8.9f, -16.2f}}};
 static int tone = -1, live;
-static float bpm = 128, swing = 50, loud = -9, mdrive = 1.2f, mpunch = 0; // punch: 0 the low end is levelled and rounded off by itself, 1 it is left its height, so the kick stands above the bass
+static float bpm = 128, swing = 50, loud = -9, mdrive = 1.2f, mpunch = 0, mceil = .86f; // punch: 0 the low end is levelled and rounded off by itself, 1 it is left its height, so the kick stands above the bass
 static char title[128] = "Untitled", key[32] = "";
 static int N, bars, lineno, stems;
 static double spstep;
@@ -229,7 +229,7 @@ static void parse(const char *fn) {
         else if (!strcmp(w, "groove") || !strcmp(w, "accent")) { float *g = *w == 'g' ? groove : accent; int n = 0; for (char *t = strtok(p, " \t|"); t; t = strtok(0, " \t|")) { if (n == 16) die("%s takes 16 numbers", w); g[n++] = (float)atof(t); } if (n != 16) die("%s takes 16 numbers, one per step", w); }
         else if (!strcmp(w, "master")) {
             Opts o = {0}; for (char *t = strtok(p, " \t"); t; t = strtok(0, " \t")) addkv(&o, t);
-            known(&o, " loud drive tone punch "); loud = num(&o, "loud", loud); mpunch = num(&o, "punch", mpunch); if (!(mpunch >= 0 && mpunch <= 1)) die("punch must be 0-1"); { const char *q = get(&o, "tone"); tone = -1; if (q) { for (int i = 0; i < NTONE; i++) if (!strcmp(q, TONES[i].name)) tone = i; if (tone < 0) die("tone is house, techno, melodic or heavy"); } } mdrive = num(&o, "drive", mdrive);
+            known(&o, " loud drive tone punch ceil "); loud = num(&o, "loud", loud); mpunch = num(&o, "punch", mpunch); if (!(mpunch >= 0 && mpunch <= 1)) die("punch must be 0-1"); { float c = num(&o, "ceil", 1); if (c != 1) { if (!(c >= -3 && c <= 0)) die("ceil must be -3 to 0"); mceil = powf(10, c / 20); } } // the highest peak, between the samples too, in dB under full scale: -1.3 unless given { const char *q = get(&o, "tone"); tone = -1; if (q) { for (int i = 0; i < NTONE; i++) if (!strcmp(q, TONES[i].name)) tone = i; if (tone < 0) die("tone is house, techno, melodic or heavy"); } } mdrive = num(&o, "drive", mdrive);
             if (!(loud >= -24 && loud <= -5)) die("loud must be -24 to -5"); if (!(mdrive >= .1f && mdrive <= 6)) die("drive must be 0.1-6");
         } else if (!strcmp(w, "voice") || !strcmp(w, "sing") || !strcmp(w, "chant")) { // a recording of a person, or a line sung or chanted from the text after the | (the command file makes all three into vox_dir/NAME.wav before the render)
             char *t = strtok(p, " \t"); if (!t) die("%s needs a name", w); if (findv(t) >= 0) die("duplicate voice '%s'", t); loadvox(t); }
@@ -629,7 +629,7 @@ static void clip(void *arg, int p) {
         a = fmaf(tanhf((a - la) * (1 / .9f)), .9f, fmaf(lc, tanhf(la * (1 / lc)), nz)); c = fmaf(tanhf((c - lb) * (1 / .9f)), .9f, fmaf(lc, tanhf(lb * (1 / lc)), nz)); L[i] = 1.25f * tanhf(a * (1 / 1.25f)); R[i] = 1.25f * tanhf(c * (1 / 1.25f)); }
 }
 static void duck(void *arg, int p) { // how far each sample must come down for the peaks between the samples to stay under the ceiling
-    Lim *s = arg; float *gr = s->gr; const float ceil = .86f; int lo, hi; span(p, &lo, &hi); if (!(s->todo[p] & 2)) return;
+    Lim *s = arg; float *gr = s->gr; const float ceil = mceil; int lo, hi; span(p, &lo, &hi); if (!(s->todo[p] & 2)) return;
     for (int i = lo; i <= hi && i < N; i++) { float q = fmaxf(truepeak(s->L, i), truepeak(s->R, i)), x = q > ceil ? ceil / q : 1; if (i < hi) gr[i] = x; if (i > lo && x < gr[i - 1]) gr[i - 1] = x; }
 }
 // The gain falls at once and comes back slowly, and where it rests depends on everything before. So each piece first works out
@@ -647,7 +647,7 @@ static void lows(void *arg, int p) {
 }
 static void ride(void *arg, int p) { // release, then a box average so gain never steps
 #pragma clang fp reassociate(off)
-    Lim *s = arg; const float *gr = s->gr, *mn = s->mn, ceil = .86f, r = s->r; float *L = s->L, *R = s->R, env = s->st[p], box[W], sum = 0; int lo, hi; span(p, &lo, &hi);
+    Lim *s = arg; const float *gr = s->gr, *mn = s->mn, ceil = mceil, r = s->r; float *L = s->L, *R = s->R, env = s->st[p], box[W], sum = 0; int lo, hi; span(p, &lo, &hi);
     if (!(s->todo[p] & 4)) { memcpy(L + lo, full.L + lo, 4 * (size_t)(hi - lo)); memcpy(R + lo, full.R + lo, 4 * (size_t)(hi - lo)); return; } // the full mix's piece
     if (!(s->todo[p] & 1)) { s->todo[p] |= 1; clip(arg, p); }
     for (int k = 0; k < W; k++) box[(lo + k) % W] = p ? s->tail[(p - 1) * W + k] : 1; // the 2 ms before the piece
@@ -794,7 +794,7 @@ int main(int c, char **v) {
     static const char *bn[6] = {"sub (20-60 Hz)", "bass body (60-120 Hz)", "low mids (120-500 Hz)", "mids (0.5-2 kHz)", "highs (2-8 kHz)", "fizz (8-16 kHz)"};
     for (int i = 0; i < nT; i++) if (loudest[i] < -60) printf("! %s is silent or unused\n", T[i].name); else if (loudest[i] < -44) printf("! %s is too quiet to hear in the mix: give it level=-30 or more\n", T[i].name);
     if (tone >= 0) for (int k = 0; k < 6; k++) { float d = got6[k] - TONES[tone].b[k]; if (fabsf(d) > 2.5f) printf("! %s %.1f dB %s for %s even after correction: change the sounds\n", bn[k], fabsf(d), d > 0 ? "too loud" : "short", TONES[tone].name); }
-    if (tpk > .95f) printf("! peaks over -0.5 dB\n");
+    if (tpk > fmaxf(.95f, mceil * 1.02f)) printf(mceil > .86f ? "! peaks over the ceiling of the master\n" : "! peaks over -0.5 dB\n");
     if (lbon > SR) { // 24 released mixes measured with their true vocal stems put the voice at -1.6 dB against the band (-6.7 to +0.1 for the middle four fifths), -2.1 at 2-8 kHz (-5.4 to +3.2), -1.6 above 8 kHz (-10.8 to +4.3).
         // The limits are set on takes the person rated: a voice 4.4 dB under the band was "drowned out" (1); 5.2 and 7.0 dB over the band at 2-8 kHz was "much lower quality than the track" (2, twice);
         // the take rated 4 in the same drop sat +0.9, -0.6 at 2-8 kHz and -12.2 above 8 kHz

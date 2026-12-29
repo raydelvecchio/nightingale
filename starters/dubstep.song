@@ -9,18 +9,18 @@ swing 50
 seed 9
 groove 0 4 1 6 0 4 2 6 0 4 1 6 0 3 2 7
 accent 0 -1 0 -1 0 -1 0 -1 0 -1 0 -1 0 -1 0 0
-master loud=-5.5 drive=2 tone=heavy
+master loud=-5 drive=2 tone=heavy punch=1 ceil=-0.3
 
 
-# ---- weight ----
-track kick  kit   set=nkick art=punch trigger=1 gain=-3 hum=0.02 vary=0
+# ---- weight: the kick is cut short, and every bass note ends in a rest with the sub resting under it, so the low end falls back between hits.
+# A sub that holds through the bar is a wall, whatever the master does ----
+track kick  kit   set=nkick art=punch trigger=1 gain=-3 decay=0.2 hum=0.02 vary=0
 track snare kit   set=nsnare art=big trigger=1 gain=0 hum=0.03 vary=0.03
 track sub   synth gain=1 wave=sine cut=300 env=0 a=0.004 s=1 r=0.03 gate=0.96 duck=0.85 rel=0.07 drive=0.3 vary=0
-track wub   kit   set=wub gain=5.5 hum=0 vary=0 duck=0.8 rel=0.06
-track wub2  kit   set=wub gain=0 hum=0 vary=0 duck=0.8 rel=0.06 hp=250
-# ---- hands ----
-track hat   kit   set=nhat art=tick gain=1 loose=2 vary=0.1 hum=0.06
-track open  kit   set=nhat art=wash gain=-1 loose=3 vary=0.1
+track wub   kit   set=wub gain=5.5 hum=0 vary=0 duck=0.8 rel=0.06 rev=0.1 size=0.3
+track wub2  kit   set=wub gain=0 hum=0 vary=0 duck=0.8 rel=0.06 hp=250 rev=0.1 size=0.3
+# ---- hands: one hat, closed (tick) and open (wash), the open one kept short ----
+track hat   kit   set=nhat art=tick gain=1 decay=0.08 loose=2 vary=0.1 hum=0.06
 track sax   keys  set=sax gain=-7 hp=260 r=0.05 strum=4 drive=0.5 rev=0.12 size=0.4 duck=0.5 rel=0.08
 # ---- moments ----
 track roll  kit   set=nsnare gain=-5 loose=1 hum=0.03
@@ -29,12 +29,15 @@ track boom  impact gain=-3 len=2
 track crash crash gain=-3 decay=1.2
 
 pattern k0  kick  x...x...x...x...
-pattern k1  kick  x.........x.....|x.....x.........|x.........x.....|x.....x.....x.x.
-pattern k2  kick  x..x..x.........|x..x..x...x.....
+# eight bars each: bar 7 follows the bass when it turns round, so the second four are not a copy of the first four
+pattern k1  kick  x.........x.....|x.....x.........|x.........x.....|x.....x.....x.x.|x.........x.....|x.....x.........|x.....x.........|x.....x.....x.x.
+pattern k2  kick  x..x..x.........|x..x..x...x.....|x..x..x.........|x..x..x...x.....|x..x..x.........|x..x..x...x.....|x..........x..x.|x..x..x...x.....
 pattern s1  snare ........X.......
 pattern s2  snare ........X.......|........X.......|........X.......|........X.....gX
 pattern h1  hat   x.x.x.xgx.x.x.xg|x.x.x.xgx.xgxgxx
-pattern o1  open  ..x...x...x...x.
+pattern h2  hat   tick . wash . tick . wash tick? tick . wash . tick . wash tick?
+# the drop's hat: closed 8ths that never move, an open one that moves from bar to bar, and ghost 16ths that fill in from bar 9
+pattern hd  hat   tick . tick tick?/2 tick . tick tick? tick . tick tick?/2 tick . tick tick? | tick . tick . tick . tick tick? tick . tick tick? tick . wash . | tick . tick tick?/2 tick . tick tick? tick . tick tick?/2 tick . tick tick? | tick . tick . tick . wash . tick . tick tick? tick tick? tick tick | tick . tick tick?/2 tick . tick tick? tick . wash . tick . tick tick? | tick . tick . tick . tick tick? tick . tick tick? tick . wash . | tick . wash . tick . tick tick? tick . tick tick?/2 tick tick? tick tick? | tick . tick . tick . wash . tick tick? tick tick? tick tick tick tick
 pattern r4  roll  crack . . . crack . . . crack . . . crack . . .
 pattern r8  roll  crack . crack . crack . crack . crack . crack . crack . crack .
 pattern r16 roll  crack crack? crack crack? crack crack? crack crack? crack! crack? crack! crack? crack! crack! crack! crack!
@@ -42,25 +45,26 @@ pattern one rise  x...............
 pattern bm  boom  x...............
 pattern cr  crash x...............
 
-# ---- the conversation: a long wub asks, short growls answer ----
-pattern wa  wub   wub2 _*7 yoi _*3 growl2 _*3 | wub3 _*7 gun _*3 yoi _*3 | wub2 _*7 yoi _*3 growl2 _*3 | growl _*5 . . tear _*3 screech _*3 | wub2 _*7 yoi _*3 growl2 _*3 | wub4 _*7 wow _*3 yoiup _*3 | wub2 _*7 yoi _*3 growl2 _*3 | speed _*7 . . . . . . . .
-pattern wb  wub   growl2 _ . growl2 _ . growl2 _ yoi _*3 yoi _*3 | growl2 _ . growl2 _ . growl2 _ wet _*5 . . | growl2 _ . growl2 _ . growl2 _ yoi _*3 yoiup _*3 | gun _*3 tear _*3 screech _*3 gun _*3 | growl2 _ . growl2 _ . growl2 _ yoi _*3 yoi _*3 | growl2 _ . growl2 _ . growl2 _ wet3 _*7 | growl2 _ . growl2 _ . growlup _ yoi _*3 yoiup _*3 | speed _*7 . . . . . . . .
-pattern sa  sub   F1 _*7 F1 _*3 F1 _*3 | F1 _*7 . _ _ _ F1 _*3 | F1 _*7 F1 _*3 F1 _*3 | F1 _*5 . . F1 _*3 . . . . | F1 _*7 F1 _*3 F1 _*3 | F1 _*7 F1 _*3 G#1 _*3 | F1 _*7 F1 _*3 F1 _*3 | F1 _*7 . . . . . . . .
-pattern sb  sub   F1 _ . F1 _ . F1 _ F1 _*3 F1 _*3 | F1 _ . F1 _ . F1 _ F1 _*5 . . | F1 _ . F1 _ . F1 _ F1 _*3 G#1 _*3 | . . . . F1 _*3 . . . . . . . . | F1 _ . F1 _ . F1 _ F1 _*3 F1 _*3 | F1 _ . F1 _ . F1 _ F1 _*7 | F1 _ . F1 _ . G#1 _ F1 _*3 G#1 _*3 | F1 _*7 . . . . . . . .
+# ---- the conversation: a long wub asks, short growls answer; in bar 7 the growls ask and the wub answers ----
+pattern wa  wub   wub2 _*5 . . yoi _ _ . growl2 _ _ . | wub3 _*5 . . gun _ _ . yoi _ _ . | wub2 _*5 . . yoi _ _ . growl2 _ _ . | growl _*5 . . tear _ _ . screech _ _ . | wub2 _*5 . . yoi _ _ . growl2 _ _ . | wub4 _*5 . . wow _ _ . yoiup _ _ . | yoi _ _ . growl2 _ _ . wub2 _*5 . . | speed _*7 . . . . . . . .
+pattern sa  sub   F1 _*5 . . F1 _ _ . F1 _ _ . | F1 _*5 . . . . . . F1 _ _ . | F1 _*5 . . F1 _ _ . F1 _ _ . | F1 _*5 . . F1 _ _ . . . . . | F1 _*5 . . F1 _ _ . F1 _ _ . | F1 _*5 . . F1 _ _ . G#1 _ _ . | F1 _ _ . F1 _ _ . F1 _*5 . . | F1 _*7 . . . . . . . .
+# the second bassline: three chugs and two answers; in bar 7 the answers come first
+pattern wb  wub   growl2 _ . growl2 _ . growl2 _ yoi _ _ . yoi _ _ . | growl2 _ . growl2 _ . growl2 _ wet _*5 . . | growl2 _ . growl2 _ . growl2 _ yoi _ _ . yoiup _ _ . | gun _ _ . tear _ _ . screech _ _ . gun _ _ . | growl2 _ . growl2 _ . growl2 _ yoi _ _ . yoi _ _ . | growl2 _ . growl2 _ . growl2 _ wet3 _*5 . . | yoi _ _ . yoiup _ _ . growl2 _ . growl2 _ . growlup _ | speed _*7 . . . . . . . .
+pattern sb  sub   F1 _ . F1 _ . F1 _ F1 _ _ . F1 _ _ . | F1 _ . F1 _ . F1 _ F1 _*5 . . | F1 _ . F1 _ . F1 _ F1 _ _ . G#1 _ _ . | . . . . F1 _ _ . . . . . . . . . | F1 _ . F1 _ . F1 _ F1 _ _ . F1 _ _ . | F1 _ . F1 _ . F1 _ F1 _*5 . . | F1 _ _ . G#1 _ _ . F1 _ . F1 _ . G#1 _ | F1 _*7 . . . . . . . .
 # drop one's wub, thinned out and laid over drop two: the double drop
-pattern wd  wub2  . . . . . . . . . . . . . . . . | wub4 _*7 . . . . . . . . | . . . . . . . . . . . . screech _*3 | . . . . . . . . . . . . . . . . | . . . . . . . . . . . . . . . . | wub4 _*7 . . . . . . . . | . . . . . . . . . . . . scream _*3 | . . . . . . . . . . . . . . . .
+pattern wd  wub2  .*16 | wub4 _*5 . . .*8 | .*12 screech _ _ . | .*16 | .*16 | wub4 _*5 . . .*8 | . . . . scream _ _ . .*8 | .*16
 
 # ---- the horn ----
 pattern sx  sax   F3! . . G#3 . . A#3 . B3 A#3 . G#3 . F3 . D#3? | F3! . . G#3 . . C4! _ . A#3 . G#3 . F3 . .
-pattern sh  sax   F3+C4+F4! . . F3+C4+F4 . . G#3+D#4+G#4! _ . . . . . . . . | .*16 | F3+C4+F4! . . F3+C4+F4 . . A#3+F4+A#4! _ . . . . . . . . | .*16
+pattern sh  sax   F3+C4+F4! . . F3+C4+F4 . . G#3+D#4+G#4! _ . . . . . . . . | .*16 | F3+C4+F4! . . F3+C4+F4 . . A#3+F4+A#4! _ . . . . . . . . | .*16 | F3+C4+F4! . . F3+C4+F4 . . G#3+D#4+G#4! _ . . . . . . . . | .*16 | .*8 F3+C4+F4! . . F3+C4+F4 . . A#3+F4+A#4! _ | .*16
 
-section intro   16 k0[gain=-3] h1[from=5,gain=-8>0] o1[from=9] sx[from=5,lp=350>4000] bm[on=1/16]
+section intro   16 k0[gain=-3] h1[from=5,to=8,gain=-8>-5] h2[from=9,gain=-5>0] sx[from=5,lp=350>4000] bm[on=1/16]
 section build1   8 sx[to=7,hp=170>900,gain=-1>-5] r4[to=4,gain=-10>-5] r8[from=5,to=6,gain=-4] r16[on=7/8,gain=-2] one[on=1/8] k0[to=6,hp=20>250,gain=-3]
-section drop1   16 k1 s2 sa wa h1 cr[on=1/8] bm[on=1/16]
-section drop1b  16 k2 s1 sb wb h1 o1 cr[on=1/8] sh[from=9]
+section drop1   16 k1[gap=16/8] s2[gap=16/2] sa wa hd[gap=16/7] cr[on=1/8] bm[on=1/16]
+section drop1b  16 k2 s1 sb wb hd cr[on=1/8] sh[from=9]
 section break    8 sx[lp=900>9000] k0[from=5,gain=-3] h1[from=3] bm[on=1/8]
 section build2   8 sx[to=7,hp=170>900,gain=-1>-5] r4[to=4,gain=-10>-5] r8[from=5,to=6,gain=-4] r16[on=7/8,gain=-2] one[on=1/8] k0[to=6,hp=20>250,gain=-3]
-section fake     4 k1[to=2] s2[to=2] sa[to=2] wa[to=2] h1[to=2] cr[on=1/4]
-section drop2   16 k2 s1 sb wb h1 o1 cr[on=1/8] bm[on=1/16] sh[from=9]
-section double  16 k2 s2 sb wb wd h1 o1 sh cr[on=1/8] bm[on=1/16]
-section outro   16 k0 h1 o1[to=8] s1[to=8] sx[to=8,lp=6000>300] bm[on=1/16]
+section fake     4 k1[to=2] s2[to=2] sa[to=2] wa[to=2] hd[to=2] cr[on=1/4]
+section drop2   16 k2[gap=16/7] s1 sb wb hd[gap=16/7] cr[on=1/8] bm[on=1/16] sh[from=9]
+section double  16 k2 s2 sb wb wd hd sh cr[on=1/8] bm[on=1/16]
+section outro   16 k0 h2[to=8] h1[from=9] s1[to=8] sx[to=8,lp=6000>300] bm[on=1/16]

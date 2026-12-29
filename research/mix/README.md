@@ -60,18 +60,59 @@ The listener's house track, the house starter and their dubstep track shared the
 
 So: lowering the bass alone does almost nothing, because the master rounds off everything under 320 Hz at 0.42 of full scale and at house loudness both the kick and the bass press against that ceiling. The kick sound was also too long: alone, its low tail was only 2.5 dB down in the next 16th, where the records' whole low end is 4.3 dB down. It takes all three: the ceiling lifted, a kick that is over in time, and the sub well under the kick.
 
+## The dubstep starter (against 5 records, a rough guide)
+
+Each drop, before and after, with the records' middle and where four fifths lie:
+
+| Measure | drop 1 | second bassline | drop 2 | double | Records |
+| --- | --- | --- | --- | --- | --- |
+| low end falls back between hits | 5.4 to 19.4 | 11.1 to 21 | 10.7 to 21.3 | 10.8 to 20.1 | 24.3 (14.0 to 34.7) |
+| kick stands above the low bed | 2.5 to 5.1 | 3.1 to 4.7 | 3.1 to 5.3 | 3.2 to 4.0 | 3.5 (3.0 to 6.5) |
+| top falls back between hits | 30.7 to 31.5 | 19.2 to 28 | 19.2 to 29.2 | 18.3 to 26.2 | 31.3 (25.5 to 34.7) |
+| mids repeat (1 is a photocopy) | 0.58 to 0.45 | 0.64 to 0.40 | 0.64 to 0.40 | 0.63 to 0.37 | 0.33 (0.13 to 0.47) |
+| loudness of the drop, LUFS | -5.1 to -5.0 | -4.6 to -4.7 | -4.6 to -4.7 | -4.3 to -4.4 | -3.6 (-4.1 to -1.2) |
+| peak over loudness | 3.8 to 4.7 | 3.3 to 4.4 | 3.4 to 4.4 | 3.0 to 4.1 | 6.2 (3.7 to 8.0) |
+
+What did it, in order of weight:
+
+- **Rests.** Every bass note ends in a rest and the sub rests with it. With no change to the master at all the low end already fell back 17 to 18 dB: in dubstep the wall is first an arrangement fault. A sub that holds through the bar is a wall whatever the master does.
+- **`punch=1`** adds about 4 dB more, and a kick cut short (`decay=0.2`) 2 more in the busier bassline.
+- **A small room on the basses.** With dry rests the mids fell back 34 dB between hits, emptier than any record; with `rev=0.1 size=0.3` they sit at 19 to 22.
+- **Eight-bar basslines whose seventh bar turns the phrase round** (the answer first, then the question), with kick, sub and stabs following. Turning a second bar as well took the repetition measure to 0.03, which is noise, not a riff: it was pulled back.
+- **One hat track**: even closed 8ths, a short open hat that moves from bar to bar, ghost 16ths from bar 9. The washy open hat on every off-beat was the hiss in three of four drops.
+- **Seven parts at most** (the double had eight).
+
+Left outside the range on purpose: the drops that follow a drop cannot rise into themselves; the top still repeats (0.74 to 0.80), because the basses end at 6.5 kHz by design and more top would be the fizz the listener dislikes.
+
+## The ceiling
+
+The renderer held peaks at -1.3 dB under full scale, counted between the samples. Read with the same tool, released records peak at +0.8 dB (house) and +2.6 dB (dubstep): they use all of full scale and their lossy copies overshoot it. So every track gave away about a decibel of loudness for nothing, which showed as "quieter than released drops" on every drop measured. `ceil` on the master sets the ceiling; -0.3 is what the starters now carry.
+
+| Dubstep starter, new arrangement | Drop loudness, LUFS | Peak over loudness | Low end falls back |
+| --- | --- | --- | --- |
+| `loud=-6`, ceiling -1.3 | -6.1, -5.7, -5.5 | 4.8, 4.4, 4.2 | 19.5, 21.4, 20.2 |
+| `loud=-6 ceil=-0.3` | -5.4, -5.1, -4.9 | 5.1, 4.8, 4.6 | 20.6, 22.5, 21.4 |
+| `loud=-5 ceil=-0.3` (chosen) | -5.0, -4.7, -4.4 | 4.7, 4.4, 4.1 | 19.4, 21.3, 20.1 |
+| the old starter, for comparison | -5.1, -4.6, -4.4 | 3.9, 3.3, 3.4 | 6.0, 10.9, 10.9 |
+
+The chosen setting is exactly as loud as the old starter, with a decibel more between peak and body and twice the movement in the low end. That also makes the old and the new a fair pair to listen to: neither wins by being louder.
+
 ## Decisions
 
 1. **`punch` on the master** (0 to 1). At 0, the default, nothing changes: seven renders (the listener's three tracks and the four starters) were bit for bit the same before and after the change. At 1 the low end is neither levelled nor rounded off by itself. New tracks get it from the starters; finished tracks keep their sound until someone adds it.
 2. **The house tone target is the middle of 69 records.**
 3. **`./nightingale check` ends with the yardstick**, so every track is put next to records before it is called finished, with a `!` and what to change for each measure outside where four fifths of the records lie.
-4. **Ears first.** A measure in range is not a better track until the listener says so: the first change went in front of them as an A and B of the house starter, the same in everything but the low end.
+4. **`ceil` on the master** (-3 to 0 dB, -1.3 unless given). Seven renders without it identical to before. The house and dubstep starters carry `ceil=-0.3`.
+5. **Ears first.** A measure in range is not a better track until the listener says so: the first change went in front of them as an A and B of the house starter, the same in everything but the low end.
 
 ## Open
 
 - The listener's verdict on the A and B.
 - `heavy` rests on 5 records. More dubstep records in the library would make it a yardstick.
-- Hats, a mid hook in the drop, the rise into the drop and the bass line of the house starter, and the dubstep starter's low end and bar-to-bar change: in progress.
+- Hats, a mid hook in the drop, the rise into the drop and the bass line of the house starter: in progress.
+- The listener's verdict on the old and the new dubstep starter.
+- The `heavy` target of `tone=` asks for 2.5 dB more at 2 to 8 kHz than the middle of the 5 records, and the starter's sounds need a 6 dB lift there to reach it. Two of the 5 records are as bright as the target, so it stays until more records are measured.
+- Under heavy load from other programs one batch of renders came out different from the next (six of seven songs), and identical again a minute later. Not caused by a setting: to be looked at.
 - Loudness: records' drops are 2 dB louder than the starter's. Raised only as far as the kick's lift holds.
 
 ## Log
@@ -82,3 +123,7 @@ So: lowering the bass alone does almost nothing, because the master rounds off e
 - 12-28 20:27 `punch` added to the renderer; seven renders without it identical to before. House tone target replaced.
 - 12-28 20:31 A and B of the house starter on the studio page for the listener: the low end only.
 - 12-28 20:35 The comparison put at the end of `./nightingale check`; 5 techno records measured; docs; the vocal path proven after the renderer change (6 of 6).
+- 12-28 20:40 One pass on the vocals' last note closed with no number found; the vocal path proven after the renderer change (6 of 6).
+- 12-28 20:45 The low-end change put on the studio page on a copy of a house track the listener knows, old against new.
+- 12-28 21:10 The dubstep starter rebuilt by a helper against the 5 records: rests in the bass, `punch=1`, one hat, basslines that turn in bar 7. Its drops came out 0.8 dB quieter than before.
+- 12-28 21:17 `ceil` added to the master, seven renders without it identical; with `loud=-5 ceil=-0.3` the new dubstep starter is as loud as the old one. An old-against-new copy made for the listener.

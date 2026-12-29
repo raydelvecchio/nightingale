@@ -23,7 +23,7 @@
 - `vs NAME` is our busiest section minus theirs. Within 3 dB per band is a normal difference in taste; more needs a reason.
 - `alive` lines: `same_*` near 1.0 is a photocopy. `deep`, `body`, `growl` describe the bass between kicks.
 - `speakers` shows level kept on each system. Phone much lower than the reference means the bass has no upper harmonics and the hook is buried. `mono_loss` below -1.5 means wide sounds vanish on club systems.
-- `true peak` should be -1.0 dB or lower. The master handles this, along with mono bass below 120 Hz.
+- `true peak` is held by the master at -1.3 dB, or at `ceil=` when the master line has one (the house and dubstep starters: -0.3, as released club records, which use all of full scale). Mono bass below 120 Hz is the master's too.
 
 ## Keep it steady
 
@@ -31,7 +31,7 @@ Hats and mids that fade in and out are nearly always our own doing: pushing the 
 
 ## Heavy bass music
 
-Measured on current releases: about -3 dB of the energy below 60 Hz, a dip of 10 dB at 120-500 Hz, then -7 to -9 dB at 2-8 kHz. So keep mud out of the basses (`hp=150` in the recipe, `bite` up) and let a separate sine carry the weight. `loud=-5.5 drive=2` is right for this and wrong for house. Leave the bar before a drop truly empty: a riser or reverb that runs through it costs more impact than any plugin adds.
+Measured on current releases: about -3 dB of the energy below 60 Hz, a dip of 10 dB at 120-500 Hz, then -7 to -9 dB at 2-8 kHz. So keep mud out of the basses (`hp=150` in the recipe, `bite` up) and let a separate sine carry the weight. `loud=-5 drive=2 punch=1 ceil=-0.3` is right for this and wrong for house: the low end has to breathe by arrangement first (every bass note ends in a rest and the sub rests with it, the kick is short), or this loudness is a wall. The starter's drops then measure -5.0 to -4.4 LUFS with the low end falling back 20 dB between hits, where the same loudness without rests, `punch` and `ceil` fell back 6 to 11. Leave the bar before a drop truly empty: a riser or reverb that runs through it costs more impact than any plugin adds.
 
 ## Fixes
 
@@ -47,7 +47,7 @@ Measured on current releases: about -3 dB of the energy below 60 Hz, a dip of 10
 | hats hiss | the 16ths 10 dB under the off-beat hat, a shorter open hat |
 | loud but small | lower `master loud` to -10 and `drive` to 1.1; let the kick breathe |
 
-- `loud=-9` suits club music. Streaming services turn loud tracks down, so -10 to -11 costs nothing there.
+- `loud=-9` suits club music, and `ceil=-0.3` on the master gives a decibel more room under the same peak: the first thing to add when the comparison with records says the drop is quiet. Streaming services turn loud tracks down, so -10 to -11 costs nothing there.
 - On the page, "Hear it on" imitates a phone, laptop, car or mono club. Ask them to try it, and to play the AIFF on their real speakers before anything is called finished.
 
 ## Handing over
