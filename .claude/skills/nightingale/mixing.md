@@ -48,7 +48,7 @@ Measured on current releases: about -3 dB of the energy below 60 Hz, a dip of 10
 | hats hiss | the 16ths 10 dB under the off-beat hat, a shorter open hat |
 | loud but small | lower `master loud` to -10 and `drive` to 1.1; let the kick breathe |
 
-- `loud=-9` suits club music, and `ceil=-0.3` on the master gives a decibel more room under the same peak: the first thing to add when the comparison with records says the drop is quiet. Streaming services turn loud tracks down, so -10 to -11 costs nothing there.
+- `loud=-9` suits club music, and `ceil=-0.3` on the master gives a decibel more room under the same peak: the first thing to add when the comparison with records says the drop is quiet. After that `loud` is the one dial between loudness and punch, and no other step of the master is worth fighting (five test builds, each with one step removed, measured the same or worse). In the house starter every decibel of `loud` from -10 to -8 costs about 0.4 dB of how far claps and stabs stand out and 0.1 to 0.2 dB of the kick's: `loud=-8` plays a drop at the records' loudness (-7 LUFS) with its punch at the low edge of their range, `loud=-9` has the records' peak over loudness and plays 1 dB quieter. When the person says a track is loud but flat, lower `loud` one step before touching anything else. Streaming services turn loud tracks down, so -10 to -11 costs nothing there.
 - On the page, "Hear it on" imitates a phone, laptop, car or mono club. Ask them to try it, and to play the AIFF on their real speakers before anything is called finished.
 
 ## Handing over

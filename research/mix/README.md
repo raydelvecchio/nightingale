@@ -80,7 +80,18 @@ A helper rebuilt it measure by measure. Both drops and the peak now lie inside w
 
 What did it: a kick cut to `decay=0.15` (the `decay=0.4` of the first experiment gave way once a hook played over it); the sub 10 dB lower and stopping before each kick; a bass line rewritten as a roll in the three 16ths between the kicks, kept in the middle (two detuned voices spread left and right were the whole reason the low end was not mono); a new sharp off-beat hat (`nhat/snip`) with the 16ths far under it and the shaker gone; a short clap; a stab for the hole at 500 to 2000 Hz; a conga for the shuffle; builds that end in two beats of nothing. `loud=-8 ceil=-0.3` is the last setting where the kick's lift and the peak over loudness both hold, and it puts the drops at the records' middle loudness. After the rebuild the tone correction has under 1 dB to do in every band: the sounds reach the balance by themselves. The groove notes are in the skill's composition.md.
 
-Found and not yet acted on: the master itself takes about 0.9 dB of the kick's lift and 1.7 dB of the mids' lift even when asked for a low loudness, and `drive` does not change that. Both measures are inside the records' range, so it waits for the listener's verdict first.
+Where the rest of the punch goes: the helper measured more lift in the tracks summed than in the finished drop, and suspected the master. Five test builds of the master, each with one step taken out (the saturation of its glue stage, its upper leveller, both, the soft clip before the limiter, all three), measured on the first drop:
+
+| | Drop, LUFS | Peak over loudness | Kick lift | Mid lift | Top lift |
+| --- | --- | --- | --- | --- | --- |
+| asked for -13, master as it is | -11.8 | 11.0 | 4.4 | 7.0 | 9.1 |
+| asked for -13, none of the three steps | -11.7 | 11.4 | 4.5 | 7.4 | 9.3 |
+| asked for -8, master as it is | -7.1 | 6.8 | 4.0 | 5.6 | 8.5 |
+| asked for -8, glue without saturation or leveller | -7.0 | 6.7 | 4.0 | 5.6 | 8.5 |
+| asked for -8, no soft clip before the limiter | -8.3 | 8.0 | 4.2 | 5.5 | 8.1 |
+| records' middle | -7.0 | 7.8 | 4.6 | 7.0 | 8.6 |
+
+No step of the master is at fault. With `punch=1` the glue stage costs nothing that can be measured, and taking the soft clip away makes the limiter pump the top and miss the loudness. The lift is what loudness costs: the same drop has the records' mid lift at -11.8 LUFS and gives up 1.4 dB of it to play at -7.1. Records keep both because their peaks, read the same way, stand 1.1 dB higher than our ceiling allows. So the renderer stays as it is, and `loud` is the one dial: -8 puts a house drop at the records' loudness with its punch at the low edge of their range, -9 gives the records' peak over loudness with the drop 1 dB quieter than their middle.
 
 ## The dubstep starter (against 5 records, a rough guide)
 
@@ -155,3 +166,4 @@ The chosen setting is as loud as the old starter to within 0.1 dB, with a decibe
 - 12-28 21:25 With `loud=-5.5 ceil=-0.3` the new dubstep starter is as loud as the old one. An old-against-new copy made for the listener.
 - 12-28 21:35 The house starter rebuilt by a helper, inside the records' range on every measure of both drops. Old against new staged for the listener at the same loudness, with the louder shipping version beside it.
 - 12-28 21:30 The vocal path proven on the new starters and renderer: 6 of 6 lines pass. The three house lines carry the note above.
+- 12-28 21:50 The master tested for lost punch with five builds, each with one step removed: none is at fault, the lift is the price of loudness. No change.
