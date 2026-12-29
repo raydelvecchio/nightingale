@@ -42,6 +42,7 @@ You are the ears: the agent can measure a track but cannot hear it. If something
 - **Drums from scratch.** Ask for a kick like a door closing in a big house, hear eight, pick one.
 - **Real instruments and real voices**: piano, tenor sax, percussion, your own recordings and public-domain readers.
 - **A guide vocal from one command.** Give it words. It writes them as a line in the track's tempo and key, a singing model performs it, and the line stays in the song as text you can change. It is a guide to judge an idea by, not a finished vocal.
+- **Learns from your record collection.** Point it at a folder of released tracks and it measures what they do, from the loudness of a drop to how an 8-bar phrase ends and where the voice sings. It keeps numbers only, and holds every new track against them.
 - **Instant mute and solo**: click a part on the page and it changes as you click.
 - **Honest checks** for repetition, muddy mixes, weak drops, and how it holds up on a phone, laptop, car or club system.
 - **Fast.** A four-minute track renders and masters in about a second or two on a recent Mac.

@@ -1,4 +1,4 @@
-"""Keeps the guide and skill honest: every command, setting and layer must be documented, and every recipe and song must build."""
+"""Keeps the guide and skill honest: every command, setting and layer must be documented, every recipe and song must build, and nothing to be committed names this computer or its owner."""
 import glob, json, os, re, subprocess, sys
 import forge
 
@@ -20,6 +20,14 @@ for f in glob.glob("recipes/*/*.txt"):
 for f in glob.glob(K + "*.md") + ["README.md", "AGENTS.md", "GUIDE.md"]:
     for l in re.findall(r"\]\((?!http)([^)#]+)\)", read(f)):
         if not os.path.exists(os.path.join(os.path.dirname(f), l)): bad.append(f"{f} links to missing {l}")
+# the repository is public: nothing that would be committed may name this computer or its owner
+me = {os.path.expanduser("~"): "the home folder of this computer", subprocess.run(["git", "config", "user.email"], capture_output=True, text=True).stdout.strip(): "the email of the git user"}
+for f in subprocess.run(["git", "ls-files", "-co", "--exclude-standard"], capture_output=True, text=True).stdout.split("\n"):
+    if not f or not os.path.isfile(f) or os.path.getsize(f) > 3_000_000: continue
+    try: t = read(f)
+    except Exception: continue
+    for w, what in me.items():
+        if len(w) > 5 and w in t: bad.append(f"{f} holds {what}: take it out before it is committed")
 def song(f):
     n = os.path.basename(f)[:-5]; out = f"build/doctor/{os.path.basename(os.path.dirname(f))}-{n}"; os.makedirs(out, exist_ok=True); r = subprocess.run(["bin/tt", f, out, f"build/{n}/vox"], capture_output=True, text=True)
     if r.returncode: return [f"{f}: {r.stderr.strip()}"]

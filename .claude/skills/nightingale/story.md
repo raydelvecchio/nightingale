@@ -34,6 +34,7 @@ Read this before every new track. **Purpose first**: where in the set does it pl
 
 - **The jump matters more than the level.** What comes before a drop should be at least 2 dB quieter, thinner and with less bass. `check` warns when it is not.
 - **A build is four things climbing together**: a snare that doubles (quarters, eighths, sixteenths), a high-pass that removes the floor (`hp=20>260` on the kick, `hp=200>900` on the snare), a filter opening on the hook, and the chant coming faster (every 8 steps, 4, then 2).
+- **In house, measure before you climb.** On 390 released house records the 8 bars before the biggest drop do not rise: they sit 6 dB under it with the kick and the low end gone, and the last bar falls away to 9 dB under. A rising top shows in one record of six and a faster snare in one of fourteen. So for house the default build is what is missing (kick, bass, then nearly everything in the last bar) and a voice; the four-part climb above is for a peak, a bass set or melodic bass, or when the person asks for it.
 - **Then nothing.** The last bar is silence and one voice. The word ends just before the drop. A polite "am I too loud?" before the loudest drop of the night works because it is quiet.
 - **Two builds, not one.** Eight bars before the first drop, sixteen before the second.
 - **Never let a drop coast.** Change something at bar 9: the hats, the bass filter, a fill, a new answer from the voice.
@@ -51,7 +52,7 @@ The track stays the same track from start to finish. Keep the rhythm of the bass
 
 ## The arc to start from (128 bars, 130 BPM, just under four minutes)
 
-With a break: intro 16, tease 8, build 8, drop 16, roll 8, break 8, build 16, drop 16, peak 16, outro 16.
+With a break: intro 16, tease 8, build 8, drop 16, roll 8, break 8, build 16, drop 16, peak 16, outro 16. That is the commonest form of a released house single (kick 16, break 8, kick 24, break 16, kick 32) with its last stretch of kick doubled; the measured forms, by length and number of breaks, are in [composition.md](composition.md).
 
 For the middle of a set: intro 16, tease 8, build 8, drop 16, roll 16, lift 8 (kick stays for six bars), drop 16, switch 8, peak 16, outro 16.
 

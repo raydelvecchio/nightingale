@@ -24,6 +24,11 @@ Run this when they say "it sounds AI", "boring" or "off", and always before call
 - seven parts or fewer, no synthetic voices, no forced pitch
 - drops at least 2 dB above what comes before them
 - nothing silent, no accidental notes outside the key
+- for house, the whole track next to 390 released records (the last table of `check`). Its three `!` lines are the measured form of "copy-paste":
+  - `8-bar phrases whose last bar does something`: under the records, phrases end the way they began. On records half of them turn in bar 8: the kick leaves, the low end drops, the top changes. `gap=8/4` on the kick or bass, a hit with `on=8/8`, a different last bar in the pattern.
+  - `phrase starts where a band moves 2 dB`: under the records, nothing enters or leaves. On records something does at every other phrase line. Add or take away one part at the next 8 or 16.
+  - `longest stretch where no band moves 2 dB`: over the records (24 bars in the middle, 48 at the outside), a drop is coasting. Change something at its bar 9 or 17.
+  - A `<` or `>` without a `!` (no break, a late bass, a short track, a bass line on one note) is a difference, not a fault: say it to the person if it was not meant.
 
 The numbers find photocopies and holes. They cannot find boring. That is what the questions are for.
 
@@ -35,6 +40,8 @@ The numbers find photocopies and holes. They cannot find boring. That is what th
 | robotic voice, autotuned | run the gate on the line (see "The voice" below). Autotuned means the singer's pitch was flattened: take `expr` off the line and write a line that moves. Otherwise it is who sang: use a voice they rated 4 or more |
 | too much going on | more than seven parts, or two things leading at once. Cut to three, add back what you miss |
 | not hype, can't dance to it | no jump into the drop, bass sitting on the beat, a build where only one thing climbs |
+| the drop coasts, it loops, nothing happens | phrases that never turn in bar 8 and nothing entering at the phrase lines: the last table of `check` says which |
+| the build is cheesy, too EDM (house) | a riser and a doubling snare where released house only takes away: mute them, let the kick and bass leave for 8 bars and the last bar fall quiet |
 | busy but empty | no hook. Mute until one thing leads |
 | doesn't hit | the bar before is too full, or kick and sub overlap |
 | amateur | too bright, too many effects, every part the same loudness |

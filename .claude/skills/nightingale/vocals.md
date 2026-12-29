@@ -10,6 +10,10 @@ What made earlier voices sound fake, so nobody repeats it: text-to-speech of any
 
 Give the track that carries the lead vocal `lead=1`. The master measures the balance of the band without it, so a voice in front is not turned down to make the whole mix match the `tone` target (a sparse beat with a loud voice lost 5.7 dB of the voice's range before this existed). Set how loud it is with `level`, around -11 to -14 for a lead.
 
+## Where a voice goes in a house track
+
+Measured on 340 released house tracks that were searched for singing (`tools/crate.py`, the numbers are in [composition.md](composition.md)): 93% have a voice, for a third of their length. It sings in 62% of the bars of a break and 44% of the 8 bars before the drop, and in 6% of the drop's first 16 bars. Phrase by phrase, the voice is most present where the kick is most absent. So the default place for a line is the break and the build, ending on or just before the drop, and the drop belongs to the groove; `./nightingale sing` puts a line in the first drop unless told otherwise, so say `--at break` or `--at build2` when the line is the song's voice and not a chant over the groove. A quarter of the records keep the voice through half the drop or more: do it when the hook is the track, and say that it is a choice.
+
 ## Auditions
 
 You cannot hear, and a voice can pass every measurement and still sound like a machine. So the person judges voices, not you.

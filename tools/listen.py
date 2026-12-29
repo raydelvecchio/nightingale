@@ -110,6 +110,9 @@ def check(song, against=None):
     try:  # the drop next to released records of the song's kind
         import yardstick; print(); yardstick.song(song)
     except Exception as e: print(f"(not compared with released records: {e})")
+    try:  # the whole track, first bar to last, next to released house records
+        import crate; print(); crate.song(song)
+    except Exception as e: print(f"(the whole track was not compared with released records: {e})")
 
 
 if __name__ == "__main__":

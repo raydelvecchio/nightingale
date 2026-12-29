@@ -1,7 +1,9 @@
 """Yardstick: what released records measure in their loudest 16 bars, and where a song stands against them.
 yardstick.py learn KIND FILE...   measure records (numbers only: no name is kept) and rebuild tools/records.json
 yardstick.py song NAME [KIND] [--section=NAME] [--steps]   the rendered song's drop (or the section named) against the records of that kind; --steps adds the 16 steps of the bar
-yardstick.py show [KIND]          the table"""
+yardstick.py show [KIND]          the table
+yardstick.py try SONGFILE SECTION ['old=>new' ...]   render a changed copy of a song (the song itself is not touched) and print that section's main numbers under the records':
+                                  for trying a change against the records before making it. Each change is a plain text replacement; 'L:regex=>new' is a regex one; none: the song as it is"""
 import hashlib, json, os, subprocess, sys
 import numpy as np
 from scipy.signal import butter, lfilter, resample_poly, sosfiltfilt
@@ -206,11 +208,13 @@ def song(name, kind=None, section=None, steps=False):
     import re, soundfile as sf
     d = json.load(open(f"build/{name}/info.json")); x, _ = sf.read(f"build/{name}/mix.wav", always_2d=True); T = json.load(open(TABLE)) if os.path.exists(TABLE) else {}
     if not kind: q = re.search(r"^master\b.*\btone=(\w+)", open(f"songs/{name}.song").read(), re.M); kind = q[1] if q else "house" if d["bpm"] < 136 else "heavy"  # no tone on the master: by tempo
+    if kind == "house":  # `# Kind: tech house` at the top of a song: the records of that family, when the crate has read enough of them (tools/crate.py report)
+        q = re.search(r"^#\s*Kind:\s*(.+)$", open(f"songs/{name}.song").read(), re.M | re.I); kind = next((f"house-{w}" for w in ("tech", "melodic", "afro", "deep", "bass") if q and w in q[1].lower() and f"house-{w}" in T), kind)
     if kind not in T: print(f"no records of kind {kind} measured yet"); return 1
     bar = 240 / d["bpm"] * SR; s = drop(d, x, section)
     if not s: print(f"no section {section}"); return 1
     r, st = measure(x, int(s["bar"] * bar), d["bpm"]); M = T[kind]["measures"]; bad = []
-    print(f"{d['title']}, {s['name']} (bar {s['bar'] + 1}), against {T[kind]['n']} released {kind} records: the song, then the records' middle and where four fifths of them lie")
+    print(f"{d['title']}, {s['name']} (bar {s['bar'] + 1}), against {T[kind]['n']} released {kind.replace('house-', '') + ' house' if kind.startswith('house-') else kind} records: the song, then the records' middle and where four fifths of them lie")
     for k, (what, under, over) in SAY.items():
         if k not in r or k not in M: continue
         lo, mid, hi = M[k]; small = k.startswith(("same", "off")); slack = max(.05 if small else .5, .15 * (hi - lo)); v = r[k]; mark = " "
@@ -226,9 +230,32 @@ def song(name, kind=None, section=None, steps=False):
     return 0
 
 
+def attempt(src, section, *changes):
+    """A changed copy of a song, rendered into build/try, and one line of its section's numbers under the records' middle. Nothing of the song is touched, nothing is played."""
+    import re, time, soundfile as sf
+    root = os.path.join(HERE, ".."); t = open(src).read(); out = os.path.join(root, "build", "try"); os.makedirs(out, exist_ok=True)
+    for c in changes:
+        a, b = c.split("=>", 1)
+        if a.startswith("L:"): t, n = re.subn(a[2:], b, t, flags=re.M)
+        else: n = t.count(a); t = t.replace(a, b)
+        if not n: print(f"! nothing in the song matches: {a}")
+    open(out + "/s.song", "w").write(t); t0 = time.time(); r = subprocess.run(["bin/tt", out + "/s.song", out, f"build/{os.path.basename(src)[:-5]}/vox"], capture_output=True, text=True, cwd=root)
+    if r.returncode: print(r.stderr.strip()[-300:]); return 1
+    d = json.load(open(out + "/info.json")); x, _ = sf.read(out + "/mix.wav", always_2d=True); q = re.search(r"^master\b.*\btone=(\w+)", t, re.M); kind = q[1] if q else "house" if d["bpm"] < 136 else "heavy"; T = json.load(open(TABLE)); kind = kind if kind in T else "heavy"
+    sec = drop(d, x, section if section != "-" else None)
+    if not sec: print(f"no section {section}"); return 1
+    m, _ = measure(x, int(sec["bar"] * 240 / d["bpm"] * SR), d["bpm"]); M = T[kind]["measures"]; cols = (("lufs", "loud"), ("plr", "peak"), ("move_low", "low:fall"), ("lift_low", "lift"), ("low_between", "between"), ("move_mid", "mid:fall"), ("lift_mid", "lift"), ("move_top", "top:fall"), ("lift_top", "lift"), ("offbeat", "offbeat"), ("rise", "rise"), ("gap", "gap"), ("b20", "20Hz"), ("b60", "60"), ("b120", "120"), ("b500", "500"), ("b2k", "2k"), ("b8k", "8k"))
+    bangs = [l for l in r.stdout.splitlines() if l.startswith("!")]; f = lambda k, v: f"{v:9.2f}" if k == "offbeat" else f"{v:9.1f}"
+    print(f"{'':<24}" + "".join(f"{h:>9}" for _, h in cols)); print(f"{'records ' + kind + ' ' + str(T[kind]['n']):<24}" + "".join(f(k, M[k][1]) if k in M else f"{'':>9}" for k, _ in cols))
+    print(f"{sec['name'] + ' of the copy':<24}" + "".join(f(k, m[k]) if k in m else f"{'':>9}" for k, _ in cols) + f"   {time.time() - t0:.1f} s" + (f", {len(bangs)} `!` from the renderer" if bangs else ""))
+    for l in bangs: print("  " + l[:160])
+    return 0
+
+
 if __name__ == "__main__":
     sys.path.insert(0, HERE); c = sys.argv[1] if len(sys.argv) > 1 else ""
     if c == "learn": learn(sys.argv[2], *sys.argv[3:])
     elif c == "song": a = [v for v in sys.argv[2:] if not v.startswith("--")]; sec = next((v[10:] for v in sys.argv if v.startswith("--section=")), None); sys.exit(song(a[0], a[1] if len(a) > 1 else None, sec, "--steps" in sys.argv))
+    elif c == "try": sys.exit(attempt(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "-", *sys.argv[4:]))
     elif c == "show": T = json.load(open(TABLE)); [print(k, v["n"], json.dumps(v["measures"])) for k, v in T.items() if len(sys.argv) < 3 or k == sys.argv[2]]
     else: print(__doc__)

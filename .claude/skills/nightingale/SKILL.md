@@ -13,7 +13,7 @@ Read the file for the job before you start:
 | --- | --- |
 | Commands and song format | [GUIDE.md](../../../GUIDE.md) |
 | **Every new track**, more energy, builds, "too much going on" | [story.md](story.md), always first |
-| Notes, grooves, sections, "it's boring" | [composition.md](composition.md) |
+| Notes, grooves, sections, "it's boring", a house track from scratch | [composition.md](composition.md) |
 | Drums, bass, wubs, growls, any new sound | [sound-design.md](sound-design.md) |
 | Singing, talking, recordings, voice files | [vocals.md](vocals.md) |
 | Balance, loudness, speakers | [mixing.md](mixing.md) |
@@ -27,7 +27,7 @@ Read the file for the job before you start:
 2. Say back the feeling, not the settings: "heavier and lazier, got it".
 3. Make one bold change. A change nobody notices wastes a turn.
 4. `render`, then `loop` or `play` the exact bars.
-5. `check` with a reference. Fix what the numbers show before they hear it twice.
+5. `check` with a reference. It ends with the drop, and for house the whole track, next to released records. Fix what the numbers show before they hear it twice.
 6. Tell them in a sentence what to listen for. Ask one question they can answer by feel, or give them two versions with `ab`.
 7. When they react, write it in `taste.md` in their words, newest first, with the lesson.
 8. When a track is finished, `./nightingale snapshot "note"` keeps all of it in `projects/`.
@@ -68,6 +68,7 @@ Write these at the top of the song as comments:
 - **Scene**, if there is one: where and when this happens, in physical detail. "Six in the morning, nobody going home."
 - **Rule**: one constraint that shapes everything. "Nothing above the hats but her voice."
 - **Signature**: the one sound a person would describe to a friend.
+- **Kind**, for house: `# Kind: tech house`, `melodic house` or `afro house`. `check` then holds the drop to released records of that family, and [composition.md](composition.md) says what each family does from its first bar to its last.
 
 If the signature could belong to any track, find another. `./nightingale spark` deals random constraints; use one even when you have an idea.
 

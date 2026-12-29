@@ -7,6 +7,8 @@ Things to say to an agent in this repo. Say them loosely; they are starting poin
 - "Interview me for a new track. Five questions, one at a time, about places and people, not genres. Then pitch three ideas in a sentence each, one of them strange."
 - "Deal me a spark and make eight bars from it before I can talk you out of it."
 - "Measure this reference and tell me what it does that ours doesn't. Then use none of its notes."
+- "Go through my whole music folder and tell me what my house tracks have in common. Then build me one the way they are built."
+- "Make it a tech house track, and hold it to my tech house records, not house in general."
 - "Start from this voice memo. Whatever I hummed is the hook. Build nothing I didn't ask for."
 - "Start from one sound only. We don't add a second until the first makes me move."
 
