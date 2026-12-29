@@ -66,12 +66,12 @@ Each drop, before and after, with the records' middle and where four fifths lie:
 
 | Measure | drop 1 | second bassline | drop 2 | double | Records |
 | --- | --- | --- | --- | --- | --- |
-| low end falls back between hits | 5.4 to 19.4 | 11.1 to 21 | 10.7 to 21.3 | 10.8 to 20.1 | 24.3 (14.0 to 34.7) |
-| kick stands above the low bed | 2.5 to 5.1 | 3.1 to 4.7 | 3.1 to 5.3 | 3.2 to 4.0 | 3.5 (3.0 to 6.5) |
-| top falls back between hits | 30.7 to 31.5 | 19.2 to 28 | 19.2 to 29.2 | 18.3 to 26.2 | 31.3 (25.5 to 34.7) |
-| mids repeat (1 is a photocopy) | 0.58 to 0.45 | 0.64 to 0.40 | 0.64 to 0.40 | 0.63 to 0.37 | 0.33 (0.13 to 0.47) |
-| loudness of the drop, LUFS | -5.1 to -5.0 | -4.6 to -4.7 | -4.6 to -4.7 | -4.3 to -4.4 | -3.6 (-4.1 to -1.2) |
-| peak over loudness | 3.8 to 4.7 | 3.3 to 4.4 | 3.4 to 4.4 | 3.0 to 4.1 | 6.2 (3.7 to 8.0) |
+| low end falls back between hits | 5.2 to 22.1 | 10.8 to 22.9 | 10.4 to 23.5 | 10.7 to 22.5 | 24.3 (14.0 to 34.7) |
+| kick stands above the low bed | 2.4 to 5.4 | 3.1 to 4.8 | 3.1 to 5.3 | 3.2 to 4.2 | 3.5 (3.0 to 6.5) |
+| top falls back between hits | 30.3 to 31.4 | 19.1 to 29.0 | 19.2 to 29.3 | 18.3 to 26.5 | 31.3 (25.5 to 34.7) |
+| mids repeat (1 is a photocopy) | 0.58 to 0.46 | 0.63 to 0.40 | 0.64 to 0.40 | 0.63 to 0.37 | 0.33 (0.13 to 0.47) |
+| loudness of the drop, LUFS | -5.1 to -5.1 | -4.6 to -4.5 | -4.6 to -4.6 | -4.3 to -4.2 | -3.6 (-4.1 to -1.2) |
+| peak over loudness | 3.8 to 4.8 | 3.3 to 4.2 | 3.4 to 4.3 | 3.3 to 3.9 | 6.2 (3.7 to 8.0) |
 
 What did it, in order of weight:
 
@@ -88,14 +88,15 @@ Left outside the range on purpose: the drops that follow a drop cannot rise into
 
 The renderer held peaks at -1.3 dB under full scale, counted between the samples. Read with the same tool, released records peak at +0.8 dB (house) and +2.6 dB (dubstep): they use all of full scale and their lossy copies overshoot it. So every track gave away about a decibel of loudness for nothing, which showed as "quieter than released drops" on every drop measured. `ceil` on the master sets the ceiling; -0.3 is what the starters now carry.
 
-| Dubstep starter, new arrangement | Drop loudness, LUFS | Peak over loudness | Low end falls back |
-| --- | --- | --- | --- |
-| `loud=-6`, ceiling -1.3 | -6.1, -5.7, -5.5 | 4.8, 4.4, 4.2 | 19.5, 21.4, 20.2 |
-| `loud=-6 ceil=-0.3` | -5.4, -5.1, -4.9 | 5.1, 4.8, 4.6 | 20.6, 22.5, 21.4 |
-| `loud=-5 ceil=-0.3` (chosen) | -5.0, -4.7, -4.4 | 4.7, 4.4, 4.1 | 19.4, 21.3, 20.1 |
-| the old starter, for comparison | -5.1, -4.6, -4.4 | 3.9, 3.3, 3.4 | 6.0, 10.9, 10.9 |
+| Dubstep starter, new arrangement (four drops) | Drop loudness, LUFS | Peak over loudness | Low end falls back | Top falls back |
+| --- | --- | --- | --- | --- |
+| `loud=-6`, ceiling -1.3 | -5.9, -5.4, -5.4, -5.1 | 4.6, 4.1, 4.1, 3.8 | 22.0, 22.4, 23.0, 22.0 | 31.0, 28.5, 28.8, 26.0 |
+| `loud=-6 ceil=-0.3` | -5.3, -4.8, -4.8, -4.5 | 5.0, 4.5, 4.5, 4.2 | 22.3, 23.4, 24.0, 22.8 | 32.1, 29.6, 30.1, 27.2 |
+| `loud=-5.5 ceil=-0.3` (chosen) | -5.1, -4.5, -4.6, -4.2 | 4.8, 4.2, 4.3, 3.9 | 22.1, 22.9, 23.5, 22.5 | 31.4, 29.0, 29.3, 26.5 |
+| `loud=-5 ceil=-0.3` | -4.9, -4.4, -4.4, -4.1 | 4.6, 4.1, 4.1, 3.8 | 21.9, 22.5, 23.0, 22.0 | 30.6, 28.1, 28.4, 25.7 |
+| the old starter, for comparison | -5.1, -4.6, -4.6, -4.3 | 3.8, 3.3, 3.4, 3.3 | 5.2, 10.8, 10.4, 10.7 | 30.3, 19.1, 19.2, 18.3 |
 
-The chosen setting is exactly as loud as the old starter, with a decibel more between peak and body and twice the movement in the low end. That also makes the old and the new a fair pair to listen to: neither wins by being louder.
+The chosen setting is as loud as the old starter to within 0.1 dB, with a decibel more between peak and body, twice the movement in the low end, and the top no worse than at the quieter setting without `ceil`. That also makes the old and the new a fair pair to listen to: neither wins by being louder.
 
 ## Decisions
 
@@ -125,4 +126,7 @@ The chosen setting is exactly as loud as the old starter, with a decibel more be
 - 12-28 20:40 One pass on the vocals' last note closed with no number found; the vocal path proven after the renderer change (6 of 6).
 - 12-28 20:45 The low-end change put on the studio page on a copy of a house track the listener knows, old against new.
 - 12-28 21:10 The dubstep starter rebuilt by a helper against the 5 records: rests in the bass, `punch=1`, one hat, basslines that turn in bar 7. Its drops came out 0.8 dB quieter than before.
-- 12-28 21:17 `ceil` added to the master, seven renders without it identical; with `loud=-5 ceil=-0.3` the new dubstep starter is as loud as the old one. An old-against-new copy made for the listener.
+- 12-28 21:17 `ceil` added to the master.
+- 12-28 21:20 A mistake of mine found and fixed: the edit that added `ceil` put a comment in the middle of the line that reads the master's settings, so `tone` and `drive` were ignored for seven minutes, in one pushed commit. It was found because the balance of a render read 5 dB off with no correction applied. The first comparison had shown it (six of seven songs differed) and I read that as chance, because the next comparison passed: the studio had rebuilt the renderer from the edited source in between, so I was comparing the mistake with itself. From here a change to the renderer is compared with a build of the commit before, made apart from the studio's own. Every number in this section was measured again after the fix.
+- 12-28 21:30 The check that would have caught it, added to the doctor: every setting of a master line must come back from the renderer as written. Tried on the broken build: it names `drive`, `tone` and `ceil`.
+- 12-28 21:25 With `loud=-5.5 ceil=-0.3` the new dubstep starter is as loud as the old one. An old-against-new copy made for the listener.

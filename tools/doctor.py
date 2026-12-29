@@ -1,5 +1,5 @@
 """Keeps the guide and skill honest: every command, setting and layer must be documented, and every recipe and song must build."""
-import glob, os, re, subprocess, sys
+import glob, json, os, re, subprocess, sys
 import forge
 
 read = lambda p: open(p, encoding="utf8").read(); bad = []
@@ -23,7 +23,10 @@ for f in glob.glob(K + "*.md") + ["README.md", "AGENTS.md", "GUIDE.md"]:
 def song(f):
     n = os.path.basename(f)[:-5]; out = f"build/doctor/{os.path.basename(os.path.dirname(f))}-{n}"; os.makedirs(out, exist_ok=True); r = subprocess.run(["bin/tt", f, out, f"build/{n}/vox"], capture_output=True, text=True)
     if r.returncode: return [f"{f}: {r.stderr.strip()}"]
-    return [f"{f}: {l}" for l in r.stdout.splitlines() if l.startswith("!")] if f.startswith("starters") else []
+    # every setting of the master line must come back from the renderer as written: one that is silently ignored (it happened, to tone and drive) fails here
+    m = re.search(r"^master\s+(.*)$", read(f), re.M); want = dict(w.split("=", 1) for w in (m[1].split() if m else []) if "=" in w); got = json.load(open(out + "/info.json"))
+    lost = [f"{f}: the master line says {k}={v} and the renderer read {got.get(k)!r}" for k, v in want.items() if k in ("drive", "punch", "ceil", "tone") and (got.get(k) != v if k == "tone" else abs(float(got.get(k, 1e9)) - float(v)) > .011)]
+    return lost + ([f"{f}: {l}" for l in r.stdout.splitlines() if l.startswith("!")] if f.startswith("starters") else [])
 from concurrent.futures import ThreadPoolExecutor
 with ThreadPoolExecutor(3) as p: bad += sum(p.map(song, glob.glob("songs/*.song") + glob.glob("starters/*.song")), [])
 print("\n".join(bad) if bad else "all good: tools, docs, recipes and songs agree"); sys.exit(bool(bad))

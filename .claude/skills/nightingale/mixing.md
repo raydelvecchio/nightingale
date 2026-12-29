@@ -31,7 +31,7 @@ Hats and mids that fade in and out are nearly always our own doing: pushing the 
 
 ## Heavy bass music
 
-Measured on current releases: about -3 dB of the energy below 60 Hz, a dip of 10 dB at 120-500 Hz, then -7 to -9 dB at 2-8 kHz. So keep mud out of the basses (`hp=150` in the recipe, `bite` up) and let a separate sine carry the weight. `loud=-5 drive=2 punch=1 ceil=-0.3` is right for this and wrong for house: the low end has to breathe by arrangement first (every bass note ends in a rest and the sub rests with it, the kick is short), or this loudness is a wall. The starter's drops then measure -5.0 to -4.4 LUFS with the low end falling back 20 dB between hits, where the same loudness without rests, `punch` and `ceil` fell back 6 to 11. Leave the bar before a drop truly empty: a riser or reverb that runs through it costs more impact than any plugin adds.
+Measured on current releases: about -3 dB of the energy below 60 Hz, a dip of 10 dB at 120-500 Hz, then -7 to -9 dB at 2-8 kHz. So keep mud out of the basses (`hp=150` in the recipe, `bite` up) and let a separate sine carry the weight. `loud=-5.5 drive=2 punch=1 ceil=-0.3` is right for this and wrong for house: the low end has to breathe by arrangement first (every bass note ends in a rest and the sub rests with it, the kick is short), or this loudness is a wall. The starter's drops then measure -5.1 to -4.2 LUFS with the low end falling back 22 to 23 dB between hits, where the same loudness without rests, `punch` and `ceil` fell back 5 to 11. Leave the bar before a drop truly empty: a riser or reverb that runs through it costs more impact than any plugin adds.
 
 ## Fixes
 

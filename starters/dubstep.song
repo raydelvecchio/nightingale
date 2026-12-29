@@ -9,7 +9,7 @@ swing 50
 seed 9
 groove 0 4 1 6 0 4 2 6 0 4 1 6 0 3 2 7
 accent 0 -1 0 -1 0 -1 0 -1 0 -1 0 -1 0 -1 0 0
-master loud=-5 drive=2 tone=heavy punch=1 ceil=-0.3
+master loud=-5.5 drive=2 tone=heavy punch=1 ceil=-0.3
 
 
 # ---- weight: the kick is cut short, and every bass note ends in a rest with the sub resting under it, so the low end falls back between hits.

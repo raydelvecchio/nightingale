@@ -8,33 +8,39 @@ swing 53
 seed 4
 groove 0 3 1 5 0 3 1 6 0 4 1 5 0 3 2 6
 accent 0 -1.5 0 -1 0 -1.5 0.5 -1 0 -1.5 0 -1 0 -1 1 -0.5
-master loud=-10 drive=1.2 tone=house
+master loud=-8 drive=1.2 tone=house punch=1 ceil=-0.3
 
 
 # ---- the body ----
-track kick  kit   set=nkick gain=-6.5 trigger=1 hum=0.02 vary=0.03
-track sub   synth gain=-3 wave=sine cut=600 env=0 a=0.006 d=0.4 s=0.85 r=0.04 gate=0.95 duck=0.92 rel=0.11 glide=0.04 drive=0.4 vary=0
-track bass  synth gain=-1 wave=saw uni=2 det=6 cut=240 res=0.5 env=2.6 fd=0.08 d=0.14 s=0.35 r=0.03 gate=0.7 hp=95 drive=1.1 duck=0.75 rel=0.09 glide=0.03 vary=0.3 drift=0.3
+track kick  kit   set=nkick gain=-2 decay=0.15 trigger=1 hum=0.02 vary=0.03
+track sub   synth gain=-13 wave=sine cut=600 env=0 a=0.006 d=0.4 s=0.85 r=0.02 gate=0.8 duck=0.92 rel=0.11 glide=0.04 drive=0.4 vary=0
+track bass  synth gain=-7 wave=saw uni=2 det=6 width=0.1 cut=240 res=0.5 env=2.6 fd=0.08 d=0.14 s=0.35 r=0.03 gate=0.7 hp=70 drive=1.1 duck=0.75 rel=0.09 glide=0.03 vary=0.3 drift=0.3
 # ---- the hands ----
-track clap  kit   set=nclap gain=1 loose=5 push=2 rev=0.12 size=0.3
-track hat   kit   set=nhat gain=0 loose=3 vary=0.4 duck=0.25 rel=0.08
-track shake kit   set=shaker gain=-3 loose=5 pan=-0.25 vary=0.4
+track clap  kit   set=nclap gain=4.5 lp=6500 decay=0.12 loose=5 push=2 rev=0.08 size=0.3
+track hat   kit   set=nhat gain=-2.5 loose=3 vary=0.15
+track conga kit   set=conga gain=-4 hp=210 loose=6 pan=0.22 hum=0.08 vary=0.15 rev=0.08 size=0.3
+# ---- the hook ----
+track stab  synth gain=-9 wave=saw uni=3 det=9 width=0.7 cut=900 res=0.3 env=2.4 fd=0.07 a=0.002 d=0.12 s=0.08 r=0.05 gate=0.85 hp=250 drive=0.4 duck=0.4 rel=0.1 rev=0.1 size=0.4 dly=0.12 dtime=3 dfb=0.3 vary=0.35 drift=0.2
 # ---- the heart ----
-track piano keys  set=piano gain=-5.5 hp=170 r=0.12 drive=0.25 duck=0.55 rel=0.13 rev=0.14 size=0.5
+track piano keys  set=piano gain=-14 hp=170 r=0.04 drive=0.25 duck=0.55 rel=0.13 rev=0.1 size=0.5
 # ---- the climb ----
 track snare kit   set=nsnare gain=-3 loose=2 rev=0.25 size=0.6
-track rise  riser gain=-6 len=8 duck=0.4
+track rise  riser gain=-6 len=7 duck=0.4
 track thud  kit   set=nfx gain=-5 rev=0.3 size=1
 
 pattern k4   kick  deep . . . deep . . . deep . . . deep . . .
-pattern s1   sub   . . A1 _ . . A1 . . . A1 _ . G1 _ .  |  . . A1 _ . . C2 _ . . A1 . E1 _ G1 .  |  . . A1 _ . . A1 . . . A1 _ . G1 _ .  |  . . E1 _ _ . E1 . G1 _ _ . G1 _ A1 .  |  . . A1 _ . . A1 . . . C2 _ . A1 _ .  |  . . G1 _ . . G1 _ . . E1 . G1 _ . .  |  . . A1 _ . A1 . . . . A1 _ . . D2 _  |  . C2 _ . A1 . . . E1 _ _ _ . . G1 .
-pattern b1   bass  . . A1! . . A1? A1 . . . A1! . . G1 . A2?/2  |  . . A1! . . A1? C2! . . . A1 . E1! . G1 .  |  . . A1! . . A1? A1 . . . A1! . . G1 . A2?%50  |  . . E1! . . E1? E1 . G1! . . G1? G1 . A1! .  |  . . A1! . . . A1 . C2? . C2! . . A1 . .  |  . G1? G1! . . . G1 . . . E1! . G1 . . A2?  |  . . A1! . A2? A1 . . . . A1! . . . D2! .  |  . C2 . . A1! . . G1? . . E1! E1? E1 . G1! A1?
-pattern s2   sub   . . F1 _ . . F1 . . . F1 _ . F1 _ .  |  . . G1 _ . . G1 . . . G1 _ . G1 _ .  |  . . A1 _ . . A1 . . . A1 _ . G1 _ .  |  . . C2 _ . . C2 . . . C2 _ . B1 _ .
-pattern b2   bass  . . F1! . . F1? F1 . . . F1! . . F2 . F1?  |  . . G1! . . G1? G1 . . . G1! . . G2 . G1?  |  . . A1! . . A1? A1 . . . A1! . . A2 . G1?  |  . . C2! . . C2? C2 . . . C2! . . B1 . A1?
+# ---- the roll: short bass notes on the 16ths between the kicks, a hook of three pitches, a small turn every 2, 4 and 8 bars ----
+pattern s1   sub   . . A1 _ . . A1 _ . . A1 _ . . G1 A1  |  . . A1 _ . . A1 _ . . A1 . . . G1 A1  |  . . A1 _ . . A1 _ . . A1 _ . . G1 A1  |  . . A1 _ . . A1 _ . . A1 _ . . E1 _  |  . . A1 _ . . A1 _ . . A1 _ . . G1 A1  |  . . A1 _ . . A1 _ . . A1 . . . G1 A1  |  . . A1 _ . . A1 _ . . A1 _ . . G1 A1  |  . . A1 _ . . A1 _ . . C2 _ . . E1 .
+pattern b1   bass  . A1? A1! A1? . . A1! C2 . A1? A1! A1? . . G1! A1?  |  . A1? A1! A1? . . A1! C2 . A1? A1! . . G1? G1! A1?  |  . A1? A1! A1? . . A1! C2 . A1? A1! A1? . . G1! A1?  |  . A1? A1! A1? . . A1! C2 . A1? A1! A1? . G1 E1! G1?  |  . A1? A1! A1? . . A1! C2 . A1? A1! A1? . . G1! A1?  |  . A1? A1! A1? . . A1! C2 . A1? A1! A2?/2 . G1? G1! A1?  |  . A1? A1! A1? . . A1! C2 . A1? A1! A1? . . G1! A1?  |  . A1? A1! A1? . . A1! C2 . A1? C2! A1? . G1 E1! .
+pattern s2   sub   . . F1 _ . . F1 _ . . F1 _ . . E1 F1  |  . . G1 _ . . G1 _ . . G1 . . . F1 G1  |  . . A1 _ . . A1 _ . . A1 _ . . G1 A1  |  . . C2 _ . . C2 _ . . C2 _ . . B1 _  |  . . F1 _ . . F1 _ . . F1 _ . . E1 F1  |  . . G1 _ . . G1 _ . . G1 . . . F1 G1  |  . . A1 _ . . A1 _ . . A1 _ . . G1 A1  |  . . C2 _ . . C2 _ . . C2 _ . . B1 .
+pattern b2   bass  . F1? F1! F1? . . F1! A1 . F1? F1! F1? . . E1! F1?  |  . G1? G1! G1? . . G1! B1 . G1? G1! . . F1? F1! G1?  |  . A1? A1! A1? . . A1! C2 . A1? A1! A1? . . G1! A1?  |  . C2? C2! C2? . . C2! E2 . C2? C2! C2? . C2 B1! G1?  |  . F1? F1! F1? . . F1! A1 . F1? F1! F1? . . E1! F1?  |  . G1? G1! G1? . . G1! B1 . G1? G1! G2?/2 . F1? F1! G1?  |  . A1? A1! A1? . . A1! C2 . A1? A1! A1? . . G1! A1?  |  . C2? C2! C2? . . C2! E2 . C2? E2! C2? . C2 B1! .
 pattern cl   clap  . . . . tight . . . . . . . tight . . .  |  . . . . tight . . . . . . . tight . . snap?/2
-pattern h1   hat   . . wash . . . wash . . . wash . . . wash .  |  . . wash . . . wash . . . wash . . . wash tick?
-pattern h16  hat   tick? . wash tick tick? . wash tick? tick? . wash tick tick? . wash tick?  |  tick? . wash tick tick? tick? wash . tick? . wash tick tick? tick wash tick
-pattern sh   shake down up? down! up? down up? down! up? down up? down! up? down up? down! up2
+# ---- hats: the off-beat leads, a tick on the beat, sand far under them on the 16ths between ----
+pattern h1   hat   . . snip . . . snip . . . snip . . . snip .
+pattern h16  hat   tick!!? sand!?? snip sand!?? tick!? sand!?? snip sand!?? tick!!? sand!?? snip sand!?? tick!? sand!?? snip sand!??  |  tick!!? sand!?? snip sand!?? tick!? sand!?? snip sand!?? tick!!? sand!?? snip sand!?? tick!? sand!?? snip tick?
+pattern co   conga . . . high? . . . mid . highm? . . . . high mid  |  . . . high? . . . mid . highm? . high? . . high .
+# ---- the hook: three stabs a bar, and the second bar answers ----
+pattern st   stab  . . . E4+G4+C5 . . E4+G4+C5! . . . E4+G4+C5 . . . . .  |  . . . E4+G4+C5 . . E4+G4+C5! . . . D4+G4+B4 . . . E4+G4+C5? .
 pattern roll snare crack? . . . crack? . . . crack . . . crack . . . | crack . . . crack . . . crack . . . crack . . . | crack . . . crack . . . crack . . . crack . . . | crack . . . crack . . . crack . . . crack . crack . | crack . crack? . crack . crack? . crack . crack? . crack . crack? . | crack . crack? . crack . crack? . crack . crack . crack . crack . | crack crack? crack crack? crack crack? crack crack? crack! crack crack! crack crack! crack crack! crack | .*16
 pattern fill snare .*8 crack? . . crack . crack crack:2 crack!
 pattern up   rise  x............... | ................ | ................ | ................ | ................ | ................ | ................ | ................
@@ -45,13 +51,13 @@ pattern p0   piano A3+E4 _*7 G4 _*3 C4 _*3 | A3+C4+E4 _*11 D4 _*3 | F3+C4 _*7 A4
 pattern p1   piano A3+C4+E4+G4! _ . A3+C4+E4+G4 _ . A3+C4+E4+G4 _ . . A3+C4+E4+G4! _ . A3+C4+E4+G4? _ .  |  .*16  |  F3+A3+C4+E4! _ . F3+A3+C4+E4 _ . F3+A3+C4+E4 _ . . G3+B3+D4! _ . G3+B3+D4? _ .  |  .*16
 pattern p2   piano F3+C4+E4+A4! _ . F3+C4+E4+A4 _ . F3+C4+E4+A4! _ . . F3+C4+E4+A4 _ . G4? _ .  |  G3+B3+D4+B4! _ . G3+B3+D4+B4 _ . G3+B3+D4+B4! _ . . G3+B3+D4+B4 _ . A4? _ .  |  A3+C4+E4+C5! _ . A3+C4+E4+C5 _ . A3+C4+E4+C5! _ . . A3+C4+E4+C5 _ . B4? _ .  |  G3+C4+E4+E5! _ . G3+C4+E4+E5 _ . G3+C4+E4+D5! _ . . G3+C4+E4+C5 _ . G3+B3+D4+B4 _ .
 
-section intro   16 k4[gain=-3] h1[from=5,swap=0.1,gain=-3] sh[from=9,gain=-8>0] cl[from=9,gain=-3] s1[from=13,lp=60>200,gain=-3] th[on=1/16]
-section tease    8 k4[gap=8/4,gain=-2] s1[gap=8/4,gain=-2] cl h1[swap=0.1] sh b1[from=5,cut=0.35>0.9,gap=8/4]
-section build1   8 k4[to=6,hp=20>260] sh[to=7] roll[gain=-14>0,hp=200>900] up b1[to=7,cut=0.3>2.2,hp=95>500]
-section drop1   16 k4[gap=16/4] s1[gap=16/4] b1[cut=1>2.2,gap=16/4,swap=0.15] cl h16[swap=0.2] sh[swap=0.1] th[on=1/16] fill[on=8/8]
-section roll     8 k4[gap=8/8] s1[gap=8/8] b1[cut=1.8>3,gap=8/8,swap=0.2] cl h16[swap=0.25] sh p1[lp=250>1500,gain=-7>-3]
-section break    8 p0[gain=2,rev=0.3] th[on=1/8]
-section build2  16 p2[lp=350>9000,gain=-7>1,to=15] cl[from=5,to=15] k4[from=5,to=13,hp=60>300] sh[from=5,to=15,gain=-9>1] roll[from=9,gain=-20>1,hp=150>900] up[from=9]
-section drop2   16 k4[gap=16/4] s2[gap=16/4] b2[cut=1.1>2,gap=16/4,swap=0.15] p2 cl h16[swap=0.2] th[on=1/16] fill[on=8/8]
-section peak    16 k4[gap=8/2] s2 b2[cut=1.8>3.2,swap=0.2] p2 cl h16[swap=0.3] sh[swap=0.2] th[on=1/16] fill[on=8/8]
-section outro   16 k4 s1[to=8,lp=600>80] cl[to=12] h1[swap=0.2,gain=0>-6] sh[to=12] p2[to=4,lp=6000>300,gain=-2>-9] th[on=1/16]
+section intro   16 k4[gain=-3] h1[from=5,gain=-3] co[from=9,gain=-6>0] cl[from=9,gain=-3] s1[from=13,lp=60>200,gain=-3] th[on=1/16]
+section tease    8 k4[gap=8/4,gain=-2] s1[gap=8/4,gain=-2] cl h1 co b1[from=5,cut=0.35>0.9,gap=8/4] st[from=5,cut=0.3>0.8,gain=-4]
+section build1   8 k4[to=4,hp=120>450] h1[to=7] roll[gain=-15>-1,hp=200>900] up b1[to=7,cut=0.3>2.2,hp=70>500] st[to=7,cut=0.5>2.5,gain=-1] fill[on=8/8,gain=-3]
+section drop1   16 k4[gap=16/4] s1[gap=16/4] b1[cut=1>2.2,gap=16/4,swap=0.1] cl h16 co[swap=0.2] st th[on=1/16] fill[on=8/8,gain=-4]
+section roll     8 k4[gap=8/8] s1[gap=8/8] b1[cut=1.8>3,gap=8/8,swap=0.15] cl h16 co[swap=0.25] p1[lp=250>1500,gain=-7>-3]
+section break    8 p0[gain=4,rev=0.3] th[on=1/8]
+section build2  16 p2[lp=350>9000,gain=-7>0,to=15] cl[from=5,to=15] k4[from=5,to=12,hp=60>300] h1[from=5,to=15,gain=-9>0] roll[from=9,gain=-20>-1,hp=150>900] up[from=9] fill[on=16/16,gain=-3]
+section drop2   16 k4[gap=16/8] s2[gap=16/8] b2[cut=1.1>2,gap=16/8,swap=0.1] p2[gap=16/8] cl[gap=16/8] h16[gap=16/8] co[swap=0.2,gap=16/8] th[on=1/16] fill[on=8/8,gain=-4]
+section peak    16 k4[gap=8/2] s2 b2[cut=1.8>3.2,swap=0.15] p2 cl h16 co[swap=0.3] th[on=1/16] fill[on=8/8,gain=-4]
+section outro   16 k4 s1[to=8,lp=600>80] cl[to=12] h1[gain=0>-6] co[to=12] p2[to=4,lp=6000>300,gain=-2>-9] th[on=1/16]
