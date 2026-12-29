@@ -7,6 +7,17 @@
 3. Drums, then colour. If it is hard to place, it may not be needed.
 4. `./nightingale check REFERENCE` and close the gaps, largest first.
 
+## Against released records
+
+`./nightingale check` ends with the drop next to released records of the song's kind: the song, the records' middle, where four fifths of them lie, and a `!` for each measure outside that with what to change. Fix those before the person hears a track called finished, largest first. What the first tracks taught, all three of them (a house track, the house starter, a dubstep track):
+
+- **The low end was a wall.** On records the kick is the loudest thing under 150 Hz and the bass sits 4 to 6 dB under it in the steps between; ours had the bass level with the kick, and the master then pressed both against the same ceiling. Three things together fix it: `punch=1` on the master, a kick that is over before the next 16th (`decay=0.4` on a long kick), and the sub well under the kick (the bass line is heard through its harmonics at 90 to 300 Hz, not through sub level). Lowering the bass alone does not: without `punch` the master levels it back.
+- **Hats were soft against a constant top.** Records put the top on the off-beat 8th with a sharp attack and a short tail, faint ghosts on the 16ths between, and near silence up there between hits. A shaker on every 16th at hat level and a washy open hat are a hiss.
+- **The drop barely rose.** Records rise about 7 dB into the drop, clear the half bar before it (12 dB under), and hold the low end back in the 8 bars before (18 dB under the drop's).
+- **A drop needs something at 500 to 2000 Hz**: a stab, a chop, a voice. Kick, bass and hats alone leave a hole there.
+
+`.venv/bin/python tools/yardstick.py song NAME --steps` shows the bar's 16 steps for each band, the song over the records: where the low end, the mids and the top hit and how much of each sounds in each step. It is the fastest way to see a groove that is not the genre's.
+
 ## Reading check
 
 - `vs NAME` is our busiest section minus theirs. Within 3 dB per band is a normal difference in taste; more needs a reason.
@@ -32,6 +43,8 @@ Measured on current releases: about -3 dB of the energy below 60 Hz, a dip of 10
 | bass vanishes on a phone | `drive` on the growl, or double the hook an octave up, quietly |
 | boomy in a car | shorten sub notes, less 60-90 Hz, check `body` |
 | flat | contrast: pull breaks down 4 dB, mute more, `gap` before drops |
+| the kick does not punch, the low end is a wall | `punch=1` on the master, `decay` on the kick, the sub 6 to 9 dB under the kick |
+| hats hiss | the 16ths 10 dB under the off-beat hat, a shorter open hat |
 | loud but small | lower `master loud` to -10 and `drive` to 1.1; let the kick breathe |
 
 - `loud=-9` suits club music. Streaming services turn loud tracks down, so -10 to -11 costs nothing there.
@@ -52,7 +65,7 @@ Rendering uses every core and one worker per core, so it scales down to small ma
 ## Exact levels and tone
 
 - Write `level=` on every track and `tone=` on the master. The engine measures the result and corrects it, so a new sound or filter never throws the balance off.
-- `tone` targets are medians from released drops, in dB of the whole, for 20-60, 60-120, 120-500, 500-2000, 2000-8000 and 8000-16000 Hz. They are at the top of `engine/tt.c`.
+- `tone` targets are medians from released records, in dB of the whole, for 20-60, 60-120, 120-500, 500-2000, 2000-8000 and 8000-16000 Hz. They are at the top of `engine/tt.c`. The `house` one is the middle of 69 records (`tools/records.json`, the `w` rows): it has 3 dB less at 500-2000 Hz and about 1 dB less top than the first target, which came from a handful.
 - The correction is limited to 7 dB per band. When a band needs more, a render says so: change the sounds, for example add `drive` to a sine sub for body.
 - A song with a quiet half and a heavy half takes the tone of its melodic side; the heavy side should then win by rhythm and weight, not brightness.
 - Keep verses 5 dB under the drop. A sub left at full level in a verse is the usual reason a drop feels small.

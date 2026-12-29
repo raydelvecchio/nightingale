@@ -107,6 +107,9 @@ def check(song, against=None):
     for i in big:
         if lv[i] - lv[i - 1] < 2: print(f"! {d['sections'][i]['name']} is only {lv[i] - lv[i - 1]:.1f} dB louder than what comes before it: take more away first")
     for p, n in off.items(): print(f"! {p} has notes outside {key[1]}: {', '.join(sorted(n))}")
+    try:  # the drop next to released records of the song's kind
+        import yardstick; print(); yardstick.song(song)
+    except Exception as e: print(f"(not compared with released records: {e})")
 
 
 if __name__ == "__main__":

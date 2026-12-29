@@ -38,9 +38,9 @@ static Sect S[MAXS]; static int nS;
 static Vox V[MAXP]; static int nV;
 // what finished records of each kind measure in their loud parts: dB of the whole in 20-60, 60-120, 120-500, 500-2000, 2000-8000 and 8000-16000 Hz
 enum { NTONE = 4 };
-static const struct { const char *name; float b[6]; } TONES[NTONE] = {{"house", {-4.3f, -5.3f, -7.1f, -11.4f, -14.5f, -18.1f}}, {"techno", {-3.3f, -5, -9, -15, -17.8f, -23.9f}}, {"melodic", {-5.4f, -7.6f, -8, -7, -12.5f, -20.5f}}, {"heavy", {-4.4f, -9.6f, -9.5f, -7.9f, -8.9f, -16.2f}}};
+static const struct { const char *name; float b[6]; } TONES[NTONE] = {{"house", {-3.3f, -5.2f, -8, -14.4f, -15.5f, -19.3f}}, {"techno", {-3.3f, -5, -9, -15, -17.8f, -23.9f}}, {"melodic", {-5.4f, -7.6f, -8, -7, -12.5f, -20.5f}}, {"heavy", {-4.4f, -9.6f, -9.5f, -7.9f, -8.9f, -16.2f}}};
 static int tone = -1, live;
-static float bpm = 128, swing = 50, loud = -9, mdrive = 1.2f;
+static float bpm = 128, swing = 50, loud = -9, mdrive = 1.2f, mpunch = 0; // punch: 0 the low end is levelled and rounded off by itself, 1 it is left its height, so the kick stands above the bass
 static char title[128] = "Untitled", key[32] = "";
 static int N, bars, lineno, stems;
 static double spstep;
@@ -229,7 +229,7 @@ static void parse(const char *fn) {
         else if (!strcmp(w, "groove") || !strcmp(w, "accent")) { float *g = *w == 'g' ? groove : accent; int n = 0; for (char *t = strtok(p, " \t|"); t; t = strtok(0, " \t|")) { if (n == 16) die("%s takes 16 numbers", w); g[n++] = (float)atof(t); } if (n != 16) die("%s takes 16 numbers, one per step", w); }
         else if (!strcmp(w, "master")) {
             Opts o = {0}; for (char *t = strtok(p, " \t"); t; t = strtok(0, " \t")) addkv(&o, t);
-            known(&o, " loud drive tone "); loud = num(&o, "loud", loud); { const char *q = get(&o, "tone"); tone = -1; if (q) { for (int i = 0; i < NTONE; i++) if (!strcmp(q, TONES[i].name)) tone = i; if (tone < 0) die("tone is house, techno, melodic or heavy"); } } mdrive = num(&o, "drive", mdrive);
+            known(&o, " loud drive tone punch "); loud = num(&o, "loud", loud); mpunch = num(&o, "punch", mpunch); if (!(mpunch >= 0 && mpunch <= 1)) die("punch must be 0-1"); { const char *q = get(&o, "tone"); tone = -1; if (q) { for (int i = 0; i < NTONE; i++) if (!strcmp(q, TONES[i].name)) tone = i; if (tone < 0) die("tone is house, techno, melodic or heavy"); } } mdrive = num(&o, "drive", mdrive);
             if (!(loud >= -24 && loud <= -5)) die("loud must be -24 to -5"); if (!(mdrive >= .1f && mdrive <= 6)) die("drive must be 0.1-6");
         } else if (!strcmp(w, "voice") || !strcmp(w, "sing") || !strcmp(w, "chant")) { // a recording of a person, or a line sung or chanted from the text after the | (the command file makes all three into vox_dir/NAME.wav before the render)
             char *t = strtok(p, " \t"); if (!t) die("%s needs a name", w); if (findv(t) >= 0) die("duplicate voice '%s'", t); loadvox(t); }
@@ -623,7 +623,7 @@ typedef struct { const float *iL, *iR; float *L, *R, *gr, *mn, gain, r, *st, *ta
 static Lim full; // the last round on the full mix: the band without its voice takes from it every piece where nothing differs
 static void clip(void *arg, int p) {
 #pragma clang fp reassociate(off)
-    Lim *s = arg; const float *iL = s->iL, *iR = s->iR, gain = s->gain, lc = .42f, nz = nought; float *L = s->L, *R = s->R; int lo, hi, i = span(p, &lo, &hi); if (!(s->todo[p] & 1)) return; // the bass is rounded off by itself, so the limiter rarely has to turn everything down
+    Lim *s = arg; const float *iL = s->iL, *iR = s->iR, gain = s->gain, lc = mpunch > 0 ? .42f + .78f * mpunch : .42f, nz = nought; float *L = s->L, *R = s->R; int lo, hi, i = span(p, &lo, &hi); if (!(s->todo[p] & 1)) return; // the bass is rounded off by itself, so the limiter rarely has to turn everything down
     Svf zl = {0}, zr = {0}; Cf xc = cf(320, .5f); for (; i < lo; i++) { float a = fmaf(iL[i], gain, nz), c = fmaf(iR[i], gain, nz); tick(&zl, &xc, a - zl.b, nz, 1, 0); tick(&zr, &xc, c - zr.b, nz, 1, 0); }
     for (; i < hi; i++) { float a = fmaf(iL[i], gain, nz), c = fmaf(iR[i], gain, nz), la = tick(&zl, &xc, a - zl.b, nz, 1, 0), lb = tick(&zr, &xc, c - zr.b, nz, 1, 0);
         a = fmaf(tanhf((a - la) * (1 / .9f)), .9f, fmaf(lc, tanhf(la * (1 / lc)), nz)); c = fmaf(tanhf((c - lb) * (1 / .9f)), .9f, fmaf(lc, tanhf(lb * (1 / lc)), nz)); L[i] = 1.25f * tanhf(a * (1 / 1.25f)); R[i] = 1.25f * tanhf(c * (1 / 1.25f)); }
@@ -708,7 +708,7 @@ typedef struct { float *a, *b; int tone; Tone t; Gate g[2]; } Glue;
 static Tone *kept; static float *whole[2]; // from the full mix: where those filters stood at the start of each piece, and the glued result
 static void gluepiece(void *arg, int pc) {
 #pragma clang fp reassociate(off)
-    enum { BACK = SR * 6 }; Glue *s = arg; float *a = s->a, *b = s->b, *el = wk[0], *er = wk[1], *hl = wk[2], *hr = wk[3], *pw = wk[4], *qw = wk[5], v1; const float nz = nought, dr = mdrive; int lo, hi, w = span(pc, &lo, &hi), i, back = backing, skip = back;
+    enum { BACK = SR * 6 }; Glue *s = arg; float *a = s->a, *b = s->b, *el = wk[0], *er = wk[1], *hl = wk[2], *hr = wk[3], *pw = wk[4], *qw = wk[5], v1; const float nz = nought, dr = mdrive, cx = mpunch > 0 ? -.22f * (1 - mpunch) : -.22f; int lo, hi, w = span(pc, &lo, &hi), i, back = backing, skip = back;
     enter(&s->g[0], pc); // rumble out, then the tone controls
     if (back && hush[pc] && !memcmp(&s->t, &kept[pc], sizeof s->t)) { s->t = kept[pc + 1]; same[0][pc] = 1; } // no voice here, and the filters stand where the full mix had them: its piece is this one
     else { Svf z0 = s->t.z[0], z1 = s->t.z[1]; Cf hc = cf(24, .7f); Bq ql[6], qr[6]; memcpy(ql, s->t.ql, sizeof ql); memcpy(qr, s->t.qr, sizeof qr); if (back) same[0][pc] = 0;
@@ -725,7 +725,7 @@ static void gluepiece(void *arg, int pc) {
     enter(&s->g[1], pc); leave(&s->g[1]); // every piece up to this one has its two bands
     float env = 0, eh = 0; for (i = lo > BACK ? lo - BACK : 0; i < lo; i++) { float p = pw[i], q = qw[i]; env = fmaf(p > env ? .0025f : .00018f, p - env, env); eh = fmaf(q > eh ? .0008f : .00006f, q - eh, eh); } // the levels move slowly: they start six seconds back
     for (; i < hi; i++) { float p = pw[i], q = qw[i]; env = fmaf(p > env ? .0025f : .00018f, p - env, env); eh = fmaf(q > eh ? .0008f : .00006f, q - eh, eh);
-        float g = (env > .10f ? powf(env * 10, -.22f) : 1) * .6f, h = (eh > .05f ? powf(eh * 20, -.1f) : 1) * .5f, tl = tanhf(g * a[i] * dr), tr = tanhf(g * b[i] * dr), th = tanhf(h * hl[i] * dr), tk = tanhf(h * hr[i] * dr);
+        float g = (env > .10f ? powf(env * 10, cx) : 1) * .6f, h = (eh > .05f ? powf(eh * 20, -.1f) : 1) * .5f, tl = tanhf(g * a[i] * dr), tr = tanhf(g * b[i] * dr), th = tanhf(h * hl[i] * dr), tk = tanhf(h * hr[i] * dr);
         a[i] = fmaf(tl, 1 / .6f, th + th); b[i] = fmaf(tr, 1 / .6f, tk + tk); }
 }
 static void glue(float *a, float *b, const float *eq) {
@@ -785,7 +785,7 @@ int main(int c, char **v) {
     float tpk = 0, *px[3] = {L, R, wk[0]}; each(peak, px, npiece); for (int i = 0; i < npiece; i++) tpk = fmaxf(tpk, wk[0][i]);
     char fn[1200]; snprintf(fn, sizeof fn, "%s/mix.wav", outdir); wav(fn, L, R, N);
     snprintf(fn, sizeof fn, "%s/info.json", outdir); FILE *f = fopen(fn, "w"); if (!f) { fprintf(stderr, "cannot write %s\n", fn); return 1; }
-    fprintf(f, "{\"title\":"); jstr(f, title); fprintf(f, ",\"key\":"); jstr(f, key); fprintf(f, ",\"bpm\":%g,\"bars\":%d,\"seconds\":%.2f,\"lufs\":%.1f,\"true_peak\":%.2f,\"gain\":%.6g,\"drive\":%g,\"eq\":[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f],\"balance\":[%.1f,%.1f,%.1f,%.1f,%.1f,%.1f],\"lead\":[%.1f,%.1f,%.1f,%.1f],\"sections\":[", bpm, bars, (double)N / SR, m, 20 * log10(tpk + 1e-9), g, mdrive, eq[0], eq[1], eq[2], eq[3], eq[4], eq[5], got6[0], got6[1], got6[2], got6[3], got6[4], got6[5], lb[0], lb[1], lb[2], (double)lbon / SR);
+    fprintf(f, "{\"title\":"); jstr(f, title); fprintf(f, ",\"key\":"); jstr(f, key); fprintf(f, ",\"bpm\":%g,\"bars\":%d,\"seconds\":%.2f,\"lufs\":%.1f,\"true_peak\":%.2f,\"gain\":%.6g,\"drive\":%g,\"punch\":%g,\"eq\":[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f],\"balance\":[%.1f,%.1f,%.1f,%.1f,%.1f,%.1f],\"lead\":[%.1f,%.1f,%.1f,%.1f],\"sections\":[", bpm, bars, (double)N / SR, m, 20 * log10(tpk + 1e-9), g, mdrive, mpunch, eq[0], eq[1], eq[2], eq[3], eq[4], eq[5], got6[0], got6[1], got6[2], got6[3], got6[4], got6[5], lb[0], lb[1], lb[2], (double)lbon / SR);
     for (int i = 0; i < nS; i++) { fprintf(f, "%s{\"name\":", i ? "," : ""); jstr(f, S[i].name); fprintf(f, ",\"bar\":%d,\"bars\":%d,\"story\":", S[i].bar, S[i].bars); jstr(f, S[i].story ? S[i].story : ""); fputc('}', f); }
     fprintf(f, "],\"mix\":["); for (int k = 0; k < 1000; k++) { float x = 0; for (int i = (int)((int64_t)k * N / 1000); i < (int)((int64_t)(k + 1) * N / 1000); i++) x = fmaxf(x, fabsf(L[i])); fprintf(f, "%s%.2f", k ? "," : "", x); }
     fprintf(f, "],\"tracks\":["); for (int i = 0; i < nT; i++) { fprintf(f, "%s{\"name\":", i ? "," : ""); jstr(f, T[i].name); fprintf(f, ",\"kind\":\"%s\",\"gain\":%g,\"rms\":%.1f,\"level\":%.1f", T[i].kind, num(&T[i].o, "gain", 0), rmsdb[i], loudest[i]); if (frontdb[i] < 98) fprintf(f, ",\"front\":%.1f", frontdb[i]); fprintf(f, ",\"peaks\":["); for (int k = 0; k < 1000; k++) fprintf(f, "%s%.3g", k ? "," : "", peaks[i][k]); fprintf(f, "]}"); }
