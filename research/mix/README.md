@@ -133,6 +133,7 @@ The chosen setting is as loud as the old starter to within 0.1 dB, with a decibe
 - The listener's verdict on the A and B.
 - `heavy` rests on 5 records. More dubstep records in the library would make it a yardstick.
 - The listener's verdict on the old and the new house starter.
+- A sung guide line in the new house starter passes every check (the proof tool: 6 of 6), but reads 5.4 to 7.0 dB over the band at 2 to 8 kHz, where the note for "pokes out" starts at 4.5. The voice did not change: the band has less there now that the shaker's hiss is gone. Whether that is heard as a voice in front or as a voice that pokes out is for the listener; nothing in the vocal chain was changed.
 - The listener's verdict on the old and the new dubstep starter.
 - The `heavy` target of `tone=` asks for 2.5 dB more at 2 to 8 kHz than the middle of the 5 records, and the starter's sounds need a 6 dB lift there to reach it. Two of the 5 records are as bright as the target, so it stays until more records are measured.
 - Loudness: records' drops are 2 dB louder than the starter's. Raised only as far as the kick's lift holds.
@@ -153,3 +154,4 @@ The chosen setting is as loud as the old starter to within 0.1 dB, with a decibe
 - 12-28 21:30 The check that would have caught it, added to the doctor: every setting of a master line must come back from the renderer as written. Tried on the broken build: it names `drive`, `tone` and `ceil`.
 - 12-28 21:25 With `loud=-5.5 ceil=-0.3` the new dubstep starter is as loud as the old one. An old-against-new copy made for the listener.
 - 12-28 21:35 The house starter rebuilt by a helper, inside the records' range on every measure of both drops. Old against new staged for the listener at the same loudness, with the louder shipping version beside it.
+- 12-28 21:30 The vocal path proven on the new starters and renderer: 6 of 6 lines pass. The three house lines carry the note above.
