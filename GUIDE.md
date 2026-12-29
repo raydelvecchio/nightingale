@@ -33,7 +33,7 @@ Sounds, drums and the bass engines for wubs and growls (details in the skill's s
 
 Voices (details in vocals.md). A voice is a recording of a real person, or a line made by `sing`: sung by the one singing engine the person rated 4 or more, or chanted by the one spoken recipe they rated 4:
 
-    ./nightingale sing "WORDS" [--who "a deep man"] [--as f1|f3|m1|m3] [--lang es] [--at SECTION | --bar N] [--name NAME] [--level -9]
+    ./nightingale sing "WORDS" [--who "a deep man"] [--as f1|f3|m1|m3] [--lang es] [--accent british|london|latin] [--at SECTION | --bar N] [--name NAME] [--level -9]
                                                            words in, a sung line in the current song out: written to its tempo and swing, on notes that agree with the bass and chords where it plays and move like a hook,
                                                            sung by the neural singer in its own pitch style, put in front in that section (the first drop when none is given) through the vocal chain, checked, rendered and played.
                                                            It prints the seconds of each step and a `!` for everything a check found (the **checks** paragraph below).
@@ -49,6 +49,11 @@ Voices (details in vocals.md). A voice is a recording of a real person, or a lin
                                                            because no woman's voice here reads back well in Spanish (it says so; --voice chiaki is a woman's voice with Spanish sounds). --voice tiger|triton|apollo|chiaki
                                                            names one; azure and leona have no Spanish sounds and refuse in one line. A Spanish line is sung by tools/neural.py (a second or two more than an English one),
                                                            and the gate adds one `note` until the person has rated that voice in Spanish. English is the language when --lang is absent.
+                                                           --accent british|london|latin: an English line said with other sounds for the same words, by rule (off unless asked for; --accent off takes it away). The line then
+                                                           carries `accent=NAME`, keeps its rhythm and notes, and an `accent` line lists which sound changed in which word. british: no r after a vowel, the broad a of dance,
+                                                           the rounded o of hot. london: that, and th as d or f, t stopped in the throat, the long a and o as single vowels. latin: the word in the voice's own Spanish sounds
+                                                           (only tiger, triton, apollo, chiaki, canary). NAME-full is more of it and costs words. Nobody has heard or rated an accent: it was measured only
+                                                           (research/voice/notes/accents.md), the gate adds a `note`, and no take is titled with an accent a listener cannot hear. Sung by tools/neural.py.
                                                            Tempo: the writer thinks in seconds. While an 8th note lasts 0.22 s or more (up to 136 BPM) a line is written on the song's own 16ths: two bars, and its answer.
                                                            Faster than that it is written in half time: the same words over four bars, every stressed word 0.43 s or longer, the little words tucked in as short pickups on the note
                                                            before, the last word held. It says so in a `tempo` line and the statement ends in `# in half time`. When the gate hears a line as spoken or choppy as sung, the command

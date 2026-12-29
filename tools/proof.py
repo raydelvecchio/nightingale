@@ -20,7 +20,8 @@ QUICK = [("house", EN[0], ["--voice", "azure"]), ("house", EN[1], ["--voice", "t
          ("house", ES[0], ["--lang", "es", "--who", "a man"]), ("house", ES[1], ["--lang", "es", "--who", "a deep man"])]
 ALL = QUICK + [(st, t, ["--voice", v]) for v in ("azure", "leona", "tiger", "triton", "apollo") for st in ("house", "melodic") for t in EN[:2] if (st, t, ["--voice", v]) not in QUICK] + [
     ("melodic", ES[0], ["--lang", "es", "--who", "a man"]), ("house", ES[0], ["--lang", "es", "--voice", "triton"]),
-    ("house", EN[1], ["--voice", "azure", "--as", "f1"]), ("house", ES[0], ["--lang", "es", "--who", "a woman"])]
+    ("house", EN[1], ["--voice", "azure", "--as", "f1"]), ("house", ES[0], ["--lang", "es", "--who", "a woman"]),
+    ("house", EN[1], ["--voice", "tiger", "--accent", "london"])]  # an accent: other sounds for the same words (tools/phones.py ACCENT), off unless a line asks for it
 WORDS = .72  # the gate's own bar for words heard back (its `words` row)
 
 
