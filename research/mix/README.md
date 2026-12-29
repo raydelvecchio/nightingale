@@ -112,7 +112,6 @@ The chosen setting is exactly as loud as the old starter, with a decibel more be
 - Hats, a mid hook in the drop, the rise into the drop and the bass line of the house starter: in progress.
 - The listener's verdict on the old and the new dubstep starter.
 - The `heavy` target of `tone=` asks for 2.5 dB more at 2 to 8 kHz than the middle of the 5 records, and the starter's sounds need a 6 dB lift there to reach it. Two of the 5 records are as bright as the target, so it stays until more records are measured.
-- Under heavy load from other programs one batch of renders came out different from the next (six of seven songs), and identical again a minute later. Not caused by a setting: to be looked at.
 - Loudness: records' drops are 2 dB louder than the starter's. Raised only as far as the kick's lift holds.
 
 ## Log
